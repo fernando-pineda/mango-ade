@@ -10,24 +10,32 @@ export type Phase =
   | { kind: "failed"; message: string }
   | { kind: "unsupported" }
 
-const MAX_DECODE_QUEUE = 2
-const FRAME_US = 1_000_000 / 30
+const MAX_DECODE_QUEUE = 75
+const FRAME_US = 1_000_000 / 60
 
 export function decoderFor(canvas: RefObject<HTMLCanvasElement | null>, onPhase: (phase: Phase) => void) {
   let decoder: VideoDecoder | null = null
+  let context: CanvasRenderingContext2D | null = null
   let sps: string | null = null
   let needKey = true
   let timestamp = 0
   let shown = false
+  let latest: VideoFrame | null = null
+  let painting = false
+  let decodedSinceReset = false
 
-  const draw = (frame: VideoFrame) => {
+  const paint = () => {
+    painting = false
+    const frame = latest
+    latest = null
     const element = canvas.current
-    const context = element?.getContext("2d")
-    if (element && context) {
+    if (!frame) return
+    if (element) {
       if (element.width !== frame.displayWidth) element.width = frame.displayWidth
       if (element.height !== frame.displayHeight) element.height = frame.displayHeight
-      context.drawImage(frame, 0, 0)
-      if (!shown) {
+      context ??= element.getContext("2d", { alpha: false, desynchronized: true })
+      context?.drawImage(frame, 0, 0)
+      if (context && !shown) {
         shown = true
         onPhase({ kind: "live" })
       }
@@ -35,11 +43,34 @@ export function decoderFor(canvas: RefObject<HTMLCanvasElement | null>, onPhase:
     frame.close()
   }
 
+  const output = (frame: VideoFrame) => {
+    decodedSinceReset = true
+    latest?.close()
+    latest = frame
+    if (!painting) {
+      painting = true
+      requestAnimationFrame(paint)
+    }
+  }
+
   const fail = (error: DOMException) => {
-    onPhase(error.name === "NotSupportedError" ? { kind: "unsupported" } : { kind: "failed", message: error.message })
+    if (error.name === "NotSupportedError") {
+      onPhase({ kind: "unsupported" })
+      return
+    }
+    if (!decodedSinceReset) {
+      onPhase({ kind: "failed", message: error.message })
+      return
+    }
+    decoder = null
+    sps = null
+    needKey = true
+    decodedSinceReset = false
   }
 
   const restart = () => {
+    latest?.close()
+    latest = null
     if (decoder?.state === "configured") decoder.reset()
     sps = null
     needKey = true
@@ -50,12 +81,14 @@ export function decoderFor(canvas: RefObject<HTMLCanvasElement | null>, onPhase:
     if (key) {
       const format = formatOf(data)
       if (format !== null && format.sps !== sps) {
-        decoder ??= new VideoDecoder({ output: draw, error: fail })
+        decoder ??= new VideoDecoder({ output, error: fail })
         decoder.configure({ codec: format.codec, optimizeForLatency: true })
         sps = format.sps
       }
       needKey = false
-    } else if (needKey || !decoder || decoder.decodeQueueSize > MAX_DECODE_QUEUE) {
+    } else if (needKey || !decoder) {
+      return
+    } else if (decoder.decodeQueueSize > MAX_DECODE_QUEUE) {
       needKey = true
       return
     }
@@ -65,6 +98,8 @@ export function decoderFor(canvas: RefObject<HTMLCanvasElement | null>, onPhase:
   }
 
   const close = () => {
+    latest?.close()
+    latest = null
     if (decoder && decoder.state !== "closed") decoder.close()
   }
 

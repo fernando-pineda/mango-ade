@@ -39,9 +39,8 @@ const CAPTURE: [&str; 9] = [
     "-f",
     "x11grab",
     "-framerate",
-    "30",
+    "60",
 ];
-const DROP_REPEATS: [&str; 2] = ["-vf", "mpdecimate=hi=64:lo=64:frac=0"];
 
 pub struct Backend {
     instance: String,
@@ -419,8 +418,7 @@ impl Stack {
         )?;
         command
             .args(CAPTURE)
-            .args(["-i", &format!(":{}", self.number)])
-            .args(DROP_REPEATS);
+            .args(["-i", &format!(":{}", self.number)]);
         Ok(Capture {
             command,
             feed: None,

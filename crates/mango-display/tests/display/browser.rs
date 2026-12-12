@@ -13,7 +13,7 @@ use crate::support::{
 };
 
 pub const FIELD: Point = Point { x: 640, y: 100 };
-const BODY: Point = Point { x: 640, y: 600 };
+pub const BODY: Point = Point { x: 640, y: 600 };
 const READY: Point = Point { x: 1000, y: 700 };
 const READY_ATTEMPTS: usize = 30;
 const READY_WAIT: Duration = Duration::from_secs(1);

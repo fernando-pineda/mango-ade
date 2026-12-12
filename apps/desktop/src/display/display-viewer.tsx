@@ -18,7 +18,7 @@ import {
   DISPLAY_LOST,
   DISPLAY_PAGE,
   parseDisplayPage,
-  sendDisplayInput,
+  sendDisplayInputs,
   unwatchDisplay,
   watchDisplay,
   type DisplaySize,
@@ -29,6 +29,7 @@ import { IS_MAC } from "@/lib/platform"
 import { useDocumentVisible } from "@/lib/visibility"
 import { report } from "@/lib/report"
 import { controlStore } from "@/state/display-control"
+import { cx } from "@/utils/cx"
 
 import { decoderFor, type Phase } from "./decoder"
 import { keyActionOf, keysymOf } from "./keysyms"
@@ -37,6 +38,7 @@ const RESIZE_SETTLE_MS = 200
 const BUTTONS = ["Left", "Middle", "Right"] as const
 const NOTCH_PX = 100
 const WHEEL_UNIT_PX = [1, NOTCH_PX / 3, NOTCH_PX * 8] as const
+const TAP_SLOP_PX = 8
 const PASTE_FALLBACK_KEYSYM = 0x76
 const PASTE_RESET_CODES = new Set(["KeyV", "MetaLeft", "MetaRight", "ControlLeft", "ControlRight"])
 const EDITABLE_TAGS = new Set(["INPUT", "TEXTAREA", "SELECT"])
@@ -71,43 +73,34 @@ function displayPoint(event: React.PointerEvent<HTMLCanvasElement>): { x: number
   return { x, y }
 }
 
-type QueuedInput = { kind: "input"; input: OwnerInput } | { kind: "paste"; fallbackKeysym?: number }
+type QueuedInput = { kind: "inputs"; inputs: OwnerInput[] } | { kind: "paste"; fallbackKeysym?: number }
 
 function inputSender(viewer: () => number | null, onReleased: () => void) {
   let queue: QueuedInput[] = []
   let sending = false
+  const release = () => {
+    queue = []
+    onReleased()
+  }
   const pump = async () => {
-    sending = true
     try {
       for (let next = queue.shift(); next; next = queue.shift()) {
         const id = viewer()
         if (id === null) break
         if (next.kind === "paste") {
           const outcome = await pasteDisplay(id)
-          if (outcome === "released") {
-            queue = []
-            onReleased()
-          } else if (outcome === "empty" && next.fallbackKeysym !== undefined) {
-            if ((await sendDisplayInput(id, { Key: { keysym: next.fallbackKeysym, pressed: true } })) === "released") {
-              queue = []
-              onReleased()
-              continue
-            }
-            if ((await sendDisplayInput(id, { Key: { keysym: next.fallbackKeysym, pressed: false } })) === "released") {
-              queue = []
-              onReleased()
-            }
+          if (outcome === "released") release()
+          else if (outcome === "empty" && next.fallbackKeysym !== undefined) {
+            const keysym = next.fallbackKeysym
+            const keys = [{ Key: { keysym, pressed: true } }, { Key: { keysym, pressed: false } }]
+            if ((await sendDisplayInputs(id, keys)) === "released") release()
           }
           continue
         }
-        if ((await sendDisplayInput(id, next.input)) === "released") {
-          queue = []
-          onReleased()
-        }
+        if ((await sendDisplayInputs(id, next.inputs)) === "released") release()
       }
     } catch (error) {
-      queue = []
-      onReleased()
+      release()
       report(error)
       const id = viewer()
       if (id !== null) controlDisplay(id, false).catch(report)
@@ -115,19 +108,26 @@ function inputSender(viewer: () => number | null, onReleased: () => void) {
       sending = false
     }
   }
+  const schedule = () => {
+    if (sending) return
+    sending = true
+    queueMicrotask(() => void pump())
+  }
   return {
     send(input: OwnerInput) {
       const last = queue.at(-1)
-      if ("PointerMove" in input && last?.kind === "input" && "PointerMove" in last.input) {
-        queue[queue.length - 1] = { kind: "input", input }
+      if (last?.kind !== "inputs") {
+        queue.push({ kind: "inputs", inputs: [input] })
       } else {
-        queue.push({ kind: "input", input })
+        const previous = last.inputs.at(-1)
+        if (previous && "PointerMove" in previous && "PointerMove" in input) last.inputs[last.inputs.length - 1] = input
+        else last.inputs.push(input)
       }
-      if (!sending) void pump()
+      schedule()
     },
     paste(fallbackKeysym?: number) {
       queue.push({ kind: "paste", fallbackKeysym })
-      if (!sending) void pump()
+      schedule()
     },
     clear() {
       queue = []
@@ -200,6 +200,7 @@ function DisplayStream({
   const size = useRef<DisplaySize | null>(null)
   const sender = useRef<ReturnType<typeof inputSender> | null>(null)
   const wheel = useRef({ x: 0, y: 0 })
+  const touch = useRef<{ id: number; x: number; y: number; moved: boolean } | null>(null)
   const pressedKeys = useRef(new Map<string, number>())
   const swallowNativePaste = useRef(false)
   const onTitleRef = useRef(onTitle)
@@ -244,6 +245,7 @@ function DisplayStream({
       pressedKeys.current.clear()
       swallowNativePaste.current = false
       wheel.current = { x: 0, y: 0 }
+      touch.current = null
     }
     sender.current = inputSender(() => viewer.current, release)
     let closed = false
@@ -322,6 +324,7 @@ function DisplayStream({
       pressedKeys.current.clear()
       swallowNativePaste.current = false
       wheel.current = { x: 0, y: 0 }
+      touch.current = null
       return
     }
     const onBlur = () => {
@@ -411,10 +414,56 @@ function DisplayStream({
     sender.current?.send({ Button: { button: name, pressed } })
   }
 
+  const onPointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    if (control && event.pointerType === "touch") {
+      event.preventDefault()
+      if (touch.current) return
+      event.currentTarget.focus({ preventScroll: true })
+      touch.current = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false }
+      return
+    }
+    onButton(event, true)
+  }
+
+  const onPointerMove = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    const active = touch.current
+    if (event.pointerType === "touch") {
+      if (!control || active?.id !== event.pointerId) return
+      const delta = { x: event.clientX - active.x, y: event.clientY - active.y }
+      if (!active.moved && Math.hypot(delta.x, delta.y) < TAP_SLOP_PX) return
+      const point = active.moved ? null : displayPoint(event)
+      if (point) sender.current?.send({ PointerMove: point })
+      touch.current = { id: active.id, x: event.clientX, y: event.clientY, moved: true }
+      scrollBy(-delta.x, -delta.y)
+      return
+    }
+    const point = control ? displayPoint(event) : null
+    if (point) sender.current?.send({ PointerMove: point })
+  }
+
+  const onPointerEnd = (event: React.PointerEvent<HTMLCanvasElement>, tapped: boolean) => {
+    const active = touch.current
+    if (event.pointerType !== "touch") {
+      onButton(event, false)
+      return
+    }
+    if (active?.id !== event.pointerId) return
+    touch.current = null
+    const point = tapped && control && !active.moved ? displayPoint(event) : null
+    if (!point) return
+    sender.current?.send({ PointerMove: point })
+    sender.current?.send({ Button: { button: "Left", pressed: true } })
+    sender.current?.send({ Button: { button: "Left", pressed: false } })
+  }
+
   const onWheel = (event: React.WheelEvent) => {
     if (!control) return
     const unit = WHEEL_UNIT_PX[event.deltaMode] ?? 1
-    const total = { x: wheel.current.x + event.deltaX * unit, y: wheel.current.y + event.deltaY * unit }
+    scrollBy(event.deltaX * unit, event.deltaY * unit)
+  }
+
+  const scrollBy = (deltaX: number, deltaY: number) => {
+    const total = { x: wheel.current.x + deltaX, y: wheel.current.y + deltaY }
     const notches = { x: Math.trunc(total.x / NOTCH_PX), y: Math.trunc(total.y / NOTCH_PX) }
     wheel.current = { x: total.x - notches.x * NOTCH_PX, y: total.y - notches.y * NOTCH_PX }
     for (let step = 0; step < Math.abs(notches.y); step++) sender.current?.send({ Scroll: notches.y > 0 ? "Down" : "Up" })
@@ -464,7 +513,7 @@ function DisplayStream({
       <div ref={area} className="relative min-h-0 flex-1 overflow-hidden">
         <canvas
           ref={canvas}
-          className="size-full object-contain object-top outline-none"
+          className={cx("size-full object-contain object-top outline-none", control && "touch-none")}
           tabIndex={0}
           onContextMenu={(event) => {
             if (control) event.preventDefault()
@@ -474,18 +523,13 @@ function DisplayStream({
           }}
           onKeyDown={onKeyDown}
           onKeyUp={onKeyUp}
-          onPointerDown={(event) => {
-            onButton(event, true)
-          }}
-          onPointerMove={(event) => {
-            const point = control ? displayPoint(event) : null
-            if (point) sender.current?.send({ PointerMove: point })
-          }}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
           onPointerCancel={(event) => {
-            onButton(event, false)
+            onPointerEnd(event, false)
           }}
           onPointerUp={(event) => {
-            onButton(event, false)
+            onPointerEnd(event, true)
           }}
           onWheel={onWheel}
         />

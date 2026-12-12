@@ -702,6 +702,7 @@ addEventListener('mousedown', e => report('mousedown', `${e.screenX},${e.screenY
 addEventListener('mouseup', e => report('mouseup', `${e.screenX},${e.screenY}`));
 addEventListener('keydown', e => report('keydown', (e.shiftKey ? 'shift+' : '') + e.key));
 addEventListener('scroll', () => report('scroll', `${scrollX},${scrollY}`));
+addEventListener('scrollend', () => report('scrollend', `${scrollX},${scrollY}`));
 field.addEventListener('input', () => report('input', field.value));
 </script></body></html>"#;
 

@@ -424,12 +424,26 @@ const harness = vi.hoisted(() => {
 const ipcMock = vi.hoisted(() => {
   let onFrame: ((tag: number, bytes: Uint8Array) => void) | null = null
   const sent: unknown[] = []
+  const batches: unknown[][] = []
+  let held: Promise<void> | null = null
+  let open: (() => void) | null = null
   const pasteCalls: number[] = []
   let pasteResult: "delivered" | "released" | "empty" = "delivered"
 
   return {
     sent,
+    batches,
     pasteCalls,
+    hold() {
+      held = new Promise((resolve) => {
+        open = resolve
+      })
+    },
+    unhold() {
+      open?.()
+      held = null
+      open = null
+    },
     setPasteResult(next: "delivered" | "released" | "empty") {
       pasteResult = next
     },
@@ -439,6 +453,9 @@ const ipcMock = vi.hoisted(() => {
     reset() {
       onFrame = null
       sent.length = 0
+      batches.length = 0
+      held = null
+      open = null
       pasteCalls.length = 0
       pasteResult = "delivered"
     },
@@ -449,9 +466,11 @@ const ipcMock = vi.hoisted(() => {
     unwatchDisplay: vi.fn(() => Promise.resolve()),
     resizeDisplay: vi.fn(() => Promise.resolve()),
     controlDisplay: vi.fn((_viewer: number, take: boolean) => Promise.resolve(take ? "controlled" : "released")),
-    sendDisplayInput: vi.fn((_viewer: number, input: unknown) => {
-      sent.push(input)
-      return Promise.resolve("delivered")
+    sendDisplayInputs: vi.fn(async (_viewer: number, inputs: unknown[]) => {
+      batches.push(inputs)
+      sent.push(...inputs)
+      if (held) await held
+      return "delivered"
     }),
     pasteDisplay: vi.fn((viewer: number) => {
       pasteCalls.push(viewer)
@@ -476,7 +495,7 @@ vi.mock("@/lib/ipc", async (importOriginal) => ({
   unwatchDisplay: ipcMock.unwatchDisplay,
   resizeDisplay: ipcMock.resizeDisplay,
   controlDisplay: ipcMock.controlDisplay,
-  sendDisplayInput: ipcMock.sendDisplayInput,
+  sendDisplayInputs: ipcMock.sendDisplayInputs,
   pasteDisplay: ipcMock.pasteDisplay,
   isDisplayPageOnly: ipcMock.isDisplayPageOnly,
   openDisplayUrl: ipcMock.openDisplayUrl,
@@ -690,5 +709,119 @@ describe("DisplayViewer keyboard, @, focus, and paste", () => {
     } finally {
       uninstall()
     }
+  })
+})
+
+describe("DisplayViewer input pipeline", () => {
+  let root: ReturnType<typeof createRoot> | null = null
+
+  beforeEach(() => {
+    ipcMock.reset()
+    controlStore.set(false)
+    harness.doc.body.childNodes = []
+    harness.doc.activeElement = null
+  })
+
+  afterEach(() => {
+    if (root) {
+      act(() => {
+        root?.unmount()
+      })
+      root = null
+    }
+  })
+
+  it("sends input that arrives during a request as one batch with pointer moves coalesced", async () => {
+    const mounted = await mountLiveControlledViewer()
+    root = mounted.root
+    ipcMock.hold()
+
+    act(() => {
+      harness.dispatch(mounted.canvas, "pointermove", { pointerId: 1, clientX: 10, clientY: 10 })
+    })
+    await flush()
+    act(() => {
+      harness.dispatch(mounted.canvas, "pointermove", { pointerId: 1, clientX: 20, clientY: 20 })
+      harness.dispatch(mounted.canvas, "pointermove", { pointerId: 1, clientX: 30, clientY: 30 })
+      harness.dispatch(mounted.canvas, "keydown", { key: "a", code: "KeyA" })
+      harness.dispatch(mounted.canvas, "pointermove", { pointerId: 1, clientX: 40, clientY: 40 })
+      harness.dispatch(mounted.canvas, "pointermove", { pointerId: 1, clientX: 50, clientY: 50 })
+    })
+    await flush()
+    expect(ipcMock.batches).toHaveLength(1)
+    ipcMock.unhold()
+    await flush()
+
+    expect(ipcMock.batches).toEqual([
+      [{ PointerMove: { x: 10, y: 10 } }],
+      [{ PointerMove: { x: 30, y: 30 } }, { Key: { keysym: 0x61, pressed: true } }, { PointerMove: { x: 50, y: 50 } }],
+    ])
+  })
+
+  it("sends every wheel notch of one wheel event in a single request", async () => {
+    const mounted = await mountLiveControlledViewer()
+    root = mounted.root
+
+    act(() => {
+      harness.dispatch(mounted.canvas, "wheel", { deltaX: 0, deltaY: 350, deltaMode: 0 })
+    })
+    await flush()
+    act(() => {
+      harness.dispatch(mounted.canvas, "wheel", { deltaX: 0, deltaY: -40, deltaMode: 0 })
+      harness.dispatch(mounted.canvas, "wheel", { deltaX: 0, deltaY: -10, deltaMode: 0 })
+      harness.dispatch(mounted.canvas, "wheel", { deltaX: 0, deltaY: -110, deltaMode: 0 })
+    })
+    await flush()
+
+    expect(ipcMock.batches).toEqual([[{ Scroll: "Down" }, { Scroll: "Down" }, { Scroll: "Down" }], [{ Scroll: "Up" }]])
+  })
+
+  it("scrolls with a one finger drag and clicks with a tap", async () => {
+    const mounted = await mountLiveControlledViewer()
+    root = mounted.root
+    const touch = { pointerType: "touch", pointerId: 7, button: 0 }
+
+    act(() => {
+      harness.dispatch(mounted.canvas, "pointerdown", { ...touch, clientX: 100, clientY: 400 })
+      harness.dispatch(mounted.canvas, "pointermove", { ...touch, clientX: 100, clientY: 396 })
+      harness.dispatch(mounted.canvas, "pointermove", { ...touch, clientX: 100, clientY: 340 })
+      harness.dispatch(mounted.canvas, "pointermove", { ...touch, clientX: 100, clientY: 240 })
+      harness.dispatch(mounted.canvas, "pointerup", { ...touch, clientX: 100, clientY: 240 })
+    })
+    await flush()
+    expect(ipcMock.sent).toEqual([{ PointerMove: { x: 100, y: 340 } }, { Scroll: "Down" }])
+
+    ipcMock.sent.length = 0
+    act(() => {
+      harness.dispatch(mounted.canvas, "pointerdown", { ...touch, clientX: 200, clientY: 300 })
+      harness.dispatch(mounted.canvas, "pointermove", { ...touch, clientX: 203, clientY: 302 })
+      harness.dispatch(mounted.canvas, "pointerup", { ...touch, clientX: 203, clientY: 302 })
+    })
+    await flush()
+
+    expect(ipcMock.sent).toEqual([
+      { PointerMove: { x: 203, y: 302 } },
+      { Button: { button: "Left", pressed: true } },
+      { Button: { button: "Left", pressed: false } },
+    ])
+  })
+
+  it("follows only the first finger and ignores a second one", async () => {
+    const mounted = await mountLiveControlledViewer()
+    root = mounted.root
+    const first = { pointerType: "touch", pointerId: 1, button: 0 }
+    const second = { pointerType: "touch", pointerId: 2, button: 0 }
+
+    act(() => {
+      harness.dispatch(mounted.canvas, "pointerdown", { ...first, clientX: 100, clientY: 400 })
+      harness.dispatch(mounted.canvas, "pointerdown", { ...second, clientX: 300, clientY: 400 })
+      harness.dispatch(mounted.canvas, "pointermove", { ...second, clientX: 300, clientY: 100 })
+      harness.dispatch(mounted.canvas, "pointerup", { ...second, clientX: 300, clientY: 100 })
+      harness.dispatch(mounted.canvas, "pointermove", { ...first, clientX: 100, clientY: 280 })
+      harness.dispatch(mounted.canvas, "pointerup", { ...first, clientX: 100, clientY: 280 })
+    })
+    await flush()
+
+    expect(ipcMock.sent).toEqual([{ PointerMove: { x: 100, y: 280 } }, { Scroll: "Down" }])
   })
 })

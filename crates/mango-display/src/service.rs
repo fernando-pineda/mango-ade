@@ -374,9 +374,9 @@ impl DisplayService {
         }
     }
 
-    async fn input(&self, watch: WatchId, owner_input: OwnerInput) -> Result<(), DisplayError> {
+    async fn input(&self, watch: WatchId, inputs: Vec<OwnerInput>) -> Result<(), DisplayError> {
         let live = self.inner.watched(watch)?;
-        live.control.input(watch, &live.stack, owner_input).await
+        live.control.input(watch, &live.stack, inputs).await
     }
 
     fn record(&self, target: Target, action: String) {
@@ -443,7 +443,11 @@ impl DisplayService {
                 .map(DisplayResponse::Watching),
             DisplayRequest::Control { watch, take } => self.control(watch, take).await,
             DisplayRequest::Input { watch, input } => self
-                .input(watch, input)
+                .input(watch, vec![input])
+                .await
+                .map(|()| DisplayResponse::Delivered),
+            DisplayRequest::Inputs { watch, inputs } => self
+                .input(watch, inputs)
                 .await
                 .map(|()| DisplayResponse::Delivered),
             DisplayRequest::Browser { target, tab } => self
@@ -497,6 +501,7 @@ fn session_may(caller: SessionId, request: &DisplayRequest) -> Result<(), String
         | DisplayRequest::Watch { .. }
         | DisplayRequest::Control { .. }
         | DisplayRequest::Input { .. }
+        | DisplayRequest::Inputs { .. }
         | DisplayRequest::Navigate { .. }
         | DisplayRequest::Resize { .. } => Err(
             "only the owner may launch apps on, close, watch, control or resize a display"

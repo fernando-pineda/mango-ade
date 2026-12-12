@@ -14,9 +14,9 @@ use crate::stack::Stack;
 
 const VIDEO_LOG: &str = "video.log";
 const GOP_FRAMES: usize = 60;
-const FRAME_BACKLOG: usize = GOP_FRAMES + 4;
+const FRAME_BACKLOG: usize = 2 * GOP_FRAMES + 4;
 const RUN_NAME_BYTES: usize = 4;
-const ENCODE: [&str; 20] = [
+const ENCODE: [&str; 28] = [
     "-fps_mode",
     "passthrough",
     "-c:v",
@@ -25,10 +25,18 @@ const ENCODE: [&str; 20] = [
     "ultrafast",
     "-tune",
     "zerolatency",
+    "-crf",
+    "23",
+    "-maxrate",
+    "12M",
+    "-bufsize",
+    "4M",
+    "-force_key_frames",
+    "expr:gte(t,n_forced)",
     "-pix_fmt",
     "yuv420p",
     "-threads",
-    "1",
+    "4",
     "-flush_packets",
     "1",
     "-flvflags",

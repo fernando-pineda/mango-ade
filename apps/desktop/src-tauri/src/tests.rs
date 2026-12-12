@@ -150,6 +150,8 @@ enum Served {
     Display,
     #[cfg(target_os = "linux")]
     SessionsAndDisplay,
+    #[cfg(target_os = "linux")]
+    DisplayWithoutBatches,
 }
 
 impl Daemon {
@@ -202,6 +204,10 @@ impl Daemon {
                     .unwrap()
                     .with(display::service(&state, browser_opened_for_display).await)
                     .unwrap(),
+                    #[cfg(target_os = "linux")]
+                    Served::DisplayWithoutBatches => Services::new()
+                        .with(display::DisplayWithoutBatches)
+                        .unwrap(),
                 };
                 serve_until(config, NoNetwork, services, async {
                     let _ = stopped.await;

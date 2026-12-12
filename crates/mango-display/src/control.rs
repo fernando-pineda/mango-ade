@@ -99,7 +99,7 @@ impl Control {
         &self,
         watch: WatchId,
         stack: &Stack,
-        owner_input: OwnerInput,
+        inputs: Vec<OwnerInput>,
     ) -> Result<(), DisplayError> {
         let mut seat = self.seat.lock().await;
         let Seat::Held(holder) = &mut *seat else {
@@ -108,9 +108,11 @@ impl Control {
         if holder.watch != watch {
             return Err(DisplayError::NotInControl(watch));
         }
-        holder.pressed = stack
-            .owner_input(owner_input, holder.pressed.clone())
-            .await?;
+        for owner_input in inputs {
+            holder.pressed = stack
+                .owner_input(owner_input, holder.pressed.clone())
+                .await?;
+        }
         Ok(())
     }
 
