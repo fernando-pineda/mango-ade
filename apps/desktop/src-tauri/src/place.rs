@@ -364,16 +364,12 @@ impl Connector {
             guard.as_ref().filter(|conn| !conn.is_closed()).cloned()
         };
         if let Some(conn) = existing {
-            match Client::from_quic(conn.clone()).await {
-                Ok(client) => return Ok(client),
+            match tokio::time::timeout(PROBE_TIMEOUT, Client::from_quic(conn.clone())).await {
+                Ok(Ok(client)) => return Ok(client),
+                Ok(Err(error)) => self.evict(&conn, &error).await,
                 Err(_) => {
-                    let mut guard = self.quic.lock().await;
-                    if guard
-                        .as_ref()
-                        .is_some_and(|cached| cached.stable_id() == conn.stable_id())
-                    {
-                        *guard = None;
-                    }
+                    self.evict(&conn, &timed_out("reusing the daemon connection"))
+                        .await
                 }
             }
         }
@@ -390,15 +386,22 @@ impl Connector {
         match Client::from_quic(conn.clone()).await {
             Ok(client) => Ok(client),
             Err(error) => {
-                let mut guard = self.quic.lock().await;
-                if guard
-                    .as_ref()
-                    .is_some_and(|cached| cached.stable_id() == conn.stable_id())
-                {
-                    *guard = None;
-                }
+                self.evict(&conn, &error).await;
                 Err(error)
             }
+        }
+    }
+
+    async fn evict(&self, conn: &QuicConnection, error: &ClientError) {
+        let mut guard = self.quic.lock().await;
+        if guard
+            .as_ref()
+            .is_some_and(|cached| cached.stable_id() == conn.stable_id())
+        {
+            *guard = None;
+        }
+        if connection_lost(error) {
+            conn.close();
         }
     }
 }
@@ -1305,7 +1308,7 @@ async fn supervise(
             }
             Err(error) => error,
         };
-        if is_timeout(&error) {
+        if connection_lost(&error) {
             connector.close_quic().await;
         }
         if let Some(target) = connector.updating_target() {
@@ -1363,8 +1366,11 @@ fn timed_out(action: &str) -> ClientError {
     ))
 }
 
-fn is_timeout(error: &ClientError) -> bool {
-    matches!(error, ClientError::Io(error) if error.kind() == io::ErrorKind::TimedOut)
+pub(crate) fn connection_lost(error: &ClientError) -> bool {
+    matches!(
+        error,
+        ClientError::Io(_) | ClientError::Quic(_) | ClientError::Closed
+    )
 }
 
 async fn has_display(client: &mut Client) -> bool {
@@ -1813,6 +1819,7 @@ pub(crate) fn update_for(side: Side) -> Update {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
     use std::time::Duration;
 
     use tokio::sync::watch as sync_watch;
@@ -1821,7 +1828,7 @@ mod tests {
     use mango_protocol::{FamilyId, FamilyVersionMismatch, RequestError};
 
     use super::{
-        Backoff, MAX_RETRY, PlaceStatus, RETRY, Update, is_timeout, status_after, timed_out,
+        Backoff, MAX_RETRY, PlaceStatus, RETRY, Update, connection_lost, status_after, timed_out,
         wait_retry,
     };
 
@@ -1906,9 +1913,16 @@ mod tests {
     }
 
     #[test]
-    fn timeouts_are_recognized_so_the_stale_connection_is_closed() {
-        assert!(is_timeout(&timed_out("listing sessions")));
-        assert!(!is_timeout(&ClientError::Closed));
+    fn a_dropped_connection_is_told_apart_from_a_refused_request() {
+        assert!(connection_lost(&timed_out("listing sessions")));
+        assert!(connection_lost(&ClientError::Io(io::Error::from(
+            io::ErrorKind::ConnectionReset
+        ))));
+        assert!(connection_lost(&ClientError::Closed));
+        assert!(!connection_lost(&ClientError::UnexpectedFrame));
+        assert!(!connection_lost(&ClientError::Failure(
+            RequestError::Malformed
+        )));
     }
 
     #[test]

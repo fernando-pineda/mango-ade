@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { appendMessage, applyChunk, compactionSummary, editedMessage, outgoingFrom, previewLine, rewindMessages, sinceLatestBoundary, withBoundary } from "./chat-model"
+import { appendMessage, applyChunk, compactionSummary, editedMessage, isLastChunk, outgoingFrom, previewLine, rewindMessages, sinceLatestBoundary, withBoundary } from "./chat-model"
 import type { ChunkDto, MessageDto, PartDto } from "./ipc"
 
 function run(chunks: readonly ChunkDto[]): PartDto[] {
@@ -43,6 +43,16 @@ describe("applyChunk", () => {
       { type: "finished" },
     ])
     expect(parts.map((part) => part.type)).toEqual(["text", "ui", "text"])
+  })
+})
+
+describe("isLastChunk", () => {
+  it("ends the live reply on a finish, a failure and a dropped connection but not on content", () => {
+    expect(isLastChunk({ type: "finished" })).toBe(true)
+    expect(isLastChunk({ type: "failed", message: "x" })).toBe(true)
+    expect(isLastChunk({ type: "disconnected" })).toBe(true)
+    expect(isLastChunk({ type: "text", delta: "x" })).toBe(false)
+    expect(run([{ type: "text", delta: "Half" }, { type: "disconnected" }])).toEqual([{ type: "text", text: "Half" }])
   })
 })
 

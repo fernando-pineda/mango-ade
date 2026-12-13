@@ -220,6 +220,7 @@ const chunkSchema = v.variant("type", [
   v.object({ type: v.literal("generation"), generation: generationSchema }),
   v.object({ type: v.literal("finished") }),
   v.object({ type: v.literal("failed"), message: v.string() }),
+  v.object({ type: v.literal("disconnected") }),
 ])
 
 const partSchema = v.variant("type", [

@@ -18,6 +18,9 @@ import { Button } from "@/components/base/buttons/button"
 import { Spinner } from "@/components/base/spinner/spinner"
 import { NoticeCard } from "@/components/notice-card"
 import type { PlaceId } from "@/lib/ipc"
+import { isConnected } from "@/lib/place-status"
+import { subscribeMobileForeground } from "@/mobile/mobile-lifecycle"
+import { placesStore } from "@/state/places"
 import { cx } from "@/utils/cx"
 
 import type { AvatarState } from "./avatar-model"
@@ -37,6 +40,7 @@ import {
   loadChat,
   queueChat,
   queuesNext,
+  resumeChat,
   sendChat,
   showChatError,
   steerQueuedChat,
@@ -47,7 +51,7 @@ import { ComposerAttachmentTiles } from "./composer-attachments"
 import { getBotDraft, setBotDraft, useBotDraft } from "./drafts"
 import { stopBot, type Bot, type MessageDto, type Outgoing, type QueuedDto } from "./ipc"
 import { BotModelMenu } from "./model-menu"
-import { botKey } from "./store"
+import { botKey, botsStore } from "./store"
 import { UserMessage } from "./user-message"
 import { followTranscript, registerStickTracker, trackStickToBottom, type StickTracker } from "./stick-to-bottom"
 
@@ -60,9 +64,24 @@ export function useBotChat(place: PlaceId, bot: number, replying: boolean): BotC
   const key = botKey(place, bot)
   const chat = chatsStore.use((current) => current.get(key) ?? EMPTY_CHAT)
   const wasReplying = useRef(replying)
+  const connected = placesStore.use((state) => isConnected(state.places.find((snapshot) => snapshot.place === place)))
+  const listError = botsStore.use((state) => state.get(place)?.error ?? null)
+  const reachable = connected && listError === null
   useEffect(() => {
     void loadChat(place, bot)
   }, [place, bot])
+  const wasReachable = useRef(reachable)
+  useEffect(() => {
+    if (reachable && !wasReachable.current) resumeChat(place, bot)
+    wasReachable.current = reachable
+  }, [place, bot, reachable])
+  useEffect(
+    () =>
+      subscribeMobileForeground((active) => {
+        if (active) resumeChat(place, bot)
+      }),
+    [place, bot],
+  )
   useEffect(() => {
     if (replying && !wasReplying.current) void attachChat(place, bot)
     wasReplying.current = replying

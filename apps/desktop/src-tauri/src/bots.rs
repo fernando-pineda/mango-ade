@@ -22,7 +22,8 @@ use tokio::task::JoinHandle;
 use crate::config::PlaceId;
 use crate::keep_alive::KeepAlive;
 use crate::place::{
-    Backoff, CommandError, Connector, ReportProtocolWarning, protocol_warning, wait_retry,
+    Backoff, CommandError, Connector, ReportProtocolWarning, connection_lost, protocol_warning,
+    wait_retry,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -36,6 +37,7 @@ pub enum ChunkDto {
     Generation { generation: GenerationDto },
     Finished,
     Failed { message: String },
+    Disconnected,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1934,15 +1936,29 @@ pub async fn subscribe(
     })?
 }
 
+fn next_chunk(next: Option<Result<BotEvent, ClientError>>) -> Option<ChunkDto> {
+    match next {
+        Some(Ok(event)) => event_chunk(event),
+        Some(Err(error)) if connection_lost(&error) => Some(ChunkDto::Disconnected),
+        Some(Err(error)) => Some(ChunkDto::Failed {
+            message: error.to_string(),
+        }),
+        None => Some(ChunkDto::Disconnected),
+    }
+}
+
 async fn forward_chunks(
     mut events: mango_client::Events<'_, Bots>,
     chunks: Channel<ChunkDto>,
 ) -> Result<(), CommandError> {
-    while let Some(event) = events.next().await {
-        let Some(chunk) = event_chunk(event?) else {
+    loop {
+        let Some(chunk) = next_chunk(events.next().await) else {
             continue;
         };
-        let last = matches!(chunk, ChunkDto::Finished | ChunkDto::Failed { .. });
+        let last = matches!(
+            chunk,
+            ChunkDto::Finished | ChunkDto::Failed { .. } | ChunkDto::Disconnected
+        );
         chunks
             .send(chunk)
             .map_err(|error| CommandError::Refused(format!("the chat view closed: {error}")))?;
@@ -1950,9 +1966,6 @@ async fn forward_chunks(
             return Ok(());
         }
     }
-    Err(CommandError::Refused(
-        "the daemon closed the reply".to_owned(),
-    ))
 }
 
 pub fn watch_reports(
@@ -2170,6 +2183,45 @@ mod tests {
     use mango_protocol::bots::{UiNumber, UiOption, UiSeries, UiWeatherDay, UiWeatherHour};
 
     use super::*;
+
+    fn kind(chunk: Option<ChunkDto>) -> serde_json::Value {
+        serde_json::to_value(chunk.expect("a chunk")).unwrap()
+    }
+
+    #[test]
+    fn a_dropped_connection_after_acceptance_reaches_the_frontend_as_a_disconnect() {
+        let lost = ClientError::Io(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+        assert_eq!(
+            kind(next_chunk(Some(Err(lost)))),
+            serde_json::json!({"type": "disconnected"})
+        );
+        assert_eq!(
+            kind(next_chunk(Some(Err(ClientError::Closed)))),
+            serde_json::json!({"type": "disconnected"})
+        );
+        assert_eq!(
+            kind(next_chunk(None)),
+            serde_json::json!({"type": "disconnected"})
+        );
+    }
+
+    #[test]
+    fn a_reply_that_goes_wrong_after_acceptance_keeps_its_message_and_says_why() {
+        assert_eq!(
+            kind(next_chunk(Some(Err(ClientError::UnexpectedFrame)))),
+            serde_json::json!({"type": "failed", "message": "unexpected frame from the daemon"})
+        );
+        assert_eq!(
+            kind(next_chunk(Some(Ok(BotEvent::Failed(
+                "it crashed".to_owned()
+            ))))),
+            serde_json::json!({"type": "failed", "message": "it crashed"})
+        );
+        assert_eq!(
+            kind(next_chunk(Some(Ok(BotEvent::Finished)))),
+            serde_json::json!({"type": "finished"})
+        );
+    }
 
     #[test]
     fn generative_ui_components_reach_the_frontend_in_its_names() {
