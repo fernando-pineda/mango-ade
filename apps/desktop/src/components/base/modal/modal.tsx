@@ -1,9 +1,11 @@
-import { createContext, useContext, type ReactNode } from "react"
+import { createContext, useContext, useState, type ReactNode } from "react"
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog"
 
 import { CloseButton } from "@/components/base/buttons/close-button"
 import { ScrollFade, useScrollFade } from "@/components/foundations/scroll-fade/scroll-fade"
 import { cx } from "@/utils/cx"
+
+import { createBackdropPress } from "./backdrop-press"
 
 export type ModalSize = "sm" | "md" | "lg" | "xl"
 
@@ -58,12 +60,13 @@ export function Modal({
   className,
   children,
 }: ModalProps) {
+  const [backdropPress] = useState(createBackdropPress)
   return (
     <DialogPrimitive.Root
       disablePointerDismissal={!isDismissable}
       open={isOpen}
       onOpenChange={(open, details) => {
-        if (!open && isKeyboardDismissDisabled && details.reason === "escape-key") {
+        if (!open && ((isKeyboardDismissDisabled && details.reason === "escape-key") || !backdropPress.allows(details.reason, details.event))) {
           details.cancel()
           return
         }
@@ -71,8 +74,12 @@ export function Modal({
       }}
     >
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Backdrop className={styles.backdrop} data-slot="modal-backdrop" />
-        <DialogPrimitive.Viewport className={cx(styles.viewport, align === "top" && "items-start pt-[12vh] sm:pt-[12vh]")} data-slot="modal-viewport">
+        <DialogPrimitive.Backdrop className={styles.backdrop} data-slot="modal-backdrop" onPointerDownCapture={backdropPress.start} />
+        <DialogPrimitive.Viewport
+          className={cx(styles.viewport, align === "top" && "items-start pt-[12vh] sm:pt-[12vh]")}
+          data-slot="modal-viewport"
+          onPointerDownCapture={backdropPress.start}
+        >
           <DialogPrimitive.Popup
             className={cx(styles.popup, styles.size[size], className)}
             data-slot="modal"
