@@ -29,6 +29,8 @@ describe("composerAttachmentKind", () => {
     ["report.pdf", "application/pdf", "", "document"],
     ["notes.md", "text/markdown", "", "document"],
     ["archive.zip", "application/zip", "", "file"],
+    ["logo.svg", "image/svg+xml", "blob:logo", "image"],
+    ["logo.svg", "image/svg+xml", "", "file"],
   ])("classifies %s (%s) as %s", (name, mime, url, kind) => {
     expect(composerAttachmentKind(file(name, mime, url))).toBe(kind)
   })

@@ -13,6 +13,8 @@ import {
 } from "@/components/ai-elements/prompt-attachments"
 import { PromptInput } from "@/components/ai-elements/prompt-input"
 
+import { outgoingFrom } from "./chat-model"
+
 const MIB = 1024 * 1024
 
 function makeAttachment(
@@ -306,6 +308,26 @@ describe("prompt-attachments video & compression support", () => {
     expect(result.text).not.toContain("[Attached file:")
     expect(result.text).not.toContain("error line 1")
     expect(result.text).not.toContain("repro.mp4")
+  })
+
+  it.each([
+    ["image/svg+xml", "logo.svg"],
+    ["", "logo.svg"],
+    ["application/octet-stream", "LOGO.SVG"],
+  ])("sends an svg with type %j named %s as a file, never as an image", async (mediaType, name) => {
+    const svg = makeAttachment(name, new TextEncoder().encode("<svg xmlns='http://www.w3.org/2000/svg'/>"), mediaType, "s1")
+    const png = makeAttachment("frame.png", new Uint8Array([137, 80, 78, 71]), "image/png", "i1")
+
+    const result = await prepareBotMessagePayload("look", [png, svg])
+    if ("error" in result) throw new Error(result.error)
+    expect(result.files.map((part) => part.mediaType)).toEqual(["image/png", "image/svg+xml"])
+
+    const outgoing = outgoingFrom(result.text, result.files)
+    expect(outgoing.images.map((input) => input.name)).toEqual(["frame.png"])
+    expect(outgoing.videos).toEqual([])
+    expect(outgoing.files).toEqual([
+      { mimeType: "image/svg+xml", name, dataBase64: btoa("<svg xmlns='http://www.w3.org/2000/svg'/>") },
+    ])
   })
 
   it("enforces per-file, per-message count, and total limits for non-media files", async () => {

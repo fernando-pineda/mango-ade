@@ -1,5 +1,7 @@
 import type { FileUIPart } from "ai"
 
+import { isSupportedBotImageMime, isSupportedBotVideoMime } from "@/components/ai-elements/prompt-attachments"
+
 import type { ChunkDto, GenerationDto, MediaInput, MessageDto, Outgoing, PartDto } from "./ipc"
 
 export const REMOVED_GENERATION = "removed from the gallery"
@@ -167,8 +169,8 @@ export function outgoingFrom(text: string, files: readonly FileUIPart[]): Outgoi
       dataBase64: base64Of(file.url),
       ...(file.filename === undefined ? {} : { name: file.filename }),
     }
-    if (file.mediaType.startsWith("image/")) outgoing.images.push(input)
-    else if (file.mediaType.startsWith("video/")) outgoing.videos.push(input)
+    if (isSupportedBotImageMime(file.mediaType)) outgoing.images.push(input)
+    else if (isSupportedBotVideoMime(file.mediaType)) outgoing.videos.push(input)
     else outgoing.files.push(input)
   }
   return outgoing

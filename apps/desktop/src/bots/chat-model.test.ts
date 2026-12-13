@@ -138,6 +138,27 @@ describe("chat helpers", () => {
     })
   })
 
+  it("keeps svg and unsupported image or video types out of the vision and video channels", () => {
+    const part = (mediaType: string, filename: string) => ({ type: "file" as const, mediaType, filename, url: `data:${mediaType};base64,AAA` })
+    const outgoing = outgoingFrom("hi", [
+      part("image/png", "a.png"),
+      part("image/jpeg", "b.jpg"),
+      part("image/webp", "c.webp"),
+      part("image/gif", "d.gif"),
+      part("IMAGE/PNG ", "e.png"),
+      part("video/mp4", "f.mp4"),
+      part("video/webm", "g.webm"),
+      part("image/svg+xml", "h.svg"),
+      part("image/heic", "i.heic"),
+      part("image/tiff", "j.tiff"),
+      part("image/avif", "k.avif"),
+      part("video/x-msvideo", "l.avi"),
+    ])
+    expect(outgoing.images.map((input) => input.name)).toEqual(["a.png", "b.jpg", "c.webp", "d.gif", "e.png"])
+    expect(outgoing.videos.map((input) => input.name)).toEqual(["f.mp4", "g.webm"])
+    expect(outgoing.files.map((input) => input.name)).toEqual(["h.svg", "i.heic", "j.tiff", "k.avif", "l.avi"])
+  })
+
   it("rewinds to the messages stored before an id and keeps only the optimistic one it is told to", () => {
     const stored = (id: number): MessageDto => ({ id, role: "user", parts: [], sentAtMs: id })
     const optimistic: MessageDto = { role: "user", parts: [], sentAtMs: 99 }

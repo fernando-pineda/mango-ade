@@ -30,6 +30,7 @@ import {
   extractFilePath,
   formatAttachmentSize,
   isVideoAttachment,
+  normalizedDocumentMime,
   normalizedVideoMime,
   type PromptInputAttachmentFile,
 } from "./prompt-attachments"
@@ -87,7 +88,8 @@ function filterCommands(
 function createAttachment(file: File): PromptInputAttachmentFile {
   const rawMediaType = file.type || "application/octet-stream"
   const videoMime = normalizedVideoMime({ mediaType: rawMediaType, name: file.name })
-  const mediaType = videoMime ?? rawMediaType
+  const documentMime = normalizedDocumentMime({ mediaType: rawMediaType, name: file.name })
+  const mediaType = videoMime ?? (documentMime === "image/svg+xml" ? documentMime : rawMediaType)
   const isMedia = mediaType.startsWith("image/") || videoMime !== null
   const url = isMedia && typeof URL.createObjectURL === "function" ? URL.createObjectURL(file) : ""
   const id =

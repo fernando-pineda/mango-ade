@@ -5394,6 +5394,7 @@ fn attachment_extension(mime_type: &str, name: Option<&str>) -> String {
         "audio/mpeg" => Some("mp3"),
         "audio/wav" => Some("wav"),
         "audio/mp4" => Some("m4a"),
+        "image/svg+xml" => Some("svg"),
         _ => None,
     };
     let raw = from_mime.map(str::to_owned).or_else(|| {
@@ -5426,6 +5427,7 @@ const TEXT_PAYLOAD_MIMES: &[&str] = &[
     "application/sql",
     "application/x-sh",
     "application/xhtml+xml",
+    "image/svg+xml",
 ];
 
 const TEXT_PAYLOAD_EXTENSIONS: &[&str] = &[
@@ -6225,6 +6227,36 @@ mod tests {
             attachment_id,
             abs_path,
             data,
+        }
+    }
+
+    #[test]
+    fn svg_files_pass_validation_and_are_embedded_as_text() {
+        use mango_protocol::bots::BotFile;
+
+        let markup = b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec();
+        for name in [Some("logo.svg".to_owned()), None] {
+            let file = BotFile {
+                mime_type: "image/svg+xml".to_owned(),
+                name: name.clone(),
+                data: markup.clone(),
+            };
+            assert!(validate_message_input("", &[], &[], &[file]).is_ok());
+            assert_eq!(
+                attachment_extension("image/svg+xml", name.as_deref()),
+                "svg"
+            );
+            assert!(is_text_payload("image/svg+xml", name.as_deref()));
+
+            let persisted = persisted_file("image/svg+xml", name.as_deref(), markup.clone());
+            assert!(persisted.attachment_id.ends_with(".svg"));
+            let (blocks, _) = file_content_blocks(&[persisted], true);
+            assert_eq!(blocks[0]["type"], "resource");
+            assert_eq!(
+                blocks[0]["resource"]["text"],
+                String::from_utf8(markup.clone()).unwrap()
+            );
+            assert_eq!(blocks[0]["resource"]["mimeType"], "image/svg+xml");
         }
     }
 
