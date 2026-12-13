@@ -21,7 +21,7 @@ vi.mock("./ipc", () => ({
   setBotProviderEnabled: vi.fn(),
 }))
 
-import { attachChat, chatsStore, editChatMessage, forgetChat, loadChat, queueChat, receiveReport, sendChat, steerQueuedChat, takeSilentTurn, unqueueChat } from "./chat-store"
+import { attachChat, chatsStore, editChatMessage, forgetChat, loadChat, queueChat, receiveReport, resumeChat, sendChat, steerQueuedChat, takeSilentTurn, unqueueChat } from "./chat-store"
 import { botActivityStore, botsStore } from "./store"
 import type { ChunkDto, HistoryDto } from "./ipc"
 
@@ -104,6 +104,171 @@ describe("bot chat store", () => {
     await flush()
     expect(chat()).toMatchObject({ status: "idle", live: null, error: "Error: the daemon closed the reply" })
     expect(chat()?.messages).toHaveLength(1)
+  })
+
+  describe("when the connection drops after the daemon accepted the message", () => {
+    const hi = { text: "Hi", images: [], videos: [], files: [] }
+    const accepted: HistoryDto = { messages: [{ id: 1, role: "user", parts: [{ type: "text", text: "Hi" }], sentAtMs: 1 }], replying: null, queue: [] }
+
+    function dropWith(chunks: readonly ChunkDto[]) {
+      mocks.sendToBot.mockImplementation((_place: string, _bot: number, _outgoing: unknown, onChunk: OnChunk) => {
+        for (const chunk of chunks) onChunk(chunk)
+        onChunk({ type: "disconnected" })
+        return Promise.resolve()
+      })
+    }
+
+    it("keeps the sent message and shows the finished reply without an error when it drops before the first chunk", async () => {
+      dropWith([])
+      const reply: HistoryDto = { messages: [...accepted.messages, { id: 2, role: "assistant", parts: [{ type: "text", text: "Done" }], sentAtMs: 2 }], replying: null, queue: [] }
+      await loadChat("host", 1)
+      mocks.botHistory.mockResolvedValue(reply)
+      await sendChat("host", 1, hi)
+      await flush()
+      expect(chat()).toMatchObject({ status: "idle", live: null, error: null })
+      expect(chat()?.messages).toEqual(reply.messages)
+      expect(takeSilentTurn("host", 1)).toBe(false)
+    })
+
+    it("re-attaches to the reply that is still running when it drops mid-reply", async () => {
+      dropWith([{ type: "text", delta: "Half" }])
+      mocks.subscribeBot.mockResolvedValue(true)
+      await loadChat("host", 1)
+      mocks.botHistory.mockResolvedValue({ ...accepted, replying: [{ type: "text", text: "Half and more" }] })
+      await sendChat("host", 1, hi)
+      await flush()
+      expect(mocks.subscribeBot).toHaveBeenCalledTimes(1)
+      expect(chat()).toMatchObject({ status: "streaming", error: null })
+      expect(chat()?.messages).toEqual(accepted.messages)
+    })
+
+    it("keeps the sent message without an error while the history is out of reach and reloads it once the place is back", async () => {
+      dropWith([{ type: "text", delta: "Half" }])
+      await loadChat("host", 1)
+      mocks.botHistory.mockRejectedValue("transport failed: connection lost")
+      await sendChat("host", 1, hi)
+      await flush()
+      expect(chat()).toMatchObject({ status: "idle", live: null, error: null })
+      expect(chat()?.messages).toMatchObject([{ role: "user", parts: [{ type: "text", text: "Hi" }] }])
+
+      expect(chat()?.stale).toBe(true)
+
+      mocks.botHistory.mockRejectedValue("transport failed: connection lost")
+      resumeChat("host", 1)
+      await flush()
+      expect(mocks.botHistory).toHaveBeenCalledTimes(3)
+      expect(chat()).toMatchObject({ status: "idle", error: null, stale: true })
+      expect(chat()?.messages).toMatchObject([{ role: "user", parts: [{ type: "text", text: "Hi" }] }])
+
+      mocks.botHistory.mockResolvedValue(accepted)
+      resumeChat("host", 1)
+      await flush()
+      expect(mocks.botHistory).toHaveBeenCalledTimes(4)
+      expect(chat()).toMatchObject({ status: "idle", error: null, stale: false })
+      expect(chat()?.messages).toEqual(accepted.messages)
+
+      resumeChat("host", 1)
+      await flush()
+      expect(mocks.botHistory).toHaveBeenCalledTimes(4)
+
+      receiveReport({ type: "message", place: "host", bot: 1, message: { role: "user", parts: [{ type: "text", text: "Hi" }], sentAtMs: 9 } })
+      expect(chat()?.messages).toHaveLength(2)
+    })
+
+    async function staleChat() {
+      dropWith([])
+      await loadChat("host", 1)
+      mocks.botHistory.mockRejectedValue("transport failed: connection lost")
+      await sendChat("host", 1, hi)
+      await flush()
+      expect(chat()?.stale).toBe(true)
+      mocks.botHistory.mockClear()
+    }
+
+    it("loads the history once for resumes that arrive together", async () => {
+      await staleChat()
+      mocks.botHistory.mockResolvedValue(accepted)
+      resumeChat("host", 1)
+      resumeChat("host", 1)
+      resumeChat("host", 1)
+      await flush()
+      expect(mocks.botHistory).toHaveBeenCalledTimes(1)
+      expect(chat()).toMatchObject({ stale: false, error: null })
+    })
+
+    it("leaves a reply that is streaming alone", async () => {
+      await staleChat()
+      mocks.subscribeBot.mockResolvedValue(true)
+      mocks.botHistory.mockResolvedValue({ ...accepted, replying: [] })
+      await attachChat("host", 1)
+      mocks.botHistory.mockClear()
+      resumeChat("host", 1)
+      await flush()
+      expect(mocks.botHistory).not.toHaveBeenCalled()
+      expect(chat()?.status).toBe("streaming")
+    })
+
+    it("drops a resume that a newer load or reply overtakes", async () => {
+      await staleChat()
+      let resolve: (history: HistoryDto) => void = () => {}
+      mocks.botHistory.mockReturnValueOnce(new Promise<HistoryDto>((done) => { resolve = done }))
+      resumeChat("host", 1)
+      mocks.botHistory.mockResolvedValue({ ...accepted, replying: [] })
+      mocks.subscribeBot.mockResolvedValue(true)
+      await attachChat("host", 1)
+      resolve({ messages: [], replying: null, queue: [] })
+      await flush()
+      expect(chat()).toMatchObject({ status: "streaming" })
+      expect(chat()?.messages).toEqual(accepted.messages)
+    })
+
+    it("does not reload a chat that is not stale", async () => {
+      await loadChat("host", 1)
+      resumeChat("host", 1)
+      await flush()
+      expect(mocks.botHistory).toHaveBeenCalledTimes(1)
+    })
+
+    it("reloads the history when it drops while attached to a running reply", async () => {
+      mocks.botHistory.mockResolvedValue({ ...EMPTY, replying: [{ type: "text", text: "Half" }] })
+      let emit: OnChunk = () => {}
+      mocks.subscribeBot.mockImplementation((_place: string, _bot: number, onChunk: OnChunk) => {
+        emit = onChunk
+        return Promise.resolve(true)
+      })
+      await loadChat("host", 1)
+      mocks.botHistory.mockResolvedValue({ messages: [{ id: 2, role: "assistant", parts: [{ type: "text", text: "Done" }], sentAtMs: 2 }], replying: null, queue: [] })
+      emit({ type: "disconnected" })
+      await flush()
+      expect(chat()).toMatchObject({ status: "idle", live: null, error: null, stale: false })
+      expect(chat()?.messages).toMatchObject([{ role: "assistant" }])
+    })
+
+    it("does not roll back an edit either", async () => {
+      mocks.botHistory.mockResolvedValue({ messages: [{ id: 1, role: "user", parts: [{ type: "text", text: "first" }], sentAtMs: 1 }], replying: null, queue: [] })
+      mocks.editBotMessage.mockImplementation((_place: string, _bot: number, _id: number, _text: string, onChunk: OnChunk) => {
+        onChunk({ type: "disconnected" })
+        return Promise.resolve()
+      })
+      await loadChat("host", 1)
+      mocks.botHistory.mockResolvedValue({ messages: [{ id: 1, role: "user", parts: [{ type: "text", text: "edited" }], sentAtMs: 3 }], replying: null, queue: [] })
+      await editChatMessage("host", 1, 1, "edited")
+      await flush()
+      expect(chat()).toMatchObject({ status: "idle", error: null })
+      expect(chat()?.messages).toMatchObject([{ parts: [{ type: "text", text: "edited" }] }])
+    })
+
+    it("still reports a failure the agent itself raised", async () => {
+      mocks.sendToBot.mockImplementation((_place: string, _bot: number, _outgoing: unknown, onChunk: OnChunk) => {
+        onChunk({ type: "failed", message: "the agent crashed" })
+        return Promise.resolve()
+      })
+      await loadChat("host", 1)
+      mocks.botHistory.mockResolvedValue(accepted)
+      await sendChat("host", 1, hi)
+      await flush()
+      expect(chat()).toMatchObject({ status: "idle", error: "the agent crashed" })
+    })
   })
 
   it("keeps a report that lands while the first history load is in flight", async () => {

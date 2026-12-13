@@ -44,15 +44,17 @@ export type BotChatState = {
   status: ChatStatus
   error: string | null
   queue: readonly QueuedDto[]
+  stale: boolean
 }
 
-export const EMPTY_CHAT: BotChatState = { messages: [], live: null, status: "loading", error: null, queue: [] }
+export const EMPTY_CHAT: BotChatState = { messages: [], live: null, status: "loading", error: null, queue: [], stale: false }
 
 export const chatsStore = createStore<ReadonlyMap<string, BotChatState>>(new Map())
 
 const generations = new Map<string, number>()
 const silentTurns = new Set<string>()
 const pendingSent = new Map<string, MessageDto>()
+const resuming = new Set<string>()
 
 function chatOf(key: string): BotChatState {
   return chatsStore.get().get(key) ?? EMPTY_CHAT
@@ -95,20 +97,24 @@ function merged(key: string, history: readonly MessageDto[], previous: readonly 
   )
 }
 
-async function settle(place: PlaceId, bot: number, generation: number, error: string | null): Promise<void> {
+async function reloadAfterTurn(place: PlaceId, bot: number, generation: number, error: string | null, deferFailure: boolean): Promise<void> {
   const key = botKey(place, bot)
-  recordBotActivity(place, bot, Date.now())
   void refreshBots(place)
   try {
     const history = await botHistory(place, bot)
     if (!current(key, generation)) return
-    patch(key, (previous) => ({ messages: merged(key, history.messages, previous.messages), live: null, status: "idle", error, queue: history.queue }))
+    patch(key, (previous) => ({ messages: merged(key, history.messages, previous.messages), live: null, status: "idle", error, queue: history.queue, stale: false }))
     pendingSent.delete(key)
     if (history.replying !== null) void attachChat(place, bot)
   } catch (failure) {
     if (!current(key, generation)) return
-    patch(key, (previous) => ({ ...previous, live: null, status: "idle", error: error ?? String(failure) }))
+    patch(key, (previous) => ({ ...previous, live: null, status: "idle", error: deferFailure ? null : (error ?? String(failure)), stale: deferFailure }))
   }
+}
+
+function settle(place: PlaceId, bot: number, generation: number, error: string | null): Promise<void> {
+  recordBotActivity(place, bot, Date.now())
+  return reloadAfterTurn(place, bot, generation, error, false)
 }
 
 function chunkHandler(place: PlaceId, bot: number, generation: number): (chunk: ChunkDto) => void {
@@ -122,6 +128,7 @@ function chunkHandler(place: PlaceId, bot: number, generation: number): (chunk: 
     }))
     if (chunk.type === "finished") void settle(place, bot, generation, null)
     if (chunk.type === "failed") void settle(place, bot, generation, chunk.message)
+    if (chunk.type === "disconnected") void reloadAfterTurn(place, bot, generation, null, true)
   }
 }
 
@@ -133,12 +140,23 @@ export async function loadChat(place: PlaceId, bot: number): Promise<void> {
   try {
     const history = await botHistory(place, bot)
     if (!current(key, generation)) return
-    patch(key, (previous) => ({ messages: merged(key, history.messages, previous.messages), live: null, status: "idle", error: null, queue: history.queue }))
+    patch(key, (previous) => ({ messages: merged(key, history.messages, previous.messages), live: null, status: "idle", error: null, queue: history.queue, stale: false }))
+    pendingSent.delete(key)
     if (history.replying !== null) await attachChat(place, bot)
   } catch (failure) {
     if (!current(key, generation)) return
     patch(key, (previous) => ({ ...previous, status: "idle", error: `Could not load the conversation: ${String(failure)}` }))
   }
+}
+
+export function resumeChat(place: PlaceId, bot: number): void {
+  const key = botKey(place, bot)
+  const chat = chatOf(key)
+  if (!chat.stale || isChatBusy(chat) || resuming.has(key)) return
+  resuming.add(key)
+  void reloadAfterTurn(place, bot, nextGeneration(key), null, true).finally(() => {
+    resuming.delete(key)
+  })
 }
 
 export async function attachChat(place: PlaceId, bot: number): Promise<void> {
@@ -258,6 +276,7 @@ export function forgetChat(place: PlaceId, bot: number): void {
   generations.delete(key)
   silentTurns.delete(key)
   pendingSent.delete(key)
+  resuming.delete(key)
   if (!chatsStore.get().has(key)) return
   const next = new Map(chatsStore.get())
   next.delete(key)

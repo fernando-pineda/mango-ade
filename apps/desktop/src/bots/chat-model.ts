@@ -56,12 +56,13 @@ export function applyChunk(parts: readonly PartDto[], chunk: ChunkDto): PartDto[
       return withGeneration(parts, chunk.generation)
     case "finished":
     case "failed":
+    case "disconnected":
       return [...parts]
   }
 }
 
 export function isLastChunk(chunk: ChunkDto): boolean {
-  return chunk.type === "finished" || chunk.type === "failed"
+  return chunk.type === "finished" || chunk.type === "failed" || chunk.type === "disconnected"
 }
 
 export function messageText(message: Pick<MessageDto, "parts">): string {
