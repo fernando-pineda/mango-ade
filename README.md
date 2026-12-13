@@ -270,7 +270,7 @@ bun test tools/tests
 
 ## Releases
 
-Current release: **v2.5.1** (display streaming at 60 fps on Linux with a key frame every second, a viewer that keeps decoding through bursts, owner input sent in batches with a fallback for older daemons, and touch scroll and tap on mobile; `@mango-ade/tools` stays 0.7.0). Every release (GitHub release, version bump, `@mango-ade/tools` npm publish, macOS desktop bundle, or iOS TestFlight upload) must update `README.md` and all affected package READMEs before tagging or publishing. See [docs/release.md](docs/release.md) and [CHANGELOG.md](CHANGELOG.md).
+Current release: **v2.5.2** (a connection drop after the daemon accepts a chat message no longer rolls the message back or shows Could not send: the chat reloads its history silently on reconnect or when the app returns to the foreground, and a stale cached QUIC connection is evicted instead of hanging the next send; `@mango-ade/tools` stays 0.7.0). Every release (GitHub release, version bump, `@mango-ade/tools` npm publish, macOS desktop bundle, or iOS TestFlight upload) must update `README.md` and all affected package READMEs before tagging or publishing. See [docs/release.md](docs/release.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
