@@ -8,7 +8,7 @@ use clap::Args;
 use mango_apps::{AppsService, BackendEnv};
 use mango_bots::{
     BotsConfig, BotsService, DEFAULT_COMPACT_MIN_MESSAGES, Runners, read_compact_after,
-    read_max_workers,
+    read_max_workers, read_turn_idle_timeout,
 };
 use mango_bus::BusService;
 use mango_daemon::{
@@ -155,6 +155,13 @@ pub async fn run(args: DaemonArgs) -> Result<DaemonOutcome, DaemonCommandError> 
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
         .map_or_else(|| read_compact_after(&config_file), Duration::from_millis);
+    let turn_idle_timeout = std::env::var("MANGO_BOT_TURN_IDLE_TIMEOUT_MS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .map_or_else(
+            || read_turn_idle_timeout(&config_file),
+            Duration::from_millis,
+        );
     let bots = BotsService::open(
         BotsConfig {
             state_dir: root.join("bots"),
@@ -164,6 +171,7 @@ pub async fn run(args: DaemonArgs) -> Result<DaemonOutcome, DaemonCommandError> 
             task_poll_interval: None,
             compact_after,
             compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
+            turn_idle_timeout,
             max_workers: read_max_workers(&config_file),
         },
         BotHost {

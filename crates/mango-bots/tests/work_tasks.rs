@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use mango_bots::{
     BotsConfig, BotsService, DEFAULT_COMPACT_AFTER, DEFAULT_COMPACT_MIN_MESSAGES,
-    DEFAULT_MAX_WORKERS,
+    DEFAULT_MAX_WORKERS, DEFAULT_TURN_IDLE_TIMEOUT,
 };
 use mango_protocol::bots::{
     Action, BotId, BotsError, BotsRequest, BotsResponse, Outcome, WorkTask, WorkTaskPatch,
@@ -36,6 +36,7 @@ async fn start() -> (PathBuf, Daemon) {
             task_poll_interval: Some(Duration::from_secs(60)),
             compact_after: DEFAULT_COMPACT_AFTER,
             compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
+            turn_idle_timeout: DEFAULT_TURN_IDLE_TIMEOUT,
             max_workers: DEFAULT_MAX_WORKERS,
         },
         FakeHost::new("local"),

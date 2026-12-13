@@ -24,7 +24,7 @@ use mango_protocol::bots::{
 use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{Notify, broadcast, mpsc};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -46,8 +46,8 @@ const DATABASE: &str = "bots.sqlite3";
 const IDLE_STOP: Duration = Duration::from_secs(10 * 60);
 pub const DEFAULT_COMPACT_AFTER: Duration = Duration::from_secs(30 * 60);
 pub const DEFAULT_COMPACT_MIN_MESSAGES: usize = 4;
+pub const DEFAULT_TURN_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 pub const DEFAULT_MAX_WORKERS: usize = 8;
-const MAX_TURN: Duration = Duration::from_secs(30 * 60);
 const PROBE_LIMIT: Duration = Duration::from_secs(30);
 const AUTH_REQUIRED: i64 = -32000;
 const NEEDS_LOGIN: &str = "it needs a login; Settings > Providers shows the command to run";
@@ -272,6 +272,7 @@ pub struct BotsConfig {
     pub task_poll_interval: Option<Duration>,
     pub compact_after: Duration,
     pub compact_min_messages: usize,
+    pub turn_idle_timeout: Duration,
     pub max_workers: usize,
 }
 
@@ -284,6 +285,7 @@ struct BotsFile {
 struct BotsSection {
     max_workers: Option<usize>,
     idle_compact_minutes: Option<u64>,
+    turn_idle_timeout_minutes: Option<u64>,
 }
 
 fn read_bots_section(config_path: &Path) -> BotsSection {
@@ -304,6 +306,14 @@ pub fn read_compact_after(config_path: &Path) -> Duration {
     read_bots_section(config_path)
         .idle_compact_minutes
         .map_or(DEFAULT_COMPACT_AFTER, |minutes| {
+            Duration::from_secs(minutes.saturating_mul(60))
+        })
+}
+
+pub fn read_turn_idle_timeout(config_path: &Path) -> Duration {
+    read_bots_section(config_path)
+        .turn_idle_timeout_minutes
+        .map_or(DEFAULT_TURN_IDLE_TIMEOUT, |minutes| {
             Duration::from_secs(minutes.saturating_mul(60))
         })
 }
@@ -569,6 +579,7 @@ struct Turn {
     next_call: AtomicU64,
     ended: CancellationToken,
     compacted: AtomicBool,
+    activity: Notify,
 }
 
 impl Turn {
@@ -590,6 +601,25 @@ impl Turn {
             next_call: AtomicU64::new(1),
             ended: CancellationToken::new(),
             compacted: AtomicBool::new(false),
+            activity: Notify::new(),
+        }
+    }
+
+    fn touch_activity(&self) {
+        self.activity.notify_one();
+    }
+
+    async fn watch_inactivity(&self, timeout: Duration) {
+        loop {
+            tokio::select! {
+                () = self.activity.notified() => {}
+                () = tokio::time::sleep(timeout) => {
+                    self.timed_out.store(true, Ordering::Relaxed);
+                    self.stop.cancel();
+                    return;
+                }
+                () = self.stop.cancelled() => return,
+            }
         }
     }
 
@@ -2499,23 +2529,22 @@ impl<H: Host> Shared<H> {
                     }
                 }
             }
-            let limit = tokio::spawn({
+            let timeout = self.config.turn_idle_timeout;
+            let watchdog = (!timeout.is_zero()).then(|| {
                 let turn = turn.clone();
-                async move {
-                    tokio::time::sleep(MAX_TURN).await;
-                    turn.timed_out.store(true, Ordering::Relaxed);
-                    turn.stop.cancel();
-                }
+                tokio::spawn(async move { turn.watch_inactivity(timeout).await })
             });
             let mut outcome = match recent {
                 Ok(recent) => self.reply(&bot, &input, &recent, &turn).await,
                 Err(error) => Err(describe(&error)),
             };
-            limit.abort();
+            if let Some(watchdog) = watchdog {
+                watchdog.abort();
+            }
             if turn.timed_out.load(Ordering::Relaxed) {
                 outcome = Err(format!(
-                    "stopped after {} minutes; a reply may run at most that long",
-                    MAX_TURN.as_secs() / 60
+                    "stopped after {} of inactivity",
+                    describe_span(timeout)
                 ));
             }
             self.finalize_generations(bot.id, &turn).await;
@@ -2880,6 +2909,7 @@ impl<H: Host> Shared<H> {
                 {
                     let delay = self.retry_delays[attempt];
                     attempt += 1;
+                    turn.touch_activity();
                     tokio::select! {
                         () = tokio::time::sleep(delay) => {}
                         () = turn.stop.cancelled() => return Ok(()),
@@ -2889,6 +2919,7 @@ impl<H: Host> Shared<H> {
                     {
                         return Ok(());
                     }
+                    turn.touch_activity();
                 }
                 Err(error) => return Err(error.into_message()),
             }
@@ -3253,6 +3284,7 @@ impl<H: Host> Shared<H> {
             };
             tokio::select! {
                 Some(update) = running.updates.recv() => {
+                    turn.touch_activity();
                     if context::absorb_update(&mut running.options, &update) {
                         self.publish_options(running);
                     }
@@ -3955,10 +3987,16 @@ impl<H: Host> Shared<H> {
         };
         let call = (!matches!(action, Action::RenderUi(_) | Action::PublishImage { .. }))
             .then(|| turn.start_tool(action.clone()));
+        turn.touch_activity();
         let outcome = tokio::select! {
             outcome = self.clone().perform(bot, action, &turn) => outcome.unwrap_or_else(Outcome::Failed),
-            () = turn.stop.cancelled() => Outcome::Failed("stopped by the owner".to_owned()),
+            () = turn.stop.cancelled() => Outcome::Failed(if turn.timed_out.load(Ordering::Relaxed) {
+                format!("stopped after {} of inactivity", describe_span(self.config.turn_idle_timeout))
+            } else {
+                "stopped by the owner".to_owned()
+            }),
         };
+        turn.touch_activity();
         if let Some(call) = call {
             turn.end_tool(call, &outcome);
         }
@@ -5950,6 +5988,16 @@ fn truncate_tool_output(text: &str) -> String {
     text[..end].to_owned()
 }
 
+fn describe_span(span: Duration) -> String {
+    let (count, unit) = match span.as_millis() {
+        millis if millis % 60_000 == 0 => (millis / 60_000, "minute"),
+        millis if millis % 1000 == 0 => (millis / 1000, "second"),
+        millis => (millis, "millisecond"),
+    };
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} {unit}{plural}")
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -6010,6 +6058,37 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(compact_after, Duration::from_secs(5 * 60));
         assert_eq!(workers, 3);
+    }
+
+    #[test]
+    fn the_turn_idle_timeout_comes_from_the_bots_section_and_zero_disables_it() {
+        let dir = std::env::temp_dir().join(format!("mango-idle-timeout-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("config.toml");
+        let missing = read_turn_idle_timeout(&config);
+        std::fs::write(&config, "[bots]\nmax_workers = 3\n").unwrap();
+        let unset = read_turn_idle_timeout(&config);
+        std::fs::write(&config, "[bots]\nturn_idle_timeout_minutes = 15\n").unwrap();
+        let fifteen = read_turn_idle_timeout(&config);
+        std::fs::write(&config, "[bots]\nturn_idle_timeout_minutes = 0\n").unwrap();
+        let disabled = read_turn_idle_timeout(&config);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(missing, DEFAULT_TURN_IDLE_TIMEOUT);
+        assert_eq!(unset, DEFAULT_TURN_IDLE_TIMEOUT);
+        assert_eq!(fifteen, Duration::from_secs(15 * 60));
+        assert_eq!(disabled, Duration::ZERO);
+    }
+
+    #[test]
+    fn spans_read_in_the_largest_exact_unit() {
+        assert_eq!(describe_span(Duration::from_secs(30 * 60)), "30 minutes");
+        assert_eq!(describe_span(Duration::from_secs(60)), "1 minute");
+        assert_eq!(describe_span(Duration::from_secs(90)), "90 seconds");
+        assert_eq!(describe_span(Duration::from_secs(1)), "1 second");
+        assert_eq!(
+            describe_span(Duration::from_millis(300)),
+            "300 milliseconds"
+        );
     }
 
     #[test]
