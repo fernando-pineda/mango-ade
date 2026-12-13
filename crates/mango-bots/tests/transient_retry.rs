@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use mango_bots::{
     BotsConfig, BotsService, DEFAULT_COMPACT_AFTER, DEFAULT_COMPACT_MIN_MESSAGES,
-    DEFAULT_MAX_WORKERS, Host, NewWorker, is_transient_provider_error, sanitize_provider_error,
+    DEFAULT_MAX_WORKERS, DEFAULT_TURN_IDLE_TIMEOUT, Host, NewWorker, is_transient_provider_error,
+    sanitize_provider_error,
 };
 use mango_client::Client;
 use mango_daemon::{DaemonConfig, Services, serve_until};
@@ -206,6 +207,7 @@ enabled = true
                 task_poll_interval: Some(Duration::from_secs(3600)),
                 compact_after: DEFAULT_COMPACT_AFTER,
                 compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
+                turn_idle_timeout: DEFAULT_TURN_IDLE_TIMEOUT,
                 max_workers: DEFAULT_MAX_WORKERS,
             },
             host,

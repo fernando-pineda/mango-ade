@@ -5,7 +5,10 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use mango_bots::{BotsConfig, BotsService, DEFAULT_COMPACT_MIN_MESSAGES, DEFAULT_MAX_WORKERS};
+use mango_bots::{
+    BotsConfig, BotsService, DEFAULT_COMPACT_MIN_MESSAGES, DEFAULT_MAX_WORKERS,
+    DEFAULT_TURN_IDLE_TIMEOUT,
+};
 use mango_client::Client;
 use mango_protocol::bots::{
     Action, BotEvent, BotId, BotSettings, Bots, BotsRequest, BotsResponse, ChatMessage,
@@ -36,6 +39,7 @@ async fn start(label: &str, compact_after: Duration) -> (PathBuf, Daemon, FakeHo
             task_poll_interval: Some(Duration::from_secs(3600)),
             compact_after,
             compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
+            turn_idle_timeout: DEFAULT_TURN_IDLE_TIMEOUT,
             max_workers: DEFAULT_MAX_WORKERS,
         },
         host.clone(),

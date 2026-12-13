@@ -19,6 +19,6 @@ pub use provider_error::{is_transient_provider_error, sanitize_provider_error};
 pub use runners::{Runners, exec_agent};
 pub use service::{
     BotNotification, BotNotificationKind, BotsConfig, BotsService, DEFAULT_COMPACT_AFTER,
-    DEFAULT_COMPACT_MIN_MESSAGES, DEFAULT_MAX_WORKERS, Host, NewWorker, OpenError, PeerSender,
-    read_compact_after, read_max_workers,
+    DEFAULT_COMPACT_MIN_MESSAGES, DEFAULT_MAX_WORKERS, DEFAULT_TURN_IDLE_TIMEOUT, Host, NewWorker,
+    OpenError, PeerSender, read_compact_after, read_max_workers, read_turn_idle_timeout,
 };

@@ -615,6 +615,18 @@ for line in sys.stdin:
                 time.sleep(0.02)
             if os.path.exists(release):
                 os.remove(release)
+        if command == "chatter":
+            for _ in range(12):
+                time.sleep(0.1)
+                update(session, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "."}})
+        if command == "silent":
+            time.sleep(1.0)
+        if command == "hang":
+            for held in sys.stdin:
+                if json.loads(held).get("method") == "session/cancel":
+                    break
+            send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "cancelled"}})
+            continue
         if command == "fail":
             send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "task exploded"}})
             continue
