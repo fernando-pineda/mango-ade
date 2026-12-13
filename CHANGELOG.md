@@ -6,9 +6,9 @@ All notable changes to Mango ADE are documented in this file.
 
 ### Fixes
 
-- **bots**: a transport drop or stream end after the daemon accepted a send or edit reaches the chat as a new `disconnected` chunk (other stream errors as `failed`) instead of an error, so the accepted message is never rolled back and no `Could not send` banner appears; pre-accept failures (connect, request, refusal) still roll back and restore the draft, so nothing is resent automatically (#253)
-- **bots**: after a drop the chat reloads its history and re-attaches if the agent is still replying; a chat whose history cannot be reached goes idle and stale, and `resumeChat` reloads it silently (one shared load, busy chats skipped) when the place turns reachable again or the app returns to the foreground (#253)
-- **desktop**: `Connector::connect_quic` bounds reusing a cached QUIC connection by the probe timeout and evicts it (closing it on a lost connection) before opening a fresh one, and the place supervisor (`supervise`) closes QUIC on any lost-connection error, so a half-open connection after resume no longer hangs a send for 10 s (#253)
+- **bots**: a transport drop or stream end after the daemon accepted a send or edit, or while a chat is attached to a running reply, reaches the chat as a new `disconnected` chunk (other stream errors as `failed`) instead of an error, so the accepted message is never rolled back and no `Could not send` banner appears; pre-accept failures (connect, request, refusal) still roll back and restore the draft, so nothing is resent automatically (#253)
+- **bots**: after a drop the chat reloads its history and re-attaches if the agent is still replying; a chat whose history cannot be reached goes idle and stale, and `resumeChat` reloads it silently (one shared load, busy chats skipped) when the place and the agent list turn reachable again or the app returns to the foreground (#253)
+- **desktop**: `Connector::connect_quic` bounds reusing a cached QUIC connection by the probe timeout and evicts it (closing it on a lost connection) before opening a fresh one, and the place supervisor (`supervise`) closes QUIC on any lost-connection error, so a half-open connection after resume no longer hangs a send for the full 10 s connect timeout (#253)
 
 ## v2.5.1 (2026-12-12)
 
