@@ -2,6 +2,13 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## v2.5.3 (2026-12-13)
+
+### Fixes
+
+- **bots**: chat attachments are routed by the same supported MIME lists the composer uses, so an SVG, HEIC, TIFF, AVIF or AVI attachment is sent as a file instead of an image or video, and the send no longer fails with `unsupported image type` (#255)
+- **bots**: an `.svg` picked with an empty or generic type resolves to `image/svg+xml`, so the composer shows its preview; the daemon saves an unnamed SVG as `.svg` and embeds it as UTF-8 text, while images still reject SVG (#255)
+
 ## v2.5.2 (2026-12-12)
 
 ### Fixes
