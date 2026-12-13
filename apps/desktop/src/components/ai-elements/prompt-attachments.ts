@@ -124,6 +124,14 @@ const SUPPORTED_BOT_VIDEO_MIMES = new Set([
   "video/ogg",
 ])
 
+export function isSupportedBotImageMime(mimeType: string): boolean {
+  return SUPPORTED_BOT_IMAGE_MIMES.has(mimeType.trim().toLowerCase())
+}
+
+export function isSupportedBotVideoMime(mimeType: string): boolean {
+  return SUPPORTED_BOT_VIDEO_MIMES.has(mimeType.trim().toLowerCase())
+}
+
 const IMAGE_EXTENSION_MIMES: Readonly<Record<string, string>> = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -240,7 +248,7 @@ function rawImageMime(item: Pick<PromptInputAttachmentFile, "mediaType" | "name"
 
 function normalizedImageMime(item: Pick<PromptInputAttachmentFile, "mediaType" | "name">): string | null {
   const candidate = rawImageMime(item)
-  return candidate !== null && SUPPORTED_BOT_IMAGE_MIMES.has(candidate) ? candidate : null
+  return candidate !== null && isSupportedBotImageMime(candidate) ? candidate : null
 }
 
 function rawVideoMime(item: Pick<PromptInputAttachmentFile, "mediaType" | "name">): string | null {
@@ -258,7 +266,7 @@ function rawVideoMime(item: Pick<PromptInputAttachmentFile, "mediaType" | "name"
 
 export function normalizedVideoMime(item: Pick<PromptInputAttachmentFile, "mediaType" | "name">): string | null {
   const candidate = rawVideoMime(item)
-  return candidate !== null && SUPPORTED_BOT_VIDEO_MIMES.has(candidate) ? candidate : null
+  return candidate !== null && isSupportedBotVideoMime(candidate) ? candidate : null
 }
 
 export function isVideoAttachment(item: Pick<PromptInputAttachmentFile, "mediaType" | "name">): boolean {
