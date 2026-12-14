@@ -2,6 +2,22 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## v2.5.4 (2026-12-13)
+
+### Features
+
+- **bots**: agents drive their browser through a native Rust stealth CDP engine in `mango-display` (one persistent DevTools connection per agent browser, a WebSocket on Linux and the existing pipe on macOS), replacing the Bun + `patchright-core` driver; `Runtime.enable`, `Console.enable`, `Debugger.enable` and `Accessibility.enable` are never sent and pages are read in an isolated world, so the page DOM is never marked (#261)
+- **bots**: new `browser_snapshot` tool lists the URL, title, tabs, scroll state and the interactive elements in view as refs (`e12`) with role, name, value and state, capped at about 3,200 characters, and `diff: true` lists only added, changed and removed elements (#261)
+- **bots**: new `browser_act` tool runs an ordered batch of steps (click, double_click, hover, fill, type, select, press, scroll, wait, extract, navigate, back, forward, reload, tab_new, tab_switch, tab_close) in one call with trusted CDP input, waits for a new document after a navigating step, pauses between steps while the owner has taken control, and stops at the first failing step with its index, the reason and a fresh snapshot; tab steps are not available on macOS yet (#261)
+- **bots**: `screenshot` defaults to JPEG (`format: "png"` stays lossless) and scales displays larger than 1568 px on the long edge, and `computer` maps coordinates back through the same scale and gains `double_click`, `right_click`, `drag`, a bounded `wait` and `scroll_amount` (Bots protocol 21, so desktop, iOS and daemons update together) (#261)
+
+### Fixes
+
+- **bots**: a reply is no longer cut at a fixed 30 minutes; it is stopped only after `[bots] turn_idle_timeout_minutes` (default 30, 0 disables) without an agent update or bot tool call, with the error `stopped after 30 minutes of inactivity` (#257)
+- **desktop**: dragging from a portaled popover (the agent creator's color picker, Select, Popover, Dropdown) and releasing outside the dialog no longer closes the dialog; backdrop click and Escape still close it (#258)
+- **bots**: the full size image preview in chats and the Images gallery shows only the image, with a Copy prompt button in the header that copies the revised prompt when there is one (#259)
+- **bots**: images and files attached in an agent's composer are kept per agent when leaving the chat and returning, survive a reload through IndexedDB, and stay in the composer when a send fails (#260)
+
 ## v2.5.3 (2026-12-13)
 
 ### Fixes
