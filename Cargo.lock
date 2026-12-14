@@ -2844,6 +2844,7 @@ dependencies = [
  "mango-test-support",
  "mango-transport",
  "png",
+ "rusqlite",
  "serde",
  "serde_bytes",
  "serde_json",

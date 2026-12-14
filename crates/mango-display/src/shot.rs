@@ -1,6 +1,7 @@
 use std::io::Cursor;
 
 use image::codecs::jpeg::JpegEncoder;
+use image::codecs::webp::WebPEncoder;
 use image::imageops::FilterType;
 use mango_protocol::bots::ImageFormat;
 
@@ -47,6 +48,10 @@ pub fn encode(png: &[u8], format: ImageFormat) -> Result<Shot, DisplayError> {
             .map_err(failed)?,
         ImageFormat::Png => image
             .write_to(&mut Cursor::new(&mut data), image::ImageFormat::Png)
+            .map_err(failed)?,
+        ImageFormat::Webp => image
+            .to_rgb8()
+            .write_with_encoder(WebPEncoder::new_lossless(&mut data))
             .map_err(failed)?,
     }
     Ok(Shot {
@@ -102,6 +107,36 @@ mod tests {
         let shot = encode(&source, ImageFormat::Png).unwrap();
         assert_eq!(shot.data, source);
         assert_eq!(shot.scale, 1.0);
+    }
+
+    #[test]
+    fn webp_is_lossless_and_smaller_than_png_on_flat_pixels() {
+        let flat = RgbImage::from_fn(400, 300, |x, y| {
+            if (x / 40 + y / 30) % 2 == 0 {
+                Rgb([250, 250, 250])
+            } else {
+                Rgb([30, 90, 200])
+            }
+        });
+        let mut source = Vec::new();
+        flat.write_to(&mut Cursor::new(&mut source), image::ImageFormat::Png)
+            .unwrap();
+        let shot = encode(&source, ImageFormat::Webp).unwrap();
+        assert_eq!(
+            (&shot.data[..4], &shot.data[8..12]),
+            (&b"RIFF"[..], &b"WEBP"[..])
+        );
+        assert_eq!((shot.width, shot.height, shot.scale), (400, 300, 1.0));
+        let decoded = image::load_from_memory_with_format(&shot.data, image::ImageFormat::WebP)
+            .unwrap()
+            .to_rgb8();
+        assert_eq!(decoded, flat);
+        assert!(
+            shot.data.len() < source.len(),
+            "{} >= {}",
+            shot.data.len(),
+            source.len()
+        );
     }
 
     #[test]

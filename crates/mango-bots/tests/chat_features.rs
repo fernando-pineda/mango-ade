@@ -12,9 +12,10 @@ use mango_bots::{
 use mango_client::Client;
 use mango_protocol::bots::{
     Action, BotEvent, BotId, BotSettings, Bots, BotsRequest, BotsResponse, BrowserStep,
-    ChatMessage, ComponentProp, CustomComponentSpec, Feedback, GenerationStatus, ImageFormat,
-    ImageGeneration, MediaKind, MediaSource, Outcome, Part, PropKind, Role, UiChartKind,
-    UiComponent, UiMedia, UiNumber, UiOption, UiPlace, UiQuestion, UiSelect, UiSeries,
+    ChatMessage, ComponentProp, CustomComponentSpec, Feedback, FlowCommand, GenerationStatus,
+    ImageFormat, ImageGeneration, MediaKind, MediaSource, Outcome, PageRequest, Part, PropKind,
+    Role, UiChartKind, UiComponent, UiMedia, UiNumber, UiOption, UiPlace, UiQuestion, UiSelect,
+    UiSeries,
 };
 use serde_json::{Value, json};
 use support::{Daemon, FakeAgent, FakeHost};
@@ -139,6 +140,55 @@ async fn browser_tools_answer_with_page_state_and_refuse_private_addresses() {
     assert_eq!(
         said(&acted),
         r#"done: [TabNew { url: Some("https://93.184.215.14/") }]"#
+    );
+    let fetch = |url: &str| {
+        Action::BrowserFetch(PageRequest {
+            method: "GET".to_owned(),
+            url: url.to_owned(),
+            headers: Vec::new(),
+            body: None,
+            timeout_ms: None,
+        })
+    };
+    for private in [
+        "http://127.0.0.1:8080/api",
+        "http://169.254.169.254/latest/meta-data",
+        "http://[::1]/",
+        "file:///etc/passwd",
+    ] {
+        let refused = daemon.act(bot, fetch(private)).await;
+        assert!(
+            matches!(&refused, Outcome::Failed(reason) if reason.contains("cannot be opened") || reason.contains("only http and https")),
+            "{private}: {refused:?}"
+        );
+    }
+    assert_eq!(
+        said(&daemon.act(bot, fetch("https://93.184.215.14/api/me")).await),
+        "fetched GET https://93.184.215.14/api/me"
+    );
+    let saved = daemon
+        .act(
+            bot,
+            Action::BrowserFlow(FlowCommand::Save {
+                name: "local".to_owned(),
+                steps: vec![BrowserStep::Navigate {
+                    url: "http://192.168.1.1/".to_owned(),
+                }],
+                params: Default::default(),
+            }),
+        )
+        .await;
+    assert!(
+        matches!(&saved, Outcome::Failed(reason) if reason.contains("cannot be opened")),
+        "{saved:?}"
+    );
+    assert_eq!(
+        said(
+            &daemon
+                .act(bot, Action::BrowserFlow(FlowCommand::List))
+                .await
+        ),
+        "flow: List"
     );
     let picture = daemon.act(bot, Action::Capture(ImageFormat::Jpeg)).await;
     assert_eq!(

@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::session::{SessionId, SessionInfo};
@@ -632,6 +634,7 @@ pub enum ImageFormat {
     #[default]
     Jpeg,
     Png,
+    Webp,
 }
 
 impl ImageFormat {
@@ -639,6 +642,7 @@ impl ImageFormat {
         match self {
             Self::Jpeg => "image/jpeg",
             Self::Png => "image/png",
+            Self::Webp => "image/webp",
         }
     }
 }
@@ -754,6 +758,51 @@ pub enum BrowserWait {
     ElementGone(String),
     Idle,
     Ms(u32),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FlowCommand {
+    Save {
+        name: String,
+        steps: Vec<BrowserStep>,
+        params: BTreeMap<String, String>,
+    },
+    Run {
+        name: String,
+        params: BTreeMap<String, String>,
+    },
+    List,
+    Delete {
+        name: String,
+    },
+}
+
+impl FlowCommand {
+    pub fn label(&self) -> String {
+        match self {
+            FlowCommand::Save { name, steps, .. } => {
+                format!("save flow {name:?} ({} steps)", steps.len())
+            }
+            FlowCommand::Run { name, .. } => format!("run flow {name:?}"),
+            FlowCommand::List => "list flows".to_owned(),
+            FlowCommand::Delete { name } => format!("delete flow {name:?}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageRequest {
+    pub method: String,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<String>,
+    pub timeout_ms: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageToolCall {
+    pub name: String,
+    pub input: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -968,6 +1017,13 @@ pub enum Action {
         diff: bool,
     },
     BrowserAct(Vec<BrowserStep>),
+    BrowserFlow(FlowCommand),
+    BrowserFetch(PageRequest),
+    BrowserNetwork {
+        filter: Option<String>,
+        id: Option<u32>,
+    },
+    PageTools(Option<PageToolCall>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2389,5 +2445,83 @@ mod tests {
         };
         assert_eq!(postcard::to_stdvec(&stored).unwrap()[0], 8);
         const { assert!(MAX_TRANSFER_CHUNK_BYTES * 3 < crate::MAX_FRAME_LENGTH) };
+    }
+
+    #[test]
+    fn flows_fetch_network_page_tools_and_webp_are_appended() {
+        let params = BTreeMap::from([("query".to_owned(), "rust".to_owned())]);
+        for (action, index) in [
+            (
+                Action::BrowserFlow(FlowCommand::Save {
+                    name: "search".to_owned(),
+                    steps: vec![BrowserStep::Fill {
+                        element: "e2".to_owned(),
+                        value: "{{query}}".to_owned(),
+                    }],
+                    params: params.clone(),
+                }),
+                24,
+            ),
+            (
+                Action::BrowserFetch(PageRequest {
+                    method: "POST".to_owned(),
+                    url: "https://example.com/api".to_owned(),
+                    headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+                    body: Some("{}".to_owned()),
+                    timeout_ms: Some(500),
+                }),
+                25,
+            ),
+            (
+                Action::BrowserNetwork {
+                    filter: Some("graphql".to_owned()),
+                    id: None,
+                },
+                26,
+            ),
+            (
+                Action::PageTools(Some(PageToolCall {
+                    name: "search".to_owned(),
+                    input: "{}".to_owned(),
+                })),
+                27,
+            ),
+        ] {
+            let encoded = postcard::to_stdvec(&action).unwrap();
+            assert_eq!(encoded[0], index, "{action:?}");
+            assert_eq!(postcard::from_bytes::<Action>(&encoded).unwrap(), action);
+        }
+        for (command, index) in [
+            (
+                FlowCommand::Save {
+                    name: "search".to_owned(),
+                    steps: Vec::new(),
+                    params: params.clone(),
+                },
+                0,
+            ),
+            (
+                FlowCommand::Run {
+                    name: "search".to_owned(),
+                    params,
+                },
+                1,
+            ),
+            (FlowCommand::List, 2),
+            (
+                FlowCommand::Delete {
+                    name: "search".to_owned(),
+                },
+                3,
+            ),
+        ] {
+            assert_eq!(
+                postcard::to_stdvec(&command).unwrap()[0],
+                index,
+                "{command:?}"
+            );
+        }
+        assert_eq!(postcard::to_stdvec(&ImageFormat::Webp).unwrap(), [2]);
+        assert_eq!(ImageFormat::Webp.mime_type(), "image/webp");
     }
 }

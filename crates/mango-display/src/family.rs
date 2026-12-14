@@ -83,6 +83,19 @@ pub struct WatchId(pub u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TabId(pub u64);
 
+impl TabId {
+    pub const FIRST_AGENT: Self = Self(1 << 48);
+
+    pub fn next_agent(existing: impl IntoIterator<Item = Self>) -> Self {
+        existing
+            .into_iter()
+            .filter(|tab| tab.0 >= Self::FIRST_AGENT.0)
+            .map(|tab| Self(tab.0 + 1))
+            .max_by_key(|tab| tab.0)
+            .unwrap_or(Self::FIRST_AGENT)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PointerButton {
     Left,
@@ -301,4 +314,23 @@ pub enum DisplayError {
     NotInControl(WatchId),
     #[error("{0}")]
     Failed(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_tabs_count_up_from_their_own_range() {
+        assert_eq!(TabId::next_agent([]), TabId::FIRST_AGENT);
+        assert_eq!(TabId::next_agent([TabId(0), TabId(3)]), TabId::FIRST_AGENT);
+        assert_eq!(
+            TabId::next_agent([
+                TabId(1),
+                TabId(TabId::FIRST_AGENT.0 + 4),
+                TabId::FIRST_AGENT
+            ]),
+            TabId(TabId::FIRST_AGENT.0 + 5)
+        );
+    }
 }

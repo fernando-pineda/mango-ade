@@ -12,7 +12,7 @@ use mango_client::Client;
 use mango_daemon::{DaemonConfig, Services, serve_until};
 use mango_protocol::bots::{
     Action, Avatar, BotEvent, BotId, BotSpec, Bots, BotsRequest, BotsResponse, BrowserStep,
-    Computer, ImageFormat, Outcome, PeerBot,
+    Computer, FlowCommand, ImageFormat, Outcome, PageRequest, PeerBot,
 };
 use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
 use mango_transport::{
@@ -184,6 +184,14 @@ impl Host for FakeHost {
 
     async fn browser_act(&self, _bot: BotId, steps: Vec<BrowserStep>) -> Result<String, String> {
         Ok(format!("done: {steps:?}"))
+    }
+
+    async fn browser_flow(&self, _bot: BotId, command: FlowCommand) -> Result<String, String> {
+        Ok(format!("flow: {command:?}"))
+    }
+
+    async fn browser_fetch(&self, _bot: BotId, request: PageRequest) -> Result<String, String> {
+        Ok(format!("fetched {} {}", request.method, request.url))
     }
 
     async fn capture(&self, _bot: BotId, format: ImageFormat) -> Result<Vec<u8>, String> {

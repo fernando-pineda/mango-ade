@@ -51,6 +51,7 @@ pub struct Tabs {
 pub struct Snapshot {
     pub view: View,
     pub tabs: Option<Tabs>,
+    pub tools: Vec<String>,
 }
 
 pub fn full(snapshot: &Snapshot) -> String {
@@ -118,6 +119,12 @@ pub fn changes(before: &Snapshot, after: &Snapshot) -> String {
         text.push_str(&tabs);
         text.push('\n');
     }
+    if before.tools != after.tools
+        && let Some(tools) = tools_line(after)
+    {
+        text.push_str(&tools);
+        text.push('\n');
+    }
     if (before.view.scroll, before.view.height) != (after.view.scroll, after.view.height) {
         text.push_str(&scroll_line(&after.view));
         text.push('\n');
@@ -151,9 +158,35 @@ fn header(snapshot: &Snapshot) -> String {
         text.push('\n');
         text.push_str(&tabs);
     }
+    if let Some(tools) = tools_line(snapshot) {
+        text.push('\n');
+        text.push_str(&tools);
+    }
     text.push('\n');
     text.push_str(&scroll_line(&snapshot.view));
     text
+}
+
+fn tools_line(snapshot: &Snapshot) -> Option<String> {
+    if snapshot.tools.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = snapshot
+        .tools
+        .iter()
+        .take(12)
+        .map(|name| cut(name, 40))
+        .collect();
+    let more = snapshot.tools.len() - names.len();
+    Some(format!(
+        "page tools: {}{}; call them with browser_page_tools",
+        names.join(", "),
+        if more > 0 {
+            format!(" and {more} more")
+        } else {
+            String::new()
+        }
+    ))
 }
 
 fn page_line(view: &View) -> String {
@@ -283,6 +316,7 @@ mod tests {
                 next: 0,
             },
             tabs: None,
+            tools: Vec::new(),
         }
     }
 
@@ -303,10 +337,12 @@ mod tests {
             active: 0,
             titles: vec!["Sign up".to_owned(), "Docs".to_owned()],
         });
+        shot.tools = vec!["search_flights".to_owned(), "book".to_owned()];
         assert_eq!(
             full(&shot),
             "page: Sign up | https://example.com/form\n\
              tabs: [1*] Sign up · [2] Docs\n\
+             page tools: search_flights, book; call them with browser_page_tools\n\
              view: 1280x720, scrolled 0 of 1280 px, 4 elements below (scroll down for more)\n\
              e1 heading 1 \"Sign up\"\n\
              e2 textbox \"Email\" = \"a@b.c\" required focused\n\
@@ -355,6 +391,12 @@ mod tests {
         assert_eq!(
             changes(&before, &after),
             "page: Sign up | https://example.com/next\n+ e2 link \"B\""
+        );
+        let mut tooled = after.clone();
+        tooled.tools = vec!["search".to_owned()];
+        assert_eq!(
+            changes(&after, &tooled),
+            "page tools: search; call them with browser_page_tools\nno changes in view"
         );
         let replaced = snapshot(vec![item("e7", "link", "C")]);
         assert_eq!(changes(&after, &replaced), full(&replaced));

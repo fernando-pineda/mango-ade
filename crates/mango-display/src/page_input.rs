@@ -369,6 +369,28 @@ impl Pressed {
     }
 }
 
+pub async fn taps(page: &Page, keys: &[String]) -> Result<(), DisplayError> {
+    let mut events = Vec::new();
+    for key in keys {
+        let keysym = match chord(key)?.as_slice() {
+            [keysym] => *keysym,
+            _ => {
+                return Err(DisplayError::InvalidAction(format!(
+                    "{key} is not a single key"
+                )));
+            }
+        };
+        events.push(key_event(keysym).ok_or_else(|| DisplayError::UnknownKey(key.clone()))?);
+    }
+    let sent = events.iter().flat_map(|event| {
+        [
+            page.key(true, event, 0, CONTROL | ALT | META),
+            page.key(false, event, 0, CONTROL | ALT | META),
+        ]
+    });
+    futures_util::future::try_join_all(sent).await.map(drop)
+}
+
 async fn press(
     page: &Page,
     pointer: &Pointer,

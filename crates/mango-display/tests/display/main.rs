@@ -6,6 +6,7 @@ mod browser;
 mod callers;
 mod doctor;
 mod fast_browser;
+mod fast_lanes;
 mod lifecycle;
 mod resize;
 mod support;

@@ -113,6 +113,69 @@ struct TabEntry {
     pages: Vec<(String, Page)>,
 }
 
+#[derive(Clone)]
+pub struct HostTabs {
+    current: Arc<Current>,
+    cdp: Cdp,
+}
+
+pub struct HostedTab {
+    pub id: TabId,
+    pub page: Page,
+    pub title: String,
+}
+
+impl HostTabs {
+    pub fn list(&self) -> Vec<HostedTab> {
+        let tabs = self.current.tabs();
+        let mut listed: Vec<HostedTab> = tabs
+            .entries
+            .iter()
+            .filter_map(|(id, entry)| {
+                let (target, page) = entry.pages.last()?;
+                let title = tabs
+                    .target_info
+                    .get(target)
+                    .map(|info| {
+                        if info.title.is_empty() {
+                            info.url.clone().unwrap_or_default()
+                        } else {
+                            info.title.clone()
+                        }
+                    })
+                    .unwrap_or_default();
+                Some(HostedTab {
+                    id: *id,
+                    page: page.clone(),
+                    title,
+                })
+            })
+            .collect();
+        listed.sort_by_key(|tab| tab.id.0);
+        listed
+    }
+
+    pub async fn open(&self) -> Result<Page, DisplayError> {
+        let id = TabId::next_agent(self.current.tabs().entries.keys().copied());
+        let page = self.current.create_tab(&self.cdp, id).await?;
+        self.current.activate_tab(id, &page).await?;
+        Ok(page)
+    }
+
+    pub async fn show(&self, id: TabId) -> Result<Page, DisplayError> {
+        let page = self
+            .current
+            .top_page_of(id)
+            .ok_or_else(|| DisplayError::Failed("that tab closed".to_owned()))?;
+        self.current.activate_tab(id, &page).await?;
+        Ok(page)
+    }
+
+    pub async fn close(&self, id: TabId) -> Result<(), DisplayError> {
+        self.current.close_tab(&self.cdp, id).await.map(drop)
+    }
+}
+
 struct PendingCreate {
     tab: TabId,
     reply: oneshot::Sender<Page>,
@@ -303,6 +366,78 @@ impl Current {
         changed
     }
 
+    async fn create_tab(&self, cdp: &Cdp, tab_id: TabId) -> Result<Page, DisplayError> {
+        let (reply, created) = oneshot::channel();
+        self.tabs().pending_create = Some(PendingCreate { tab: tab_id, reply });
+        let result = cdp
+            .call::<Value>(None, "Target.createTarget", json!({ "url": "about:blank" }))
+            .await;
+        if let Err(error) = result {
+            self.tabs().pending_create = None;
+            return Err(error);
+        }
+        match tokio::time::timeout(CREATE_TAB_TIMEOUT, created).await {
+            Ok(Ok(page)) => Ok(page),
+            Ok(Err(_)) => {
+                self.tabs().pending_create = None;
+                Err(DisplayError::Failed(
+                    "browser closed before creating tab".to_owned(),
+                ))
+            }
+            Err(_) => {
+                self.tabs().pending_create = None;
+                Err(DisplayError::Failed(format!(
+                    "new browser tab did not attach in {}s",
+                    CREATE_TAB_TIMEOUT.as_secs()
+                )))
+            }
+        }
+    }
+
+    async fn activate_tab(&self, tab_id: TabId, page: &Page) -> Result<(), DisplayError> {
+        self.tabs().active = Some(tab_id);
+        let size = *self.size.borrow();
+        show(page, size).await?;
+        self.set_active_page(Some(page.clone()));
+        self.notify_page_updates();
+        Ok(())
+    }
+
+    async fn close_tab(&self, cdp: &Cdp, tab: TabId) -> Result<bool, DisplayError> {
+        let (targets, next_page, closed_last) = {
+            let mut tabs = self.tabs();
+            let Some(entry) = tabs.entries.remove(&tab) else {
+                return Ok(false);
+            };
+            let targets: Vec<String> = entry.pages.into_iter().map(|(id, _)| id).collect();
+            for target_id in &targets {
+                tabs.target_to_tab.remove(target_id);
+                tabs.target_info.remove(target_id);
+            }
+            let closed_last = tabs.entries.is_empty();
+            let next_page = if tabs.active == Some(tab) {
+                tabs.fallback_active()
+            } else {
+                None
+            };
+            (targets, next_page, closed_last)
+        };
+        if let Some(page) = &next_page {
+            self.set_active_page(Some(page.clone()));
+            let size = *self.size.borrow();
+            let _ = show(page, size).await;
+        } else if closed_last {
+            self.set_active_page(None);
+        }
+        self.notify_page_updates();
+        for target_id in targets {
+            let _ = cdp
+                .call::<Value>(None, "Target.closeTarget", json!({ "targetId": target_id }))
+                .await;
+        }
+        Ok(closed_last)
+    }
+
     fn top_page_of(&self, tab: TabId) -> Option<Page> {
         self.tabs()
             .entries
@@ -414,7 +549,7 @@ impl Stack {
         let Some(page) = self.current.top_page_of(tab_id) else {
             return Ok(());
         };
-        self.activate_tab(tab_id, &page).await
+        self.current.activate_tab(tab_id, &page).await
     }
 
     pub async fn open_browser(
@@ -425,7 +560,7 @@ impl Stack {
     ) -> Result<(), DisplayError> {
         let tab_id = tab.unwrap_or(PRIMARY_TAB);
         let page = self.ensure_tab(profile_dir, tab_id).await?;
-        self.activate_tab(tab_id, &page).await?;
+        self.current.activate_tab(tab_id, &page).await?;
         navigate_page(&page, url, &self.log).await
     }
 
@@ -446,16 +581,16 @@ impl Stack {
         }
         if let Some(page) = self.current.top_page_of(tab_id) {
             drop(instance);
-            return self.activate_tab(tab_id, &page).await;
+            return self.current.activate_tab(tab_id, &page).await;
         }
         let cdp = instance
             .as_ref()
             .ok_or_else(|| DisplayError::Failed("the browser is not running".to_owned()))?
             .cdp
             .clone();
-        let page = self.create_tab(&cdp, tab_id).await?;
+        let page = self.current.create_tab(&cdp, tab_id).await?;
         drop(instance);
-        self.activate_tab(tab_id, &page).await?;
+        self.current.activate_tab(tab_id, &page).await?;
         navigate_page(&page, url, &self.log).await
     }
 
@@ -469,37 +604,25 @@ impl Stack {
         let Some(cdp) = cdp else {
             return Ok(false);
         };
-        let (targets, next_page, closed_last) = {
-            let mut tabs = self.current.tabs();
-            let Some(entry) = tabs.entries.remove(&tab) else {
-                return Ok(false);
-            };
-            let targets: Vec<String> = entry.pages.into_iter().map(|(id, _)| id).collect();
-            for target_id in &targets {
-                tabs.target_to_tab.remove(target_id);
-                tabs.target_info.remove(target_id);
-            }
-            let closed_last = tabs.entries.is_empty();
-            let next_page = if tabs.active == Some(tab) {
-                tabs.fallback_active()
-            } else {
-                None
-            };
-            (targets, next_page, closed_last)
-        };
-        if let Some(page) = &next_page {
-            self.current.set_active_page(Some(page.clone()));
-            let _ = show(page, self.current_size()).await;
-        } else if closed_last {
-            self.current.set_active_page(None);
-        }
-        self.current.notify_page_updates();
-        for target_id in targets {
-            let _ = cdp
-                .call::<Value>(None, "Target.closeTarget", json!({ "targetId": target_id }))
-                .await;
-        }
-        Ok(closed_last)
+        self.current.close_tab(&cdp, tab).await
+    }
+
+    pub async fn tab_host(&self) -> Result<HostTabs, DisplayError> {
+        let cdp = self
+            .instance
+            .lock()
+            .await
+            .as_ref()
+            .map(|instance| instance.cdp.clone())
+            .ok_or_else(|| {
+                DisplayError::Unavailable(
+                    "the browser is not open; call browser_open first".to_owned(),
+                )
+            })?;
+        Ok(HostTabs {
+            current: self.current.clone(),
+            cdp,
+        })
     }
 
     pub fn launch_app(&self, app: &App) -> Result<(), DisplayError> {
@@ -581,43 +704,7 @@ impl Stack {
             .ok_or_else(|| DisplayError::Failed("the browser is not running".to_owned()))?
             .cdp
             .clone();
-        self.create_tab(&cdp, tab_id).await
-    }
-
-    async fn create_tab(&self, cdp: &Cdp, tab_id: TabId) -> Result<Page, DisplayError> {
-        let (reply, created) = oneshot::channel();
-        self.current.tabs().pending_create = Some(PendingCreate { tab: tab_id, reply });
-        let result = cdp
-            .call::<Value>(None, "Target.createTarget", json!({ "url": "about:blank" }))
-            .await;
-        if let Err(error) = result {
-            self.current.tabs().pending_create = None;
-            return Err(error);
-        }
-        match tokio::time::timeout(CREATE_TAB_TIMEOUT, created).await {
-            Ok(Ok(page)) => Ok(page),
-            Ok(Err(_)) => {
-                self.current.tabs().pending_create = None;
-                Err(DisplayError::Failed(
-                    "browser closed before creating tab".to_owned(),
-                ))
-            }
-            Err(_) => {
-                self.current.tabs().pending_create = None;
-                Err(DisplayError::Failed(format!(
-                    "new browser tab did not attach in {}s",
-                    CREATE_TAB_TIMEOUT.as_secs()
-                )))
-            }
-        }
-    }
-
-    async fn activate_tab(&self, tab_id: TabId, page: &Page) -> Result<(), DisplayError> {
-        self.current.tabs().active = Some(tab_id);
-        show(page, self.current_size()).await?;
-        self.current.set_active_page(Some(page.clone()));
-        self.current.notify_page_updates();
-        Ok(())
+        self.current.create_tab(&cdp, tab_id).await
     }
 
     fn tab_page(&self, tab_id: TabId) -> Result<Page, DisplayError> {

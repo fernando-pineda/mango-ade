@@ -168,7 +168,13 @@ pub(crate) fn system_prompt(bot: &Bot, private: &Path, generative_ui: bool) -> S
          the page with browser_snapshot, where diff: true lists only what changed; act with \
          browser_act, one call that runs a batch of steps such as fill, select, click, press, \
          wait and extract and answers with what changed; use screenshot and computer only for \
-         canvas, PDFs, CAPTCHAs and visual checks), show \
+         canvas, PDFs, CAPTCHAs and visual checks; for a task you will repeat, run it once with \
+         browser_flow save (fill, type and select values may contain {{{{query}}}} params) and \
+         later browser_flow run replays it in \
+         milliseconds with no model calls, healing small page changes and handing back to you \
+         when the page no longer matches; read the page's recent XHR and fetch traffic with \
+         browser_network and call the site's own API in the signed-in session with \
+         browser_fetch; when a snapshot lists page tools, call them with browser_page_tools), show \
          generative UI components in the chat (render_ui), use the knowledge tools \
          (knowledge_for, knowledge_search, knowledge_get, knowledge_save), and manage your \
          scheduled tasks (schedule_list, schedule_create, schedule_update, schedule_delete, \
@@ -1601,6 +1607,10 @@ mod tests {
             "browser_open",
             "browser_snapshot",
             "browser_act",
+            "browser_flow",
+            "browser_network",
+            "browser_fetch",
+            "browser_page_tools",
             "screenshot",
             "computer",
             "render_ui",
@@ -1704,6 +1714,18 @@ mod tests {
             ),
             "{prompt}"
         );
+    }
+
+    #[test]
+    fn the_prompt_teaches_saved_flows_the_network_lane_and_page_tools() {
+        let prompt = system_prompt(&ops_bot(""), Path::new("/state/7"), true);
+        for taught in [
+            "run it once with browser_flow save (fill, type and select values may contain {{query}} params) and later browser_flow run replays it in milliseconds with no model calls",
+            "read the page's recent XHR and fetch traffic with browser_network and call the site's own API in the signed-in session with browser_fetch",
+            "when a snapshot lists page tools, call them with browser_page_tools",
+        ] {
+            assert!(prompt.contains(taught), "{taught}\n{prompt}");
+        }
     }
 
     #[test]

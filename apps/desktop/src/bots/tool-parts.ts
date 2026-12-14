@@ -7,6 +7,7 @@ import {
   RiDeleteBinLine,
   RiGlobalLine,
   RiMessage3Line,
+  RiPlayLine,
   RiSearchLine,
   RiSendPlaneLine,
   RiTeamLine,
@@ -61,6 +62,14 @@ export function toolTitle(action: ActionDto): string {
       return "Read the page"
     case "browser_act":
       return "Act on the page"
+    case "browser_flow":
+      return "Use a saved flow"
+    case "browser_fetch":
+      return "Call the site's API"
+    case "browser_network":
+      return "Read the page's requests"
+    case "browser_page_tools":
+      return action.tool === null ? "List the page's tools" : `Use page tool ${action.tool}`
     case "screenshot":
       return "Take a screenshot"
     case "computer":
@@ -98,7 +107,14 @@ export function toolInput(action: ActionDto): string {
       return action.url
     case "computer":
     case "browser_act":
+    case "browser_flow":
       return action.summary
+    case "browser_fetch":
+      return `${action.method} ${action.url}`
+    case "browser_network":
+      return action.filter ?? ""
+    case "browser_page_tools":
+      return action.tool ?? ""
     case "browser_snapshot":
       return action.diff ? "changes only" : ""
     case "web_search":
@@ -323,6 +339,9 @@ const WORKING_TITLES = {
   browser_open: { running: "Opening in the browser", done: "Opened in the browser", icon: RiWindowLine },
   browser_snapshot: { running: "Reading the page", done: "Read the page", icon: RiWindowLine },
   browser_act: { running: "Acting on the page", done: "Acted on the page", icon: RiCursorLine },
+  browser_flow: { running: "Using a saved flow", done: "Used a saved flow", icon: RiPlayLine },
+  browser_fetch: { running: "Calling the site's API", done: "Called the site's API", icon: RiGlobalLine },
+  browser_network: { running: "Reading the page's requests", done: "Read the page's requests", icon: RiWindowLine },
   screenshot: { running: "Taking a screenshot", done: "Took a screenshot", icon: RiCameraLine },
   computer: { running: "Using the computer", done: "Used the computer", icon: RiComputerLine },
 } as const
@@ -336,9 +355,16 @@ function taskTitles(action: ActionDto): TaskTitles {
     case "browser_open":
     case "browser_snapshot":
     case "browser_act":
+    case "browser_flow":
+    case "browser_fetch":
+    case "browser_network":
     case "screenshot":
     case "computer":
       return WORKING_TITLES[action.name]
+    case "browser_page_tools":
+      return action.tool === null
+        ? { running: "Listing the page's tools", done: "Listed the page's tools", icon: RiToolsLine }
+        : { running: `Using page tool ${action.tool}`, done: `Used page tool ${action.tool}`, icon: RiToolsLine }
     case "prompt_agent":
       return { running: `Prompting worker ${String(action.agent)}`, done: `Prompted worker ${String(action.agent)}`, icon: RiSendPlaneLine }
     case "read_agent":
@@ -366,6 +392,7 @@ function chipsFor(action: ActionDto): TaskListChip[] {
     case "wait_agent":
       return [{ label: `Worker ${String(action.agent)}` }]
     case "browser_open":
+    case "browser_fetch":
       return [{ label: hostOf(action.url) ?? action.url }]
     case "create_agent":
       return [{ label: action.program }, ...(action.cwd === null ? [] : [{ label: basename(action.cwd) }])]
