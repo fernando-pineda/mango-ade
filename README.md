@@ -235,7 +235,7 @@ Full documentation for all bundled tools, lifecycle flags (`--doctor`, `--update
 | `crates/mango-bots` | ACP agent runtime, provider discovery, chat history, deliveries, memory, compaction, and tool dispatch. |
 | `crates/mango-vault` | Encrypted credential store with secret-safe `run` and `fill` operations. |
 | `crates/mango-files` | Remote file reads and streaming transfers, used to open clicked terminal files on the device. |
-| `crates/mango-media` | Automatic video/image attachment compression (with a built-in `avconvert` fallback on macOS when ffmpeg is missing) and video review metadata extraction. |
+| `crates/mango-media` | Automatic video/image attachment compression (with a built-in `avconvert` fallback on macOS when ffmpeg or ffprobe is missing) and video review metadata extraction. |
 | `crates/mango-push` | Server-side Apple Push Notification service (APNs) HTTP/2 ES256 delivery and SQLite device registry. |
 | `crates/mango-transport` | Framed Unix socket and Tailscale QUIC transport with TLS pinning. |
 | `crates/mango-protocol` | Versioned request/response schemas shared between CLI, daemon, and desktop/iOS clients. |
@@ -270,7 +270,7 @@ bun test tools/tests
 
 ## Releases
 
-Current release: **v2.6.1** (attachments upload in chunks, up to 256 MiB per video, 25 MiB per image, 100 MiB per file and 512 MiB per message, and Mango.app finds ffmpeg outside the launchd PATH or falls back to `avconvert` on macOS; agents save and replay browser flows with no model calls, read the page's network traffic, call its API with `browser_fetch` and use its WebMCP tools, with trusted selects, sliders and date fields, macOS tab steps and WebP screenshots (Bots protocol 22, so desktop, iOS and daemons update together); `@mango-ade/tools` stays 0.7.0). Every release (GitHub release, version bump, `@mango-ade/tools` npm publish, macOS desktop bundle, or iOS TestFlight upload) must update `README.md` and all affected package READMEs before tagging or publishing. See [docs/release.md](docs/release.md) and [CHANGELOG.md](CHANGELOG.md).
+Current release: **v2.6.1** (attachments upload in chunks, up to 256 MiB per video, 25 MiB per image, 100 MiB per file and 512 MiB per message, and Mango.app finds ffmpeg outside the launchd PATH or falls back to `avconvert` on macOS when ffmpeg or ffprobe is missing; agents save and replay browser flows with no model calls, read the page's network traffic, call its API with `browser_fetch` and use its WebMCP tools, with trusted selects, sliders and date fields, macOS tab steps and WebP screenshots (Bots protocol 22, so desktop, iOS and daemons update together); `@mango-ade/tools` stays 0.7.0). Every release (GitHub release, version bump, `@mango-ade/tools` npm publish, macOS desktop bundle, or iOS TestFlight upload) must update `README.md` and all affected package READMEs before tagging or publishing. See [docs/release.md](docs/release.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
