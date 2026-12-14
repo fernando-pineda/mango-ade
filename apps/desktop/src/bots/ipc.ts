@@ -201,6 +201,7 @@ const uiComponentSchema = v.variant("kind", [
   }),
   v.object({ kind: v.literal("progress"), title: v.optional(v.string()), steps: v.array(v.string()), completed: v.number() }),
   v.object({ kind: v.literal("custom"), slug: v.string(), name: v.string(), format: v.number(), template: v.string(), data: v.string() }),
+  v.object({ kind: v.literal("widget"), slug: v.string(), title: v.string(), size: v.optional(v.picklist(["small", "medium", "large"])) }),
 ])
 
 const generationSchema = v.object({

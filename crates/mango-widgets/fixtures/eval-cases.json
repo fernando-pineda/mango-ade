@@ -1,0 +1,272 @@
+{
+  "render": [
+    {
+      "template": "Score {{state.home}}-{{state.away}}",
+      "state": {
+        "home": 4,
+        "away": 2
+      },
+      "data": {},
+      "expect": "Score 4-2"
+    },
+    {
+      "template": "{{ data.meeting.title }}!",
+      "state": {},
+      "data": {
+        "meeting": {
+          "title": "Review"
+        }
+      },
+      "expect": "Review!"
+    },
+    {
+      "template": "{{data.items.length}} items, first {{data.items.0}}",
+      "state": {},
+      "data": {
+        "items": [
+          "a",
+          "b"
+        ]
+      },
+      "expect": "2 items, first a"
+    },
+    {
+      "template": "{{data.ratio}} {{data.big}} {{data.flag}} {{data.missing}}|{{data.obj}}",
+      "state": {},
+      "data": {
+        "ratio": 0.25,
+        "big": 1284,
+        "flag": true,
+        "obj": {
+          "a": 1
+        }
+      },
+      "expect": "0.25 1284 true |"
+    },
+    {
+      "template": "{{item.title}} #{{index}}",
+      "state": {},
+      "data": {},
+      "item": {
+        "title": "Ship"
+      },
+      "index": 2,
+      "expect": "Ship #2"
+    },
+    {
+      "template": "open {{",
+      "state": {},
+      "data": {},
+      "expect": "open {{"
+    },
+    {
+      "template": "{{nope.x}}{{state}}",
+      "state": {
+        "a": 1
+      },
+      "data": {},
+      "expect": ""
+    },
+    {
+      "template": "{{data.a}} {{data.b}} {{data.c}} {{data.d}} {{data.e}}",
+      "state": {},
+      "data": {
+        "a": 1e+21,
+        "b": 1.5e-7,
+        "c": 100000000000000000000,
+        "d": 0.00001,
+        "e": -2.5e-9
+      },
+      "expect": "1e+21 1.5e-7 100000000000000000000 0.00001 -2.5e-9"
+    },
+    {
+      "template": "[{{data.items.+1}}][{{data.items.01}}][{{data.word.length}}]",
+      "state": {},
+      "data": {
+        "items": [
+          "a",
+          "b"
+        ],
+        "word": "é"
+      },
+      "expect": "[][b][2]"
+    }
+  ],
+  "apply": [
+    {
+      "state": {
+        "home": 4
+      },
+      "action": {
+        "type": "increment",
+        "path": "home"
+      },
+      "expect": {
+        "home": 5
+      }
+    },
+    {
+      "state": {
+        "home": 0
+      },
+      "action": {
+        "type": "increment",
+        "path": "state.home",
+        "delta": -1,
+        "min": 0
+      },
+      "expect": {
+        "home": 0
+      }
+    },
+    {
+      "state": {},
+      "action": {
+        "type": "increment",
+        "path": "score.away",
+        "delta": 2.5,
+        "max": 2
+      },
+      "expect": {
+        "score": {
+          "away": 2
+        }
+      }
+    },
+    {
+      "state": {
+        "n": 0.1
+      },
+      "action": {
+        "type": "increment",
+        "path": "n",
+        "delta": 0.2
+      },
+      "expect": {
+        "n": 0.30000000000000004
+      }
+    },
+    {
+      "state": {
+        "tasks": [
+          {
+            "done": false
+          },
+          {
+            "done": true
+          }
+        ]
+      },
+      "action": {
+        "type": "toggle_state",
+        "path": "tasks.0.done"
+      },
+      "expect": {
+        "tasks": [
+          {
+            "done": true
+          },
+          {
+            "done": true
+          }
+        ]
+      }
+    },
+    {
+      "state": {},
+      "action": {
+        "type": "toggle_state",
+        "path": "open"
+      },
+      "expect": {
+        "open": true
+      }
+    },
+    {
+      "state": {
+        "view": "day"
+      },
+      "action": {
+        "type": "set_state",
+        "path": "view",
+        "value": "week"
+      },
+      "expect": {
+        "view": "week"
+      }
+    },
+    {
+      "state": {
+        "a": 1
+      },
+      "action": {
+        "type": "open_url",
+        "url": "https://example.com"
+      },
+      "expect": {
+        "a": 1
+      }
+    },
+    {
+      "state": {
+        "label": "x"
+      },
+      "action": {
+        "type": "increment",
+        "path": "label"
+      },
+      "error": true
+    },
+    {
+      "state": {
+        "tasks": []
+      },
+      "action": {
+        "type": "toggle_state",
+        "path": "tasks.3.done"
+      },
+      "error": true
+    },
+    {
+      "state": {
+        "score": null
+      },
+      "action": {
+        "type": "increment",
+        "path": "score.home"
+      },
+      "error": true
+    },
+    {
+      "state": {
+        "score": {
+          "home": 1
+        }
+      },
+      "action": {
+        "type": "increment",
+        "path": "score.away",
+        "delta": 3
+      },
+      "expect": {
+        "score": {
+          "home": 1,
+          "away": 3
+        }
+      }
+    },
+    {
+      "state": {
+        "items": [
+          1,
+          2
+        ]
+      },
+      "action": {
+        "type": "increment",
+        "path": "items.+1"
+      },
+      "error": true
+    }
+  ]
+}

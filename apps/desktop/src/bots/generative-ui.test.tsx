@@ -260,4 +260,10 @@ describe("GenerativeUi", () => {
     expect(html).toContain("Light rain")
     expect(html).not.toContain("London")
   })
+
+  it("renders a widget card lazily from its slug, title and size", () => {
+    const html = render({ kind: "widget", slug: "pickleball", title: "Pickleball", size: "small" })
+    expect(html).toContain('data-ui="widget"')
+    expect(html).toContain("data-ui-loading")
+  })
 })

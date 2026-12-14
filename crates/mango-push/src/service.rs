@@ -2,20 +2,21 @@ use std::fs::DirBuilder;
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::future::join_all;
 use mango_daemon::{Caller, EventSink, Service};
 use mango_protocol::push::{Push, PushRequest, PushResponse};
 
-use crate::apns::{ApnsClient, SendOutcome};
+use crate::apns::{ApnsClient, PushType, SendOutcome};
 use crate::config::{ApnsConfig, load_apns_config};
-use crate::payload::{AgentNotification, ApnsPayload, BotPushNotification};
+use crate::payload::{AgentNotification, BotPushNotification, WidgetReloadPayload};
 use crate::store::{Store, normalize_token};
 
 const DATABASE: &str = "push.sqlite3";
 const MAX_DEVICE_NAME_CHARS: usize = 128;
+const WIDGET_RELOAD_INTERVAL: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Debug, thiserror::Error)]
 pub enum OpenError {
@@ -38,6 +39,44 @@ pub struct PushService(Arc<Shared>);
 struct Shared {
     store: Store,
     apns: Option<ApnsClient>,
+    reload: Mutex<Reload>,
+}
+
+#[derive(Debug, Default)]
+struct Reload {
+    last: Option<Instant>,
+    pending: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ReloadPlan {
+    Now,
+    Later(Duration),
+    Coalesced,
+}
+
+impl Reload {
+    fn plan(&mut self, slug: &str, now: Instant, interval: Duration) -> ReloadPlan {
+        if self.pending.is_some() {
+            self.pending = Some(slug.to_owned());
+            return ReloadPlan::Coalesced;
+        }
+        match self.last.map(|last| now.saturating_duration_since(last)) {
+            Some(elapsed) if elapsed < interval => {
+                self.pending = Some(slug.to_owned());
+                ReloadPlan::Later(interval - elapsed)
+            }
+            _ => {
+                self.last = Some(now);
+                ReloadPlan::Now
+            }
+        }
+    }
+
+    fn take(&mut self, now: Instant) -> Option<String> {
+        self.last = Some(now);
+        self.pending.take()
+    }
 }
 
 impl PushService {
@@ -72,6 +111,7 @@ impl PushService {
         Ok(Self(Arc::new(Shared {
             store,
             apns: client,
+            reload: Mutex::new(Reload::default()),
         })))
     }
 
@@ -90,8 +130,45 @@ impl PushService {
         let shared = self.0.clone();
         let payload = notification.to_apns_payload();
         tokio::spawn(async move {
-            shared.dispatch(&payload).await;
+            shared.dispatch(&payload, PushType::Alert).await;
         });
+    }
+
+    pub fn notify_widget_reload(&self, slug: &str) {
+        if !self.is_configured() {
+            return;
+        }
+        let plan = self
+            .0
+            .reload
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .plan(slug, Instant::now(), WIDGET_RELOAD_INTERVAL);
+        let shared = self.0.clone();
+        match plan {
+            ReloadPlan::Now => {
+                let payload = WidgetReloadPayload::new(slug);
+                tokio::spawn(async move {
+                    shared.dispatch(&payload, PushType::Background).await;
+                });
+            }
+            ReloadPlan::Later(delay) => {
+                tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    let pending = shared
+                        .reload
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .take(Instant::now());
+                    if let Some(slug) = pending {
+                        shared
+                            .dispatch(&WidgetReloadPayload::new(&slug), PushType::Background)
+                            .await;
+                    }
+                });
+            }
+            ReloadPlan::Coalesced => {}
+        }
     }
 
     pub fn notify_bot(&self, notification: BotPushNotification) {
@@ -101,7 +178,7 @@ impl PushService {
         let shared = self.0.clone();
         let payload = notification.to_apns_payload();
         tokio::spawn(async move {
-            shared.dispatch(&payload).await;
+            shared.dispatch(&payload, PushType::Alert).await;
         });
     }
 
@@ -109,16 +186,24 @@ impl PushService {
         if !notification.should_notify() {
             return DispatchReport::default();
         }
-        self.0.dispatch(&notification.to_apns_payload()).await
+        self.0
+            .dispatch(&notification.to_apns_payload(), PushType::Alert)
+            .await
     }
 
     pub async fn dispatch_bot(&self, notification: BotPushNotification) -> DispatchReport {
-        self.0.dispatch(&notification.to_apns_payload()).await
+        self.0
+            .dispatch(&notification.to_apns_payload(), PushType::Alert)
+            .await
     }
 }
 
 impl Shared {
-    async fn dispatch(&self, payload: &ApnsPayload) -> DispatchReport {
+    async fn dispatch(
+        &self,
+        payload: &(impl serde::Serialize + Sync),
+        push_type: PushType,
+    ) -> DispatchReport {
         let Some(apns) = self.apns.as_ref() else {
             return DispatchReport::default();
         };
@@ -133,12 +218,11 @@ impl Shared {
             return DispatchReport::default();
         }
 
-        let outcomes = join_all(
-            devices
-                .iter()
-                .map(|device| async move { (device, apns.send(device, payload).await) }),
-        )
-        .await;
+        let outcomes =
+            join_all(devices.iter().map(|device| async move {
+                (device, apns.send(device, payload, push_type).await)
+            }))
+            .await;
 
         let mut report = DispatchReport::default();
         for (device, outcome) in outcomes {
@@ -246,4 +330,50 @@ fn now_ms() -> u64 {
         .unwrap_or_default()
         .as_millis();
     u64::try_from(millis).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn widget_reloads_send_at_most_once_per_interval_and_keep_the_latest_slug() {
+        let start = Instant::now();
+        let interval = Duration::from_secs(60);
+        let mut reload = Reload::default();
+        assert_eq!(reload.plan("a", start, interval), ReloadPlan::Now);
+        assert_eq!(
+            reload.plan("b", start + Duration::from_secs(20), interval),
+            ReloadPlan::Later(Duration::from_secs(40))
+        );
+        assert_eq!(
+            reload.plan("c", start + Duration::from_secs(30), interval),
+            ReloadPlan::Coalesced
+        );
+        let sent = start + Duration::from_secs(60);
+        assert_eq!(reload.take(sent), Some("c".to_owned()));
+        assert_eq!(
+            reload.plan("d", sent + Duration::from_secs(59), interval),
+            ReloadPlan::Later(Duration::from_secs(1))
+        );
+        assert_eq!(reload.take(sent + interval), Some("d".to_owned()));
+        assert_eq!(
+            reload.plan("e", sent + interval * 2, interval),
+            ReloadPlan::Now
+        );
+    }
+
+    #[test]
+    fn widget_reload_payload_is_a_silent_push() {
+        assert_eq!(
+            serde_json::to_value(WidgetReloadPayload::new("scoreboard")).unwrap(),
+            serde_json::json!({
+                "aps": { "content-available": 1 },
+                "kind": "widget",
+                "place": "host",
+                "mango_widget_reload": true,
+                "widget_slug": "scoreboard",
+            })
+        );
+    }
 }

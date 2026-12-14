@@ -4715,6 +4715,23 @@ impl<H: Host> Shared<H> {
                     data,
                 }
             }
+            UiComponent::Widget { slug, title, size } => {
+                if !mango_protocol::widgets::is_slug(&slug) {
+                    return Err(format!(
+                        "{slug:?} is not a widget slug; widget_list shows them"
+                    ));
+                }
+                let title = title.trim().to_owned();
+                UiComponent::Widget {
+                    title: if title.is_empty() {
+                        slug.clone()
+                    } else {
+                        title
+                    },
+                    slug,
+                    size,
+                }
+            }
         })
     }
 

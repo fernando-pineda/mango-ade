@@ -28,6 +28,7 @@ mod tests;
 mod timeline;
 mod vault;
 mod watch;
+mod widgets;
 mod zoom;
 
 use std::sync::Arc;
@@ -78,6 +79,7 @@ pub fn run() -> Result<(), tauri::Error> {
         })
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_mango_push::init())
+        .plugin(tauri_plugin_mango_widgets::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_mango_open::init())
         .plugin(tauri_plugin_mango_media::init())
@@ -143,6 +145,8 @@ pub fn run() -> Result<(), tauri::Error> {
             app.manage(KeepAlive::default());
             app.manage(apps::AppWatchers::default());
             app.manage(apps::AppFrames::default());
+            app.manage(widgets::WidgetWatchers::default());
+            app.manage(widgets::PendingLink::default());
             notifications::install(app.handle());
             tauri::async_runtime::spawn(open_file::forget_opened(open_file::opened_dir(
                 app.handle(),
@@ -306,6 +310,25 @@ pub fn run() -> Result<(), tauri::Error> {
             apps::apps_unwatch,
             apps::app_frame_open,
             apps::app_frame_close,
+            widgets::widgets_list,
+            widgets::widget_get,
+            widgets::widget_create,
+            widgets::widget_update,
+            widgets::widget_set_data,
+            widgets::widget_apply_action,
+            widgets::widget_refresh,
+            widgets::widget_delete,
+            widgets::widgets_watch,
+            widgets::widgets_unwatch,
+            widgets::widget_take_link,
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())?
+        .run(|_app, _event| {
+            #[cfg(target_os = "ios")]
+            if let tauri::RunEvent::Opened { urls } = &_event {
+                let urls: Vec<String> = urls.iter().map(ToString::to_string).collect();
+                widgets::opened(_app, &_app.state::<widgets::PendingLink>(), &urls);
+            }
+        });
+    Ok(())
 }

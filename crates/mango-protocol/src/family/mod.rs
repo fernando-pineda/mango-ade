@@ -5,6 +5,7 @@ pub mod core;
 pub mod push;
 pub mod session;
 pub mod update;
+pub mod widgets;
 
 use std::fmt;
 
@@ -75,6 +76,7 @@ impl FamilyId {
     pub const UPDATE: Self = Self(9);
     pub const APPS: Self = Self(11);
     pub const DESIGN: Self = Self(12);
+    pub const WIDGETS: Self = Self(13);
 }
 
 impl fmt::Display for FamilyId {
