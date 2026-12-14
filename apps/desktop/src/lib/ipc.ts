@@ -456,6 +456,29 @@ export async function zoomLevel(): Promise<number> {
   return v.parse(v.number(), await invoke("zoom_level"))
 }
 
+const keepAwakeIssueSchema = v.variant("kind", [
+  v.object({ kind: v.literal("cancelled") }),
+  v.object({ kind: v.literal("failed"), message: v.string() }),
+])
+
+export type KeepAwakeIssue = v.InferOutput<typeof keepAwakeIssueSchema>
+
+const keepAwakeStatusSchema = v.object({
+  supported: v.boolean(),
+  active: v.boolean(),
+  issue: v.nullable(keepAwakeIssueSchema),
+})
+
+export type KeepAwakeStatus = v.InferOutput<typeof keepAwakeStatusSchema>
+
+export async function keepAwakeStatus(): Promise<KeepAwakeStatus> {
+  return v.parse(keepAwakeStatusSchema, await invoke("keep_awake_status"))
+}
+
+export async function keepAwakeSet(active: boolean): Promise<KeepAwakeStatus> {
+  return v.parse(keepAwakeStatusSchema, await invoke("keep_awake_set", { active }))
+}
+
 const hostDetailsSchema = v.object({
   hostname: v.string(),
   os: v.string(),
