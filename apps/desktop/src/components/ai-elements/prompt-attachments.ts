@@ -283,6 +283,31 @@ export function normalizedDocumentMime(item: Pick<PromptInputAttachmentFile, "me
   return "application/octet-stream"
 }
 
+export function createAttachment(file: File, id: string = newAttachmentId(file)): PromptInputAttachmentFile {
+  const rawMediaType = file.type || "application/octet-stream"
+  const videoMime = normalizedVideoMime({ mediaType: rawMediaType, name: file.name })
+  const documentMime = normalizedDocumentMime({ mediaType: rawMediaType, name: file.name })
+  const mediaType = videoMime ?? (documentMime === "image/svg+xml" ? documentMime : rawMediaType)
+  const isMedia = mediaType.startsWith("image/") || videoMime !== null
+  const url = isMedia && typeof URL.createObjectURL === "function" ? URL.createObjectURL(file) : ""
+  const path = extractFilePath(file)
+  return path === undefined
+    ? { id, name: file.name, mediaType, size: file.size, url, file }
+    : { id, name: file.name, mediaType, size: file.size, url, file, path }
+}
+
+function newAttachmentId(file: File): string {
+  return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `${file.name}-${String(file.size)}-${String(Date.now())}-${String(Math.random())}`
+}
+
+export function revokeAttachmentUrl(attachment: PromptInputAttachmentFile): void {
+  if (attachment.url.startsWith("blob:") && typeof URL.revokeObjectURL === "function") {
+    URL.revokeObjectURL(attachment.url)
+  }
+}
+
 function bytesToBase64(bytes: Uint8Array): string {
   const chunkSize = 0x8000
   let binary = ""

@@ -5,6 +5,7 @@ import { createStore } from "@/lib/store"
 import { viewStore } from "@/state/view"
 import { prunePinnedBots } from "@/state/workspace"
 
+import { discardBotDraftFiles, pruneBotDraftFiles } from "./drafts"
 import {
   botProviders,
   checkBotProviders,
@@ -244,6 +245,7 @@ export async function refreshBots(place: PlaceId) {
     const liveIds = new Set(bots.map((listed) => listed.bot.id))
     prunePlaceBotTimestamps(place, liveIds)
     prunePinnedBots(place, liveIds)
+    pruneBotDraftFiles(place, liveIds)
     if (previousState === undefined || previousState.error !== null || !sameListedBots(previous, bots)) {
       update(place, (state) => ({ ...state, bots, error: null }))
     }
@@ -389,6 +391,7 @@ export function openBotTarget(
 
 export async function removeBot(place: PlaceId, bot: number) {
   await deleteBot(place, bot)
+  discardBotDraftFiles(place, bot)
   const key = botKey(place, bot)
   deleteTimestampKey(botActivityStore, key)
   deleteTimestampKey(botSeenStore, key)

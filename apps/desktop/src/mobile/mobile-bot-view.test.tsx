@@ -223,6 +223,10 @@ const harness = vi.hoisted(() => {
       return this.attributes.get(name) ?? null
     }
 
+    getAttributeNames(): string[] {
+      return [...this.attributes.keys()]
+    }
+
     removeAttribute(name: string) {
       this.attributes.delete(name)
       if (name === "disabled") this.disabled = false
@@ -526,7 +530,8 @@ vi.mock("@/bots/bot-dialog", async (importOriginal) => ({
 vi.mock("@/components/application/agent-thinking/agent-thinking", () => ({ AgentThinking: () => null }))
 
 import { chatsStore } from "@/bots/chat-store"
-import { setBotDraft } from "@/bots/drafts"
+import { getBotDraftFiles, setBotDraft, setBotDraftFiles } from "@/bots/drafts"
+import { createAttachment } from "@/components/ai-elements/prompt-attachments"
 import {
   botHistory,
   botProviders,
@@ -989,6 +994,49 @@ describe("MobileBotView header actions menu", () => {
         await flush()
       })
       setBotDraft("host", TEST_BOT.id, "")
+    }
+  })
+
+  it("keeps the attached image when the agent view is left and opened again, and revokes it only when removed", async () => {
+    vi.mocked(subscribeBot).mockResolvedValue(true)
+    const revoke = vi.spyOn(URL, "revokeObjectURL")
+    const attachment = createAttachment(new File(["png"], "shot.png", { type: "image/png" }))
+    setBotDraftFiles("host", TEST_BOT.id, [attachment])
+    const tiles = () => harness.container.querySelectorAll('[data-attachment-kind="image"]')
+    const mount = async () => {
+      const root = createRoot(harness.container as unknown as HTMLElement)
+      await act(async () => {
+        root.render(<MobileBotView onOpenDrawer={() => {}} />)
+        await flush()
+      })
+      return root
+    }
+    const unmount = async (root: ReturnType<typeof createRoot>) => {
+      await act(async () => {
+        root.unmount()
+        await flush()
+      })
+    }
+    try {
+      const first = await mount()
+      expect(tiles()).toHaveLength(1)
+      await unmount(first)
+      expect(revoke).not.toHaveBeenCalled()
+      expect(getBotDraftFiles("host", TEST_BOT.id)).toEqual([attachment])
+
+      const second = await mount()
+      expect(tiles()).toHaveLength(1)
+      expect(harness.container.querySelector("img")?.getAttribute("src")).toBe(attachment.url)
+      await act(async () => {
+        harness.container.querySelector("[data-remove-attachment]")?.click()
+        await flush()
+      })
+      expect(getBotDraftFiles("host", TEST_BOT.id)).toEqual([])
+      expect(revoke).toHaveBeenCalledWith(attachment.url)
+      await unmount(second)
+    } finally {
+      setBotDraftFiles("host", TEST_BOT.id, [])
+      revoke.mockRestore()
     }
   })
 })

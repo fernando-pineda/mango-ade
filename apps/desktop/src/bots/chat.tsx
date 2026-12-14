@@ -4,7 +4,11 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 
 import { AgentThinking } from "@/components/application/agent-thinking/agent-thinking"
 import { ScrollSurface } from "@/components/application/multi-agent-chat/scroll-surface"
-import { prepareBotMessagePayload } from "@/components/ai-elements/prompt-attachments"
+import {
+  prepareBotMessagePayload,
+  revokeAttachmentUrl,
+  type PromptInputAttachmentFile,
+} from "@/components/ai-elements/prompt-attachments"
 import {
   PromptInput,
   PromptInputAttachButton,
@@ -48,7 +52,7 @@ import {
   type BotChatState,
 } from "./chat-store"
 import { ComposerAttachmentTiles } from "./composer-attachments"
-import { getBotDraft, setBotDraft, useBotDraft } from "./drafts"
+import { getBotDraft, restoreBotDraftFiles, setBotDraft, setBotDraftFiles, useBotDraft, useBotDraftFiles } from "./drafts"
 import { stopBot, type Bot, type MessageDto, type Outgoing, type QueuedDto } from "./ipc"
 import { BotModelMenu } from "./model-menu"
 import { botKey, botsStore } from "./store"
@@ -92,23 +96,28 @@ export function useBotChat(place: PlaceId, bot: number, replying: boolean): BotC
 export function useChatActions(place: PlaceId, bot: number, decorate?: (outgoing: Outgoing) => Outgoing) {
   return {
     submit: async ({ text, files }: PromptInputMessage) => {
+      const restore = () => {
+        if (getBotDraft(place, bot) === "") setBotDraft(place, bot, text)
+        restoreBotDraftFiles(place, bot, files)
+      }
       const prepared = await prepareBotMessagePayload(text, files)
       if ("error" in prepared) {
         showChatError(place, bot, prepared.error)
+        restore()
         return
       }
       if (prepared.text === "" && prepared.files.length === 0) return
-      const draft = getBotDraft(place, bot)
       followTranscript(botKey(place, bot))
-      setBotDraft(place, bot, "")
       const plain = outgoingFrom(prepared.text, prepared.files)
       const outgoing = decorate === undefined ? plain : decorate(plain)
       try {
         if (queuesNext(place, bot)) await queueChat(place, bot, outgoing, false)
         else await sendChat(place, bot, outgoing)
       } catch {
-        setBotDraft(place, bot, draft)
+        restore()
+        return
       }
+      for (const item of files) revokeAttachmentUrl(item)
     },
     edit: (messageId: number, text: string) => {
       followTranscript(botKey(place, bot))
@@ -127,6 +136,9 @@ export function useChatActions(place: PlaceId, bot: number, decorate?: (outgoing
     },
     setDraft: (next: string) => {
       setBotDraft(place, bot, next)
+    },
+    setFiles: (next: readonly PromptInputAttachmentFile[]) => {
+      setBotDraftFiles(place, bot, next)
     },
   }
 }
@@ -399,13 +411,23 @@ export function QueuedMessages({
 
 export function DesktopComposer({ place, bot, chat }: { place: PlaceId; bot: Bot; chat: BotChatState }) {
   const draft = useBotDraft(place, bot.id)
-  const { submit, stop, setDraft, unqueue, steerQueued } = useChatActions(place, bot.id)
+  const draftFiles = useBotDraftFiles(place, bot.id)
+  const { submit, stop, setDraft, setFiles, unqueue, steerQueued } = useChatActions(place, bot.id)
   const busy = isChatBusy(chat)
   const mentions = useAgentSuggestions(place, bot.id)
   return (
     <div className="mx-auto w-full max-w-3xl shrink-0 px-4 pt-1 pb-4" data-chat-composer="">
       <QueuedMessages className="mb-2" queue={chat.queue} replying={busy} onRemove={unqueue} onSteer={steerQueued} />
-      <PromptInput allowSubmitWhileBusy busy={busy} value={draft} variant="pill" onSubmit={submit} onValueChange={setDraft}>
+      <PromptInput
+        allowSubmitWhileBusy
+        busy={busy}
+        files={draftFiles}
+        value={draft}
+        variant="pill"
+        onFilesChange={setFiles}
+        onSubmit={submit}
+        onValueChange={setDraft}
+      >
         <ComposerAttachmentTiles className="px-4 pt-3 pb-0" />
         <PromptInputBody>
           <PromptInputMentionField
