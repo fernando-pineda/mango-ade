@@ -42,6 +42,10 @@ export const appDialogStore = createStore<AppDialog | null>(null)
 export const appPanelStore = createStore<AppPanel>(null)
 export const backendStatusStore = createStore<ReadonlyMap<string, BackendStatus>>(new Map())
 
+export type AppsSection = "apps" | "widgets"
+
+export const appsSectionStore = createStore<AppsSection>("apps")
+
 const backendListeners = new Set<BackendEventListener>()
 
 export function backendKey(place: PlaceId, slug: string): string {

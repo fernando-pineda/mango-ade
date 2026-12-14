@@ -77,6 +77,18 @@ export function MobileApp() {
 
   useEffect(() => subscribeNetworkRecovery(() => placesStore.get().places), [])
 
+  useEffect(() => {
+    let stop: (() => void) | null = null
+    let active = true
+    void import("@/widgets/home-screen").then((module) => {
+      if (active) stop = module.startHomeScreenWidgets()
+    })
+    return () => {
+      active = false
+      stop?.()
+    }
+  }, [])
+
   useMobileViewportLock()
   useLeftEdgeSwipe(!drawerOpen, openDrawer)
 

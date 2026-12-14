@@ -35,6 +35,35 @@ pub struct ApnsPayload {
     pub avatar: Option<Avatar>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SilentAps {
+    #[serde(rename = "content-available")]
+    pub content_available: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WidgetReloadPayload {
+    pub aps: SilentAps,
+    pub kind: &'static str,
+    pub place: String,
+    pub mango_widget_reload: bool,
+    pub widget_slug: String,
+}
+
+impl WidgetReloadPayload {
+    pub fn new(slug: &str) -> Self {
+        Self {
+            aps: SilentAps {
+                content_available: 1,
+            },
+            kind: "widget",
+            place: DEFAULT_PLACE.to_owned(),
+            mango_widget_reload: true,
+            widget_slug: slug.to_owned(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentNotification {
     pub session: SessionId,

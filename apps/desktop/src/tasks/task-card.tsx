@@ -16,8 +16,9 @@ import { StateIndicator } from "@/sidebar/state-indicator"
 import type { SessionEntry } from "@/state/places"
 import { cx } from "@/utils/cx"
 
-import { COLUMNS, priorityLabel, workerLabel } from "./board"
+import { COLUMNS, priorityLabel, workerLabel, type PlacedTask } from "./board"
 import type { WorkTask, WorkTaskPriority, WorkTaskStatus } from "./ipc"
+import { PlaceTag } from "./place-tag"
 
 const PRIORITY_COLORS: Record<WorkTaskPriority, ChipColor> = { low: "gray", medium: "blue", high: "orange" }
 
@@ -123,7 +124,7 @@ export function MoveMenu({ task, onMove }: { task: WorkTask; onMove: (status: Wo
 }
 
 export function TaskCard({
-  task,
+  entry,
   owner,
   worker,
   dragging = false,
@@ -132,15 +133,16 @@ export function TaskCard({
   onMove,
   onPointerDown,
 }: {
-  task: WorkTask
+  entry: PlacedTask
   owner: ListedBot | null
   worker: SessionEntry | null
   dragging?: boolean
-  onOpen: (task: WorkTask) => void
+  onOpen: (entry: PlacedTask) => void
   onOpenWorker: (worker: SessionEntry) => void
   onMove: (status: WorkTaskStatus) => void
   onPointerDown?: (event: React.PointerEvent<HTMLElement>) => void
 }) {
+  const { task } = entry
   return (
     <article
       aria-label={task.title}
@@ -150,6 +152,7 @@ export function TaskCard({
         dragging && "opacity-40",
       )}
       data-task-id={task.id}
+      data-task-key={entry.key}
       data-task-status={task.status}
       onPointerDown={onPointerDown}
     >
@@ -160,7 +163,7 @@ export function TaskCard({
             data-task-open=""
             type="button"
             onClick={() => {
-              onOpen(task)
+              onOpen(entry)
             }}
           >
             {task.title}
@@ -179,8 +182,9 @@ export function TaskCard({
         <PriorityChip priority={task.priority} />
         <WorkerChip task={task} worker={worker} onOpenWorker={onOpenWorker} />
       </div>
-      <div className="flex min-w-0 items-center">
+      <div className="flex min-w-0 items-center justify-between gap-2">
         <AgentBadge owner={owner} />
+        <PlaceTag label={entry.placeLabel} />
       </div>
     </article>
   )

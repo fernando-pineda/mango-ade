@@ -32,7 +32,7 @@ use crate::display::{
 };
 use crate::files::{self, EntryKindDto};
 use crate::host::{self, HostDetailsDto, HostStatsDto, RunOutputDto, SkillCopyDto};
-use crate::keep_alive::KeepAlive;
+use crate::keep_alive::{KeepAlive, KeepAwakeStatus};
 use crate::links;
 use crate::media;
 use crate::mods::{self, ModEntry};
@@ -565,6 +565,27 @@ pub fn zoom(
 #[tauri::command]
 pub fn zoom(zoom: State<'_, Zoom>, change: ZoomChange) -> Result<u16, ZoomError> {
     zoom.change(change)
+}
+
+#[tauri::command]
+pub async fn keep_awake_status(
+    keep_alive: State<'_, KeepAlive>,
+) -> Result<KeepAwakeStatus, CommandError> {
+    let keep_alive = keep_alive.inner().clone();
+    tokio::task::spawn_blocking(move || keep_alive.keep_awake_status())
+        .await
+        .map_err(|error| CommandError::Refused(error.to_string()))
+}
+
+#[tauri::command]
+pub async fn keep_awake_set(
+    keep_alive: State<'_, KeepAlive>,
+    active: bool,
+) -> Result<KeepAwakeStatus, CommandError> {
+    let keep_alive = keep_alive.inner().clone();
+    tokio::task::spawn_blocking(move || keep_alive.set_keep_awake(active))
+        .await
+        .map_err(|error| CommandError::Refused(error.to_string()))
 }
 
 #[tauri::command]

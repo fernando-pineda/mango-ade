@@ -1,47 +1,60 @@
 import { useMemo } from "react"
 
 import { botsStore } from "@/bots/store"
-import type { PlaceId, PlaceSnapshot } from "@/lib/ipc"
-import { isConnected } from "@/lib/place-status"
+import type { PlaceSnapshot } from "@/lib/ipc"
 import { createStore } from "@/lib/store"
 
-import { agentCounts, boardColumns } from "./board"
+import {
+  activeFilter,
+  agentCounts,
+  boardColumns,
+  connectedPlaces,
+  firstFailure,
+  newTaskPlace,
+  placeAgents,
+  placeEntries,
+  type PlacedScheduled,
+  type PlacedTask,
+} from "./board"
 import { scheduledStore, useScheduledRefresh } from "./scheduled"
 import { taskFilterStore, tasksStore, useTasksRefresh } from "./store"
 
 export const scheduledOpenStore = createStore(true)
 
-export function boardPlace(places: readonly PlaceSnapshot[], wanted: PlaceId | null): PlaceSnapshot | null {
-  const connected = places.filter(isConnected)
-  return connected.find((snapshot) => snapshot.place === wanted) ?? connected[0] ?? null
-}
-
 export function useTaskBoard(places: readonly PlaceSnapshot[], active: boolean) {
-  const filter = taskFilterStore.use((current) => current)
-  const snapshot = boardPlace(places, filter.place)
-  const place = snapshot?.place ?? null
-  const bots = botsStore.use((current) => (place === null ? undefined : current.get(place)?.bots))
-  const loaded = tasksStore.use((current) => (place === null ? undefined : current.get(place)))
-  const scheduled = scheduledStore.use((current) => (place === null ? undefined : current.get(place)))
-  const agents = useMemo(() => bots ?? [], [bots])
-  const tasks = useMemo(() => loaded?.tasks ?? [], [loaded])
-  const botIds = useMemo(() => agents.map((listed) => listed.bot.id), [agents])
-  useTasksRefresh(place, active)
-  useScheduledRefresh(place, botIds, active)
+  const stored = taskFilterStore.use((current) => current)
+  const byPlaceBots = botsStore.use((current) => current)
+  const byPlaceTasks = tasksStore.use((current) => current)
+  const byPlaceScheduled = scheduledStore.use((current) => current)
+  const connected = useMemo(() => connectedPlaces(places), [places])
+  const agents = useMemo(() => placeAgents(connected, byPlaceBots), [connected, byPlaceBots])
+  const filter = useMemo(() => activeFilter(stored, agents), [stored, agents])
+  const tasks: PlacedTask[] = useMemo(() => placeEntries(connected, byPlaceTasks), [connected, byPlaceTasks])
+  const scheduled: PlacedScheduled[] = useMemo(() => placeEntries(connected, byPlaceScheduled), [connected, byPlaceScheduled])
+  const targets = useMemo(
+    () =>
+      connected.map((snapshot) => ({
+        place: snapshot.place,
+        bots: (byPlaceBots.get(snapshot.place)?.bots ?? []).map((listed) => listed.bot.id),
+      })),
+    [connected, byPlaceBots],
+  )
+  const placeIds = useMemo(() => connected.map((snapshot) => snapshot.place), [connected])
+  useTasksRefresh(placeIds, active)
+  useScheduledRefresh(targets, active)
   const columns = useMemo(() => boardColumns(tasks, filter), [tasks, filter])
   const counts = useMemo(() => agentCounts(tasks), [tasks])
   return {
     filter,
-    snapshot,
-    place,
-    bots: agents,
+    connected,
+    agents,
     tasks,
     columns,
     counts,
-    error: loaded?.error ?? null,
-    actionError: loaded?.actionError ?? null,
-    loaded: loaded?.loaded ?? false,
-    scheduled: scheduled?.tasks ?? [],
-    scheduledError: scheduled?.error ?? null,
+    newPlace: newTaskPlace(connected, agents, filter.agent),
+    error: firstFailure(connected, byPlaceTasks, (state) => state.error),
+    actionError: firstFailure(connected, byPlaceTasks, (state) => state.actionError),
+    scheduled,
+    scheduledError: firstFailure(connected, byPlaceScheduled, (state) => state.error),
   }
 }

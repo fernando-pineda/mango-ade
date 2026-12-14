@@ -176,10 +176,8 @@ function DrawerTasks({ places, onClose }: { places: readonly PlaceSnapshot[]; on
   return (
     <TasksSidebar
       agent={board.filter.agent}
-      bots={board.bots}
+      agents={board.agents}
       counts={board.counts}
-      place={board.place}
-      places={places}
       scheduled={board.scheduled}
       onPick={onClose}
       onShowScheduled={() => {

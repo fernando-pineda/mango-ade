@@ -1,32 +1,29 @@
 import { RiAddLine } from "@remixicon/react"
 import { useRef, useState } from "react"
 
-import type { ListedBot } from "@/bots/ipc"
-import type { PlaceId } from "@/lib/ipc"
 import type { SessionEntry, SessionKey } from "@/state/places"
 import { cx } from "@/utils/cx"
 
-import { COLUMNS, boardKey, columnTasks, liveWorker, moveIndex, ownerOf, type TaskFilter } from "./board"
-import { TASK_STATUSES, type WorkTask, type WorkTaskStatus } from "./ipc"
+import { COLUMNS, boardKey, columnIndex, liveWorker, moveIndex, ownerOf, type PlacedAgent, type PlacedTask, type TaskFilter } from "./board"
+import { TASK_STATUSES, type WorkTaskStatus } from "./ipc"
 import { LoadMoreSentinel, usePagedList } from "./paged-list"
 import { TaskCard } from "./task-card"
 
-type DropTarget = { status: WorkTaskStatus; before: number | null }
+type DropTarget = { status: WorkTaskStatus; before: string | null }
 
 const DRAG_THRESHOLD_PX = 4
 
-export function dropTargetAt(x: number, y: number, dragged: number): DropTarget | null {
+export function dropTargetAt(x: number, y: number, dragged: string): DropTarget | null {
   const zone = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-kanban-drop]")
   const status = TASK_STATUSES.find((candidate) => candidate === zone?.dataset.kanbanDrop)
   if (zone == null || status === undefined) return null
-  for (const card of zone.querySelectorAll<HTMLElement>("[data-task-id]")) {
-    const id = Number(card.dataset.taskId)
-    if (id === dragged) continue
+  for (const card of zone.querySelectorAll<HTMLElement>("[data-task-key]")) {
+    const key = card.dataset.taskKey
+    if (key === undefined || key === dragged) continue
     const box = card.getBoundingClientRect()
-    if (y < box.top + box.height / 2) return { status, before: id }
+    if (y < box.top + box.height / 2) return { status, before: key }
   }
-  const hidden = zone.dataset.kanbanNext
-  return { status, before: hidden === undefined ? null : Number(hidden) }
+  return { status, before: zone.dataset.kanbanNext ?? null }
 }
 
 function DropLine() {
@@ -43,12 +40,12 @@ function KanbanColumn({
   renderCard,
 }: {
   column: (typeof COLUMNS)[number]
-  cards: readonly WorkTask[]
+  cards: readonly PlacedTask[]
   pageKey: string
-  pinned: number | undefined
+  pinned: string | undefined
   target: DropTarget | null
   onAddTask: (status: WorkTaskStatus) => void
-  renderCard: (task: WorkTask) => React.ReactNode
+  renderCard: (entry: PlacedTask) => React.ReactNode
 }) {
   const { shown, next, count, loadMore } = usePagedList(cards, pageKey, pinned)
   return (
@@ -79,16 +76,16 @@ function KanbanColumn({
       <div
         className="no-scrollbar flex min-h-24 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-2"
         data-kanban-drop={column.status}
-        data-kanban-next={next?.id}
+        data-kanban-next={next?.key}
         data-paged-scroll=""
       >
-        {shown.map((task) => (
-          <div key={task.id} className="flex flex-col gap-2">
-            {target?.before === task.id ? <DropLine /> : null}
-            {renderCard(task)}
+        {shown.map((entry) => (
+          <div key={entry.key} className="flex flex-col gap-2">
+            {target?.before === entry.key ? <DropLine /> : null}
+            {renderCard(entry)}
           </div>
         ))}
-        {target !== null && target.before === (next?.id ?? null) ? <DropLine /> : null}
+        {target !== null && target.before === (next?.key ?? null) ? <DropLine /> : null}
         {next === undefined ? null : <LoadMoreSentinel key={count} onVisible={loadMore} />}
         {cards.length === 0 && target === null ? (
           <p className="px-1 py-6 text-center text-caption-1-regular text-text-tertiary">No tasks</p>
@@ -99,42 +96,39 @@ function KanbanColumn({
 }
 
 export function KanbanBoard({
-  place,
   filter,
   tasks,
   columns,
-  bots,
+  agents,
   sessions,
   onOpenTask,
   onOpenWorker,
   onAddTask,
   onMoveTask,
 }: {
-  place: PlaceId
   filter: TaskFilter
-  tasks: readonly WorkTask[]
-  columns: Record<WorkTaskStatus, WorkTask[]>
-  bots: readonly ListedBot[]
+  tasks: readonly PlacedTask[]
+  columns: Record<WorkTaskStatus, PlacedTask[]>
+  agents: readonly PlacedAgent[]
   sessions: ReadonlyMap<SessionKey, SessionEntry>
-  onOpenTask: (task: WorkTask) => void
+  onOpenTask: (entry: PlacedTask) => void
   onOpenWorker: (worker: SessionEntry) => void
   onAddTask: (status: WorkTaskStatus) => void
-  onMoveTask: (task: number, status: WorkTaskStatus, index: number) => void
+  onMoveTask: (entry: PlacedTask, status: WorkTaskStatus, index: number) => void
 }) {
-  const [dragged, setDragged] = useState<number | null>(null)
+  const [dragged, setDragged] = useState<string | null>(null)
   const [target, setTarget] = useState<DropTarget | null>(null)
   const justDropped = useRef(false)
-  const [pin, setPin] = useState<{ key: string; status: WorkTaskStatus; task: number } | null>(null)
-  const pageKey = boardKey(place, filter)
+  const [pin, setPin] = useState<{ key: string; status: WorkTaskStatus; task: string } | null>(null)
+  const pageKey = boardKey(filter)
   if (pin !== null && pin.key !== pageKey) setPin(null)
 
-  const move = (task: WorkTask, status: WorkTaskStatus, index: number) => {
-    const current = columnTasks(tasks, task.status).findIndex((candidate) => candidate.id === task.id)
-    if (status === task.status && index === current) return
-    onMoveTask(task.id, status, index)
+  const move = (entry: PlacedTask, status: WorkTaskStatus, index: number) => {
+    if (status === entry.task.status && index === columnIndex(tasks, entry)) return
+    onMoveTask(entry, status, index)
   }
 
-  const startDrag = (event: React.PointerEvent<HTMLElement>, task: WorkTask) => {
+  const startDrag = (event: React.PointerEvent<HTMLElement>, entry: PlacedTask) => {
     if (event.button !== 0) return
     const startX = event.clientX
     const startY = event.clientY
@@ -142,9 +136,9 @@ export function KanbanBoard({
     const pointerMove = (moved: PointerEvent) => {
       if (!dragging && Math.hypot(moved.clientX - startX, moved.clientY - startY) >= DRAG_THRESHOLD_PX) {
         dragging = true
-        setDragged(task.id)
+        setDragged(entry.key)
       }
-      if (dragging) setTarget(dropTargetAt(moved.clientX, moved.clientY, task.id))
+      if (dragging) setTarget(dropTargetAt(moved.clientX, moved.clientY, entry.key))
     }
     const pointerUp = (released: PointerEvent) => {
       window.removeEventListener("pointermove", pointerMove)
@@ -157,10 +151,10 @@ export function KanbanBoard({
       setTimeout(() => {
         justDropped.current = false
       }, 0)
-      const drop = released.type === "pointerup" ? dropTargetAt(released.clientX, released.clientY, task.id) : null
+      const drop = released.type === "pointerup" ? dropTargetAt(released.clientX, released.clientY, entry.key) : null
       if (drop === null) return
-      setPin({ key: pageKey, status: drop.status, task: task.id })
-      move(task, drop.status, moveIndex(tasks, task.id, drop.status, drop.before))
+      setPin({ key: pageKey, status: drop.status, task: entry.key })
+      move(entry, drop.status, moveIndex(tasks, entry, drop.status, drop.before))
     }
     window.addEventListener("pointermove", pointerMove)
     window.addEventListener("pointerup", pointerUp)
@@ -177,21 +171,21 @@ export function KanbanBoard({
           pageKey={pageKey}
           pinned={pin?.status === column.status ? pin.task : undefined}
           target={target?.status === column.status ? target : null}
-          renderCard={(task) => (
+          renderCard={(entry) => (
             <TaskCard
-              dragging={dragged === task.id}
-              owner={ownerOf(task, bots)}
-              task={task}
-              worker={liveWorker(place, task, sessions)}
+              dragging={dragged === entry.key}
+              entry={entry}
+              owner={ownerOf(entry, agents)?.listed ?? null}
+              worker={liveWorker(entry.place, entry.task, sessions)}
               onMove={(status) => {
-                move(task, status, moveIndex(tasks, task.id, status, null))
+                move(entry, status, moveIndex(tasks, entry, status, null))
               }}
               onOpen={(opened) => {
                 if (!justDropped.current) onOpenTask(opened)
               }}
               onOpenWorker={onOpenWorker}
               onPointerDown={(event) => {
-                startDrag(event, task)
+                startDrag(event, entry)
               }}
             />
           )}

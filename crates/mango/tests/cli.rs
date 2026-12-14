@@ -646,6 +646,79 @@ fn store_secret(host: &Host, name: &str) {
     });
 }
 
+fn secret_names(host: &Host) -> Vec<String> {
+    host.ok(None, &["secret", "ls"])
+        .lines()
+        .map(|line| line.split('\t').next().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn the_owner_removes_vault_entries_by_name() {
+    let host = Host::start();
+    for name in ["alpha", "beta", "gamma"] {
+        store_secret(&host, name);
+    }
+    assert_eq!(secret_names(&host), ["alpha", "beta", "gamma"]);
+
+    let removed = host.run(None, &["secret", "rm", "alpha"]);
+    assert!(removed.status.success());
+    assert!(removed.stdout.is_empty() && removed.stderr.is_empty());
+    assert_eq!(secret_names(&host), ["beta", "gamma"]);
+
+    host.ok(None, &["secret", "delete", "beta", "gamma"]);
+    assert!(secret_names(&host).is_empty());
+}
+
+#[test]
+fn removing_an_unknown_vault_entry_fails_and_keeps_the_others() {
+    let host = Host::start();
+    store_secret(&host, "alpha");
+    store_secret(&host, "beta");
+
+    let output = host.run(None, &["secret", "rm", "missing"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("no vault entry named \"missing\""),
+        "{stderr}"
+    );
+    assert!(!stderr.contains(SECRET), "{stderr}");
+
+    assert_eq!(secret_names(&host), ["alpha", "beta"]);
+
+    let output = host.run(None, &["secret", "rm", "alpha", "missing"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("no vault entry named \"missing\""),
+        "{stderr}"
+    );
+    assert_eq!(secret_names(&host), ["beta"]);
+
+    let output = host.run(None, &["secret", "rm"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("<NAMES>"));
+}
+
+#[test]
+fn a_worker_session_cannot_remove_vault_entries() {
+    let mut host = Host::start();
+    store_secret(&host, "deploy-token");
+    let (_, recorded) = host.run_steps_in_new_session(
+        "worker",
+        &[
+            ("rm", "mango secret rm deploy-token"),
+            ("delete", "mango secret delete deploy-token"),
+        ],
+    );
+    let recorded: std::collections::HashMap<String, String> = recorded.into_iter().collect();
+
+    refused_with(&recorded["rm"], "only the owner may edit the vault");
+    refused_with(&recorded["delete"], "only the owner may edit the vault");
+    assert_eq!(secret_names(&host), ["deploy-token"]);
+}
+
 struct Mcp {
     child: Child,
     stdin: std::process::ChildStdin,

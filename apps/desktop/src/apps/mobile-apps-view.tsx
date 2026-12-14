@@ -1,5 +1,5 @@
 import { RiAddLine, RiApps2Line, RiArrowLeftLine, RiInformationLine, RiRefreshLine, RiRobot2Line } from "@remixicon/react"
-import { useMemo, useState } from "react"
+import { lazy, Suspense, useMemo, useState } from "react"
 
 import { Button } from "@/components/base/buttons/button"
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/base/modal/modal"
@@ -12,12 +12,15 @@ import { AgentSendDialog } from "./agent-send"
 import { AppDialogs } from "./app-dialogs"
 import { AppFrame } from "./app-frame"
 import { AppGlyph } from "./app-glyph"
-import { AppsList, AppsSearch, NewAppButton } from "./apps-panel"
+import { AppsList, AppsSearch, AppsSectionSwitch, NewAppButton } from "./apps-panel"
 import { BackendPanel } from "./backend-panel"
 import { askAgent, formatBytes, placeLabel, UnsupportedNotices } from "./apps-view"
 import type { App } from "./ipc"
 import { StoragePanel } from "./storage-panel"
-import { appDialogStore, appsQueryStore, appsStore, filterApps, findApp, selectApp, selectedAppStore, useAppsLive } from "./store"
+import { appDialogStore, appsQueryStore, appsSectionStore, appsStore, filterApps, findApp, selectApp, selectedAppStore, useAppsLive } from "./store"
+
+const MobileWidgetsView = lazy(() => import("@/widgets/mobile-widgets-view"))
+const DrawerWidgets = lazy(() => import("@/widgets/mobile-widgets-view").then((module) => ({ default: module.DrawerWidgets })))
 
 const HEADER_BUTTON =
   "flex size-9 shrink-0 items-center justify-center rounded-xl text-text-primary transition-colors active:bg-background-tertiary-default"
@@ -228,21 +231,40 @@ function MobileAppsList({ places, onOpenDrawer }: { places: readonly PlaceSnapsh
 
 export function DrawerApps({ places, onClose }: { places: readonly PlaceSnapshot[]; onClose: () => void }) {
   const connected = useMemo(() => places.filter(isConnected), [places])
+  const section = appsSectionStore.use((current) => current)
   useAppsLive(connected.map((snapshot) => snapshot.place))
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-drawer-apps="">
-      <div className="flex h-10 shrink-0 items-center justify-between px-4">
-        <span className="text-body-medium text-text-primary">Apps</span>
-        <NewAppButton onPick={onClose} />
+      <div className="flex h-11 shrink-0 items-center justify-between px-3">
+        <AppsSectionSwitch />
+        {section === "apps" ? <NewAppButton onPick={onClose} /> : null}
       </div>
-      <div className="mobile-scroll min-h-0 flex-1 touch-pan-y overflow-y-auto px-2 pb-3">
-        <AppsList places={connected} onPick={onClose} />
-      </div>
+      {section === "apps" ? (
+        <div className="mobile-scroll min-h-0 flex-1 touch-pan-y overflow-y-auto px-2 pb-3">
+          <AppsList places={connected} onPick={onClose} />
+        </div>
+      ) : (
+        <Suspense fallback={null}>
+          <DrawerWidgets places={connected} onClose={onClose} />
+        </Suspense>
+      )}
     </div>
   )
 }
 
 export default function MobileAppsView({ places, onOpenDrawer }: { places: readonly PlaceSnapshot[]; onOpenDrawer: () => void }) {
+  const section = appsSectionStore.use((current) => current)
+  if (section === "widgets") {
+    return (
+      <Suspense fallback={<div className="flex-1 bg-background-full" />}>
+        <MobileWidgetsView places={places} onOpenDrawer={onOpenDrawer} />
+      </Suspense>
+    )
+  }
+  return <MobileAppsStage places={places} onOpenDrawer={onOpenDrawer} />
+}
+
+function MobileAppsStage({ places, onOpenDrawer }: { places: readonly PlaceSnapshot[]; onOpenDrawer: () => void }) {
   const connected = useMemo(() => places.filter(isConnected), [places])
   useAppsLive(connected.map((snapshot) => snapshot.place))
   const byPlace = appsStore.use((current) => current)

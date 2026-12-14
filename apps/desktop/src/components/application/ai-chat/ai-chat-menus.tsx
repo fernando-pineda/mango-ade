@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { RiArrowDownSLine } from "@remixicon/react";
+import { RiArrowDownSLine, RiCloseLine, RiSearchLine } from "@remixicon/react";
 import { motion } from "motion/react";
 import {
   Button as AriaButton,
@@ -10,6 +10,7 @@ import {
   SliderThumb as AriaSliderThumb,
   SliderTrack as AriaSliderTrack,
 } from "react-aria-components";
+import { Input } from "@/components/base/input/input";
 import { RadioDot } from "@/components/base/radio/radio";
 import { cx } from "@/utils/cx";
 import { useDismissOnOutsidePress, useTriggerToggle } from "@/utils/use-dismiss-on-outside-press";
@@ -27,6 +28,15 @@ const POPOVER_CLASSES = cx(
   "data-[entering]:opacity-0 data-[entering]:scale-95 data-[entering]:blur-[2px]",
   "data-[exiting]:opacity-0 data-[exiting]:scale-95 data-[exiting]:blur-[2px]",
 );
+
+export function filterModels(models: readonly MenuChoice[], query: string): readonly MenuChoice[] {
+  const tokens = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return models;
+  return models.filter((option) => {
+    const haystack = [option.name, option.id, option.description].join(" ").toLowerCase();
+    return tokens.every((token) => haystack.includes(token));
+  });
+}
 
 export function EffortSlider({
   levels,
@@ -94,6 +104,8 @@ export function ModelSettingsPanel({
   onEffortChange: (effort: string) => void;
 }) {
   const [dragged, setDragged] = useState<number | null>(null);
+  const [query, setQuery] = useState("");
+  const visibleModels = filterModels(models, query);
   const effortIndex =
     dragged ??
     Math.max(
@@ -106,14 +118,39 @@ export function ModelSettingsPanel({
       {models.length > 0 && (
         <div className="flex w-full flex-col gap-1 pt-1">
           <span className="ps-2 text-body-medium text-text-secondary">Models</span>
-          <div className="flex max-h-72 w-full flex-col gap-1 overflow-y-auto" role="radiogroup" aria-label="Model">
-            {models.map((option) => (
+          <Input
+            aria-label="Search models"
+            className="w-full"
+            leadingIcon={RiSearchLine}
+            placeholder="Search models..."
+            size="small"
+            value={query}
+            onChange={setQuery}
+            trailingAddon={
+              query === "" ? undefined : (
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  onClick={() => setQuery("")}
+                  className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-foreground-icon-tertiary outline-none transition-colors hover:text-foreground-icon-secondary focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                >
+                  <RiCloseLine className="size-4" aria-hidden />
+                </button>
+              )
+            }
+          />
+          <div
+            className="flex max-h-72 w-full flex-col gap-1 overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            role="radiogroup"
+            aria-label="Model"
+          >
+            {visibleModels.map((option) => (
               <button
                 key={option.id}
                 type="button"
                 role="radio"
                 aria-checked={option.id === model}
-                title={option.description ?? undefined}
+                title={option.description || option.name}
                 data-model-option={option.id}
                 onClick={() => onModelChange(option.id)}
                 className={cx(
@@ -123,13 +160,18 @@ export function ModelSettingsPanel({
                     : "hover:bg-background-primary-hover focus-visible:bg-background-primary-hover",
                 )}
               >
-                <span className="truncate text-body-medium whitespace-nowrap text-text-primary">
+                <span className="line-clamp-2 min-w-0 break-words text-start text-body-medium text-text-primary">
                   {option.name}
                 </span>
                 <RadioDot selected={option.id === model} />
               </button>
             ))}
           </div>
+          {visibleModels.length === 0 && (
+            <span className="px-2 py-1.5 text-body-medium text-text-tertiary" data-model-empty="" role="status">
+              No matching models
+            </span>
+          )}
         </div>
       )}
 

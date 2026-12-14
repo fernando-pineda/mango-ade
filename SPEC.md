@@ -104,7 +104,7 @@ mango read <s> --last <n>
 mango layout split right|down <s>
 mango browser open [--profile <p>] <url>
 mango computer screenshot|click|type|key|scroll ...
-mango secret ls | fill <name> | run --env VAR=<name> -- <command>
+mango secret ls | fill <name> | rm <name>... | run --env VAR=<name> -- <command>
 mango mod check <dir>
 mango doctor | update
 ```
@@ -248,7 +248,7 @@ A bot is a terminal running a coding-agent CLI (claude, codex, vibe, ...), opene
 
 - Purpose: an agent can use a password without the value entering its context. Nothing more.
 - Entry: name, user, password, note. One vault per place, with "copy to the other place".
-- `mango secret fill <name>` types the value into the agent's display. `mango secret run` injects it as an environment variable. No command returns the value to an agent. The daemon still answers a session's hand-built reveal request, because `mango secret run` reads the value from inside the session.
+- `mango secret fill <name>` types the value into the agent's display. `mango secret run` injects it as an environment variable. `mango secret rm <name>...` (alias `delete`) deletes entries in order for the owner and bots, stopping at the first unknown name; a worker session is refused. No command returns the value to an agent. The daemon still answers a session's hand-built reveal request, because `mango secret run` reads the value from inside the session.
 - The owner sees and edits entries in the Vault screen.
 - Storage: encrypted file plus key file readable only by the owner's user. Always unlocked. This keeps secrets out of agent context; it does not stop a process running as the same user.
 

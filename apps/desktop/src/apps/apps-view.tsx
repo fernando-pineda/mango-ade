@@ -10,7 +10,7 @@ import {
   RiRobot2Line,
   RiServerLine,
 } from "@remixicon/react"
-import { useMemo, useState } from "react"
+import { lazy, Suspense, useMemo, useState } from "react"
 
 import { botEditorStore, botsStore, lastShownBot, showBot } from "@/bots/store"
 import { Chip } from "@/components/base/badges/chip"
@@ -28,7 +28,9 @@ import { BackendBadge, BackendPanel, useBackendStatus } from "./backend-panel"
 import { CodePanel } from "./code-panel"
 import type { App } from "./ipc"
 import { StoragePanel } from "./storage-panel"
-import { appDialogStore, appPanelStore, appsStore, findApp, selectApp, selectedAppStore, useAppsLive, type PlaceApps } from "./store"
+import { appDialogStore, appPanelStore, appsSectionStore, appsStore, findApp, selectApp, selectedAppStore, useAppsLive, type PlaceApps } from "./store"
+
+const WidgetsView = lazy(() => import("@/widgets/widgets-view"))
 
 export function placeLabel(places: readonly PlaceSnapshot[], place: PlaceId): string {
   return places.find((snapshot) => snapshot.place === place)?.label ?? place
@@ -267,6 +269,18 @@ function AppStage({ place, app, label }: { place: PlaceId; app: App; label: stri
 }
 
 export default function AppsView() {
+  const section = appsSectionStore.use((current) => current)
+  if (section === "widgets") {
+    return (
+      <Suspense fallback={null}>
+        <WidgetsView />
+      </Suspense>
+    )
+  }
+  return <AppsStage />
+}
+
+function AppsStage() {
   const places = placesStore.use((state) => state.places)
   const connected = useMemo(() => places.filter(isConnected), [places])
   useAppsLive(connected.map((snapshot) => snapshot.place))

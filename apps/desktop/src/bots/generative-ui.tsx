@@ -22,6 +22,7 @@ const GenerativeUiChart = lazy(() => import("./generative-ui-chart"))
 const GenerativeUiWeather = lazy(() => import("./generative-ui-weather"))
 const GenerativeUiPlaces = lazy(() => import("./generative-ui-places"))
 const CustomUiView = lazy(() => import("./custom-ui/custom-ui-view").then((module) => ({ default: module.CustomUiView })))
+const WidgetChatCard = lazy(() => import("@/widgets/widget-chat-card").then((module) => ({ default: module.WidgetChatCard })))
 
 const DELTA_COLORS: Record<Tone, Stat["deltaColor"]> = {
   neutral: "neutral",
@@ -312,5 +313,11 @@ export function GenerativeUi({ place, bot, component }: MediaOwner & { component
       )
     case "custom":
       return <CustomCard component={component} owner={owner} />
+    case "widget":
+      return (
+        <Lazy kind="widget">
+          <WidgetChatCard place={place} size={component.size} slug={component.slug} title={component.title} />
+        </Lazy>
+      )
   }
 }

@@ -2670,6 +2670,7 @@ dependencies = [
  "mango-test-support",
  "mango-transport",
  "mango-vault",
+ "mango-widgets",
  "reqwest",
  "ring",
  "rustls",
@@ -2823,6 +2824,7 @@ dependencies = [
  "tauri-plugin-mango-media",
  "tauri-plugin-mango-open",
  "tauri-plugin-mango-push",
+ "tauri-plugin-mango-widgets",
  "tauri-plugin-notification",
  "tauri-plugin-opener",
  "thiserror 2.0.21",
@@ -2990,6 +2992,22 @@ dependencies = [
  "ring",
  "rustix",
  "serde",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "mango-widgets"
+version = "2.6.1"
+dependencies = [
+ "mango-client",
+ "mango-daemon",
+ "mango-protocol",
+ "mango-transport",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "tokio",
 ]
@@ -5111,6 +5129,17 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-mango-push"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "tauri-plugin-mango-widgets"
 version = "0.1.0"
 dependencies = [
  "serde",

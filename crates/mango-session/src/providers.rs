@@ -74,7 +74,7 @@ const PROVIDERS: &[ProviderSpec] = &[
         binaries: &["opencode"],
         extra_args: &[],
         login_hint: "opencode auth login",
-        install_hint: "curl -fsSL https://opencode.ai/install | bash",
+        install_hint: "curl -fsSL https://opencode.ai/v2/install | bash",
         transports: &[ProviderTransport::Acp, ProviderTransport::Direct],
         auth_files: &[
             AuthFile::EnvDirRelative {
@@ -435,6 +435,10 @@ mod tests {
         let opencode = detected.iter().find(|p| p.id == "opencode").unwrap();
         assert!(!opencode.installed);
         assert_eq!(opencode.auth_status, ProviderAuthStatus::NotInstalled);
+        assert_eq!(
+            opencode.install_hint.as_deref(),
+            Some("curl -fsSL https://opencode.ai/v2/install | bash")
+        );
 
         fs::remove_dir_all(&dir).unwrap();
     }
