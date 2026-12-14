@@ -702,31 +702,49 @@ impl TestPage {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
         let (sender, events) = mpsc::unbounded_channel();
+        let served = url.clone();
         tokio::spawn(async move {
             loop {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let sender = sender.clone();
+                let home = served.clone();
                 tokio::spawn(async move {
-                    let mut buffer = vec![0; 8192];
-                    let read = stream.read(&mut buffer).await.unwrap_or(0);
-                    let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
+                    let request = read_request(&mut stream).await;
                     let path = request.split_whitespace().nth(1).unwrap_or("/").to_owned();
                     if path.starts_with("/hang") {
                         std::future::pending::<()>().await;
                     }
-                    let (status, body) = match path.strip_prefix("/event?") {
+                    let (status, kind, body) = match path.strip_prefix("/event?") {
                         Some(query) => {
                             let fields = parse_query(query);
                             sender
                                 .send((fields["kind"].clone(), fields["value"].clone()))
                                 .unwrap();
-                            ("204 No Content", "")
+                            ("204 No Content", "text/html", String::new())
                         }
-                        None if path.starts_with("/?") || path == "/" => ("200 OK", page),
-                        None => ("404 Not Found", ""),
+                        None if path.starts_with("/away") => {
+                            ("307 Temporary Redirect", "text/html", String::new())
+                        }
+                        None if path.starts_with("/api/") => {
+                            let _ = sender.send(("served".to_owned(), path.clone()));
+                            ("200 OK", "application/json", echo(&request, &path))
+                        }
+                        None if path.starts_with("/?") || path == "/" => {
+                            ("200 OK", "text/html", page.to_owned())
+                        }
+                        None => ("404 Not Found", "text/html", String::new()),
                     };
+                    let elsewhere = path
+                        .strip_prefix("/away")
+                        .map(|rest| {
+                            format!(
+                                "location: {}{rest}\r\n",
+                                home.replace("127.0.0.1", "localhost").trim_end_matches('/')
+                            )
+                        })
+                        .unwrap_or_default();
                     let response = format!(
-                        "HTTP/1.1 {status}\r\ncontent-type: text/html\r\ncache-control: no-store\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        "HTTP/1.1 {status}\r\ncontent-type: {kind}\r\ncache-control: no-store\r\nx-served-by: mango-test\r\n{elsewhere}content-length: {}\r\nconnection: close\r\n\r\n{body}",
                         body.len()
                     );
                     stream.write_all(response.as_bytes()).await.unwrap();
@@ -753,6 +771,23 @@ impl TestPage {
         if let Err(seen) = seen {
             panic!("no {kind}={value} event, saw {seen:?}");
         }
+    }
+
+    pub async fn seen_until(&mut self, kind: &str, value: &str) -> Vec<(String, String)> {
+        let mut seen = Vec::new();
+        let wait = async {
+            loop {
+                let (got_kind, got_value) = self.events.recv().await.unwrap();
+                if got_kind == kind && got_value == value {
+                    return;
+                }
+                seen.push((got_kind, got_value));
+            }
+        };
+        if tokio::time::timeout(EVENT_TIMEOUT, wait).await.is_err() {
+            panic!("no {kind}={value} event, saw {seen:?}");
+        }
+        seen
     }
 
     pub async fn next_value(&mut self, kind: &str) -> String {
@@ -785,6 +820,59 @@ impl TestPage {
             Err(_) => Err(seen),
         }
     }
+}
+
+async fn read_request(stream: &mut TcpStream) -> String {
+    let mut buffer = Vec::new();
+    let mut chunk = vec![0; 8192];
+    loop {
+        let read = stream.read(&mut chunk).await.unwrap_or(0);
+        if read == 0 {
+            break;
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+        let text = String::from_utf8_lossy(&buffer);
+        let Some((head, body)) = text.split_once("\r\n\r\n") else {
+            continue;
+        };
+        let length = head
+            .lines()
+            .find_map(|line| {
+                let (key, value) = line.split_once(':')?;
+                key.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().ok())
+                    .flatten()
+            })
+            .unwrap_or(0);
+        if body.len() >= length {
+            break;
+        }
+    }
+    String::from_utf8_lossy(&buffer).into_owned()
+}
+
+fn echo(request: &str, path: &str) -> String {
+    let (head, body) = request.split_once("\r\n\r\n").unwrap_or((request, ""));
+    let header = |name: &str| {
+        head.lines()
+            .find_map(|line| {
+                let (key, value) = line.split_once(':')?;
+                key.eq_ignore_ascii_case(name)
+                    .then(|| value.trim().to_owned())
+            })
+            .unwrap_or_default()
+    };
+    let method = head.split_whitespace().next().unwrap_or_default();
+    format!(
+        "{{\"method\":{method:?},\"path\":{path:?},\"cookie\":{:?},\"site\":{:?},\"token\":\"t-123\",\"body\":{body:?},\"padding\":{:?}}}",
+        header("cookie"),
+        header("sec-fetch-site"),
+        if path.contains("big") {
+            "x".repeat(40_000)
+        } else {
+            String::new()
+        }
+    )
 }
 
 fn parse_query(query: &str) -> HashMap<String, String> {

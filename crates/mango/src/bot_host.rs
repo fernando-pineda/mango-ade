@@ -3,7 +3,8 @@ use std::sync::Arc;
 
 use mango_bots::{BotNotification, BotNotificationKind, Host, NewWorker, PeerSender};
 use mango_protocol::bots::{
-    BlockingPrompt, BotId, BrowserStep, Computer, ImageFormat, Key, KeysSent, PeerBot, PromptKind,
+    BlockingPrompt, BotId, BrowserStep, Computer, FlowCommand, ImageFormat, Key, KeysSent,
+    PageRequest, PageToolCall, PeerBot, PromptKind,
 };
 use mango_protocol::session::SessionError;
 use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
@@ -143,6 +144,27 @@ impl<I: IdentitySource> Host for BotHost<I> {
 
     async fn browser_act(&self, bot: BotId, steps: Vec<BrowserStep>) -> Result<String, String> {
         self.displays.browser_act(bot, steps).await
+    }
+
+    async fn browser_flow(&self, bot: BotId, command: FlowCommand) -> Result<String, String> {
+        self.displays.browser_flow(bot, command).await
+    }
+
+    async fn browser_fetch(&self, bot: BotId, request: PageRequest) -> Result<String, String> {
+        self.displays.browser_fetch(bot, request).await
+    }
+
+    async fn browser_network(
+        &self,
+        bot: BotId,
+        filter: Option<String>,
+        id: Option<u32>,
+    ) -> Result<String, String> {
+        self.displays.browser_network(bot, filter, id).await
+    }
+
+    async fn page_tools(&self, bot: BotId, call: Option<PageToolCall>) -> Result<String, String> {
+        self.displays.page_tools(bot, call).await
     }
 
     async fn screenshot(&self, bot: BotId) -> Result<Vec<u8>, String> {

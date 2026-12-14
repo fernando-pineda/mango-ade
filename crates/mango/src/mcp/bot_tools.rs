@@ -1,12 +1,14 @@
+use std::collections::BTreeMap;
 use std::env;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use mango_protocol::bots::{
     Action, Bots, BotsError, BotsRequest, BotsResponse, BrowserStep, BrowserWait, Computer,
-    ImageFormat, Key, MAX_SENT_KEYS, MediaKind, MediaSource, Metric, Outcome, ScrollDirection,
-    Tone, UiChartKind, UiComponent, UiMedia, UiNumber, UiOption, UiPlace, UiQuestion, UiSelect,
-    UiSeries, UiSky, UiWeather, UiWeatherCondition, UiWeatherDay, UiWeatherHour, present,
+    FlowCommand, ImageFormat, Key, MAX_SENT_KEYS, MediaKind, MediaSource, Metric, Outcome,
+    PageRequest, PageToolCall, ScrollDirection, Tone, UiChartKind, UiComponent, UiMedia, UiNumber,
+    UiOption, UiPlace, UiQuestion, UiSelect, UiSeries, UiSky, UiWeather, UiWeatherCondition,
+    UiWeatherDay, UiWeatherHour, present,
 };
 use mango_protocol::session::SessionId;
 use serde::{Deserialize, Serialize};
@@ -537,31 +539,9 @@ pub fn tools() -> Vec<Tool> {
             name: "browser_act",
             description: "Act on the page in your own browser: give steps, an ordered batch that runs in one call in milliseconds, or a single step's fields directly. Steps use element refs from browser_snapshot or browser_open. Actions: click, double_click, hover (ref); fill (ref, value: clears and sets a text field); type (text, optional ref); select (ref, value: option value or label); press (key such as Enter, Tab, Escape, ctrl+a); scroll (direction, amount, optional ref); wait (exactly one of text, selector, ref to go away, idle true or ms; timeout_ms up to 15000); extract (ref or selector, or nothing for the whole page's text); navigate (url); back; forward; reload; tab_new (optional url); tab_switch (index from 1); tab_close (optional index). The batch stops at the first failing step and answers with the step, the reason and a fresh snapshot; on success it answers with the time taken, extracted text and what changed on the page.",
             input_schema: || {
-                let step = json!({
-                    "action": { "type": "string", "enum": ["click", "double_click", "hover", "fill", "type", "select", "press", "scroll", "wait", "extract", "navigate", "back", "forward", "reload", "tab_new", "tab_switch", "tab_close"] },
-                    "ref": { "type": "string", "description": "Element ref from browser_snapshot, such as e12." },
-                    "value": { "type": "string", "description": "Text for fill; option value or label for select." },
-                    "text": { "type": "string", "description": "Text for type; text to wait for." },
-                    "key": { "type": "string", "description": "Key or combination for press." },
-                    "direction": { "type": "string", "enum": ["up", "down", "left", "right"] },
-                    "amount": { "type": "integer", "minimum": 1, "maximum": 20, "description": "Wheel notches for scroll, 5 by default." },
-                    "selector": { "type": "string", "description": "CSS selector for wait or extract." },
-                    "idle": { "type": "boolean", "description": "For wait: until the page stops changing." },
-                    "ms": { "type": "integer", "minimum": 1, "maximum": 10000, "description": "For wait: a fixed pause." },
-                    "timeout_ms": { "type": "integer", "minimum": 1, "maximum": 15000 },
-                    "url": { "type": "string" },
-                    "index": { "type": "integer", "minimum": 1, "description": "Tab number from 1." },
-                });
+                let step = step_schema();
                 let mut properties = step.as_object().cloned().unwrap_or_default();
-                properties.insert(
-                    "steps".to_owned(),
-                    json!({
-                        "type": "array",
-                        "minItems": 1,
-                        "maxItems": 25,
-                        "items": { "type": "object", "properties": step, "required": ["action"], "additionalProperties": false },
-                    }),
-                );
+                properties.insert("steps".to_owned(), steps_schema());
                 object(Value::Object(properties), &[])
             },
             annotations: Annotations {
@@ -572,11 +552,95 @@ pub fn tools() -> Vec<Tool> {
             call: |arguments| act_with(arguments, browser_act),
         },
         Tool {
-            name: "screenshot",
-            description: "Capture your own display as an image, JPEG by default (fast to read) or png for lossless detail. Displays larger than 1568 px are scaled down, and computer coordinates use this image's pixels. Use it for canvas, PDFs, CAPTCHAs and visual checks; read pages with browser_snapshot.",
+            name: "browser_flow",
+            description: "Save and replay multi-step browser tasks for the current site with no model calls. save runs steps (same fields as browser_act) once and records each element by its role, name, label and other stable signals; fill, type and select values may hold {{name}} placeholders filled from params. run replays a saved flow in milliseconds with new params, heals small page changes and saves the healed elements; navigate steps stay on the current site and passwords must be {{params}}, never literal values; if a step no longer matches, it stops with the step, the reason and a fresh snapshot so you can finish with browser_act. list shows this site's flows; delete removes one.",
             input_schema: || {
                 object(
-                    json!({ "format": { "type": "string", "enum": ["jpeg", "png"] } }),
+                    json!({
+                        "action": { "type": "string", "enum": ["save", "run", "list", "delete"] },
+                        "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                        "steps": steps_schema(),
+                        "params": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Values for {{name}} placeholders." },
+                    }),
+                    &["action"],
+                )
+            },
+            annotations: Annotations {
+                destructive_hint: true,
+                open_world_hint: true,
+                ..WRITES
+            },
+            call: |arguments| act_with(arguments, browser_flow),
+        },
+        Tool {
+            name: "browser_fetch",
+            description: "Send an HTTP request from the page open in your own browser, with its signed-in cookies, for the same site's API: faster than clicking through the UI. url is absolute and must be on the current page's origin. Answers with the status, main headers and up to 32 KB of the body.",
+            input_schema: || {
+                object(
+                    json!({
+                        "url": { "type": "string", "minLength": 1 },
+                        "method": { "type": "string", "enum": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] },
+                        "headers": { "type": "object", "additionalProperties": { "type": "string" } },
+                        "body": { "type": "string", "maxLength": 65536 },
+                        "timeout_ms": { "type": "integer", "minimum": 1, "maximum": 15000 },
+                    }),
+                    &["url"],
+                )
+            },
+            annotations: Annotations {
+                destructive_hint: true,
+                open_world_hint: true,
+                ..WRITES
+            },
+            call: |arguments| act_with(arguments, browser_fetch),
+        },
+        Tool {
+            name: "browser_network",
+            description: "List the recent XHR and fetch requests of the page in your own browser (newest last, up to 50 kept per tab) with method, status, type, time and short previews; credentials, cookies and secret fields are redacted. filter matches the URL or method; id shows one request's headers and its full body.",
+            input_schema: || {
+                object(
+                    json!({
+                        "filter": { "type": "string" },
+                        "id": { "type": "integer", "minimum": 1 },
+                    }),
+                    &[],
+                )
+            },
+            annotations: READS,
+            call: |arguments| {
+                act_with(arguments, |network: BrowserNetwork| {
+                    Ok(Action::BrowserNetwork {
+                        filter: network.filter,
+                        id: network.id,
+                    })
+                })
+            },
+        },
+        Tool {
+            name: "browser_page_tools",
+            description: "Use the WebMCP tools the page in your own browser offers (browser_snapshot lists them as page tools). Without name, list them with descriptions and input schemas; with name and input, call one directly at page speed.",
+            input_schema: || {
+                object(
+                    json!({
+                        "name": { "type": "string", "minLength": 1 },
+                        "input": { "type": "object" },
+                    }),
+                    &[],
+                )
+            },
+            annotations: Annotations {
+                destructive_hint: true,
+                open_world_hint: true,
+                ..WRITES
+            },
+            call: |arguments| act_with(arguments, page_tools),
+        },
+        Tool {
+            name: "screenshot",
+            description: "Capture your own display as an image, JPEG by default (fast to read), webp for a smaller lossless image or png. Displays larger than 1568 px are scaled down, and computer coordinates use this image's pixels. Use it for canvas, PDFs, CAPTCHAs and visual checks; read pages with browser_snapshot.",
+            input_schema: || {
+                object(
+                    json!({ "format": { "type": "string", "enum": ["jpeg", "png", "webp"] } }),
                     &[],
                 )
             },
@@ -585,6 +649,7 @@ pub fn tools() -> Vec<Tool> {
                 act_with(arguments, |capture: Capture| {
                     Ok(Action::Capture(match capture.format {
                         Some(Format::Png) => ImageFormat::Png,
+                        Some(Format::Webp) => ImageFormat::Webp,
                         Some(Format::Jpeg) | None => ImageFormat::Jpeg,
                     }))
                 })
@@ -1583,6 +1648,51 @@ struct Capture {
 enum Format {
     Jpeg,
     Png,
+    Webp,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrowserNetwork {
+    filter: Option<String>,
+    id: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FlowArguments {
+    action: FlowAction,
+    name: Option<String>,
+    steps: Option<Vec<StepArguments>>,
+    #[serde(default)]
+    params: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum FlowAction {
+    Save,
+    Run,
+    List,
+    Delete,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FetchArguments {
+    url: String,
+    method: Option<String>,
+    #[serde(default)]
+    headers: BTreeMap<String, String>,
+    body: Option<String>,
+    timeout_ms: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PageToolArguments {
+    name: Option<String>,
+    input: Option<Map<String, Value>>,
 }
 
 #[derive(Deserialize)]
@@ -1637,6 +1747,37 @@ fn browser_act(arguments: Map<String, Value>) -> Result<Action, CommandError> {
         Some(steps) => serde_json::from_value(steps.clone()).map_err(refused)?,
         None => vec![serde_json::from_value(Value::Object(arguments)).map_err(refused)?],
     };
+    steps_from(steps).map(Action::BrowserAct)
+}
+
+fn step_schema() -> Value {
+    json!({
+        "action": { "type": "string", "enum": ["click", "double_click", "hover", "fill", "type", "select", "press", "scroll", "wait", "extract", "navigate", "back", "forward", "reload", "tab_new", "tab_switch", "tab_close"] },
+        "ref": { "type": "string", "description": "Element ref from browser_snapshot, such as e12." },
+        "value": { "type": "string", "description": "Text for fill (dates as YYYY-MM-DD, times as HH:MM, sliders as a number); option value or label for select." },
+        "text": { "type": "string", "description": "Text for type; text to wait for." },
+        "key": { "type": "string", "description": "Key or combination for press." },
+        "direction": { "type": "string", "enum": ["up", "down", "left", "right"] },
+        "amount": { "type": "integer", "minimum": 1, "maximum": 20, "description": "Wheel notches for scroll, 5 by default." },
+        "selector": { "type": "string", "description": "CSS selector for wait or extract." },
+        "idle": { "type": "boolean", "description": "For wait: until the page stops changing." },
+        "ms": { "type": "integer", "minimum": 1, "maximum": 10000, "description": "For wait: a fixed pause." },
+        "timeout_ms": { "type": "integer", "minimum": 1, "maximum": 15000 },
+        "url": { "type": "string" },
+        "index": { "type": "integer", "minimum": 1, "description": "Tab number from 1." },
+    })
+}
+
+fn steps_schema() -> Value {
+    json!({
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 25,
+        "items": { "type": "object", "properties": step_schema(), "required": ["action"], "additionalProperties": false },
+    })
+}
+
+fn steps_from(steps: Vec<StepArguments>) -> Result<Vec<BrowserStep>, CommandError> {
     steps
         .into_iter()
         .enumerate()
@@ -1644,8 +1785,61 @@ fn browser_act(arguments: Map<String, Value>) -> Result<Action, CommandError> {
             browser_step(step)
                 .map_err(|reason| CommandError::Refused(format!("step {}: {reason}", index + 1)))
         })
-        .collect::<Result<Vec<_>, _>>()
-        .map(Action::BrowserAct)
+        .collect()
+}
+
+fn browser_flow(arguments: Map<String, Value>) -> Result<Action, CommandError> {
+    let flow: FlowArguments = serde_json::from_value(Value::Object(arguments))
+        .map_err(|error| CommandError::Refused(error.to_string()))?;
+    let name = || {
+        flow.name
+            .clone()
+            .ok_or_else(|| CommandError::Refused("this action needs name".to_owned()))
+    };
+    let command = match flow.action {
+        FlowAction::Save => FlowCommand::Save {
+            name: name()?,
+            steps: steps_from(
+                flow.steps
+                    .ok_or_else(|| CommandError::Refused("save needs steps".to_owned()))?,
+            )?,
+            params: flow.params,
+        },
+        FlowAction::Run => FlowCommand::Run {
+            name: name()?,
+            params: flow.params,
+        },
+        FlowAction::List => FlowCommand::List,
+        FlowAction::Delete => FlowCommand::Delete { name: name()? },
+    };
+    Ok(Action::BrowserFlow(command))
+}
+
+fn browser_fetch(arguments: Map<String, Value>) -> Result<Action, CommandError> {
+    let fetch: FetchArguments = serde_json::from_value(Value::Object(arguments))
+        .map_err(|error| CommandError::Refused(error.to_string()))?;
+    Ok(Action::BrowserFetch(PageRequest {
+        method: fetch.method.unwrap_or_else(|| "GET".to_owned()),
+        url: fetch.url,
+        headers: fetch.headers.into_iter().collect(),
+        body: fetch.body,
+        timeout_ms: fetch.timeout_ms,
+    }))
+}
+
+fn page_tools(arguments: Map<String, Value>) -> Result<Action, CommandError> {
+    let tools: PageToolArguments = serde_json::from_value(Value::Object(arguments))
+        .map_err(|error| CommandError::Refused(error.to_string()))?;
+    match (tools.name, tools.input) {
+        (None, Some(_)) => Err(CommandError::Refused(
+            "input needs the tool's name".to_owned(),
+        )),
+        (None, None) => Ok(Action::PageTools(None)),
+        (Some(name), input) => Ok(Action::PageTools(Some(PageToolCall {
+            name,
+            input: Value::Object(input.unwrap_or_default()).to_string(),
+        }))),
+    }
 }
 
 fn browser_step(step: StepArguments) -> Result<BrowserStep, String> {
@@ -2048,6 +2242,105 @@ mod tests {
             "give steps or the fields of a single step, not both"
         );
         assert!(refused(json!({ "action": "click", "target": "e1" })).contains("unknown field"));
+    }
+
+    #[test]
+    fn browser_flow_saves_runs_lists_and_deletes_with_params() {
+        let saved = browser_flow(arguments(json!({
+            "action": "save",
+            "name": "search",
+            "steps": [{ "action": "fill", "ref": "e2", "value": "{{query}}" }, { "action": "press", "key": "Enter" }],
+            "params": { "query": "lamp" },
+        })))
+        .unwrap();
+        assert_eq!(
+            saved,
+            Action::BrowserFlow(FlowCommand::Save {
+                name: "search".to_owned(),
+                steps: vec![
+                    BrowserStep::Fill {
+                        element: "e2".to_owned(),
+                        value: "{{query}}".to_owned(),
+                    },
+                    BrowserStep::Press {
+                        key: "Enter".to_owned(),
+                    },
+                ],
+                params: BTreeMap::from([("query".to_owned(), "lamp".to_owned())]),
+            })
+        );
+        assert_eq!(
+            browser_flow(arguments(
+                json!({ "action": "run", "name": "search", "params": { "query": "desk" } })
+            ))
+            .unwrap(),
+            Action::BrowserFlow(FlowCommand::Run {
+                name: "search".to_owned(),
+                params: BTreeMap::from([("query".to_owned(), "desk".to_owned())]),
+            })
+        );
+        assert_eq!(
+            browser_flow(arguments(json!({ "action": "list" }))).unwrap(),
+            Action::BrowserFlow(FlowCommand::List)
+        );
+        let refused = |input: Value| match browser_flow(arguments(input)) {
+            Err(CommandError::Refused(reason)) => reason,
+            other => panic!("expected a refusal, got {other:?}"),
+        };
+        assert_eq!(
+            refused(json!({ "action": "delete" })),
+            "this action needs name"
+        );
+        assert_eq!(
+            refused(json!({ "action": "save", "name": "x" })),
+            "save needs steps"
+        );
+        assert_eq!(
+            refused(json!({ "action": "save", "name": "x", "steps": [{ "action": "click" }] })),
+            "step 1: click needs ref, an element ref from browser_snapshot such as e12"
+        );
+    }
+
+    #[test]
+    fn browser_fetch_network_and_page_tools_parse_their_arguments() {
+        assert_eq!(
+            browser_fetch(arguments(json!({ "url": "https://a.example/api", "headers": { "Accept": "application/json" } }))).unwrap(),
+            Action::BrowserFetch(PageRequest {
+                method: "GET".to_owned(),
+                url: "https://a.example/api".to_owned(),
+                headers: vec![("Accept".to_owned(), "application/json".to_owned())],
+                body: None,
+                timeout_ms: None,
+            })
+        );
+        assert!(
+            matches!(browser_fetch(arguments(json!({ "url": "x", "cookies": "a" }))), Err(CommandError::Refused(reason)) if reason.contains("unknown field"))
+        );
+        assert_eq!(
+            page_tools(arguments(json!({}))).unwrap(),
+            Action::PageTools(None)
+        );
+        assert_eq!(
+            page_tools(arguments(
+                json!({ "name": "search", "input": { "q": "x" } })
+            ))
+            .unwrap(),
+            Action::PageTools(Some(PageToolCall {
+                name: "search".to_owned(),
+                input: "{\"q\":\"x\"}".to_owned(),
+            }))
+        );
+        assert!(
+            matches!(page_tools(arguments(json!({ "input": {} }))), Err(CommandError::Refused(reason)) if reason == "input needs the tool's name")
+        );
+        let screenshot = tools()
+            .into_iter()
+            .find(|tool| tool.name == "screenshot")
+            .unwrap();
+        assert_eq!(
+            (screenshot.input_schema)()["properties"]["format"]["enum"],
+            json!(["jpeg", "png", "webp"])
+        );
     }
 
     #[test]

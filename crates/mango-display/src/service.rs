@@ -6,14 +6,18 @@ use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
 use std::time::Duration;
 
 use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, SendError, Service};
-use mango_protocol::bots::{BotId, BrowserStep, ImageFormat};
+use mango_protocol::bots::{
+    BotId, BrowserStep, FlowCommand, ImageFormat, PageRequest, PageToolCall,
+};
 use mango_protocol::session::{SessionId, TimelineEvent};
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::{MappedMutexGuard, Mutex, MutexGuard, Notify, mpsc, watch};
 use tokio::time::Instant;
 
 use crate::action;
-use crate::browser::{Browser, Look};
+#[cfg(target_os = "macos")]
+use crate::browser::TabMode;
+use crate::browser::{Browser, Look, flow_store};
 #[cfg(target_os = "linux")]
 use crate::chrome;
 use crate::control::Control;
@@ -81,6 +85,7 @@ struct Live {
 }
 
 struct Attached {
+    #[cfg(target_os = "linux")]
     key: String,
     browser: Browser,
 }
@@ -267,6 +272,79 @@ impl DisplayService {
             .await
             .map_err(|error| error.to_string())?;
         browser.act(steps, &live.control).await
+    }
+
+    pub async fn browser_flow(
+        &self,
+        target: Target,
+        command: &FlowCommand,
+    ) -> Result<String, String> {
+        let Target::Bot(bot) = target else {
+            return Err("flows are saved for agents' own browsers".to_owned());
+        };
+        let store = flow_store(&self.inner.bot_profiles.join(bot.0.to_string()));
+        let live = self
+            .inner
+            .opened(target)
+            .await
+            .map_err(|error| error.to_string())?;
+        let _busy = live.busy();
+        let mut browser = self
+            .inner
+            .browser(&live)
+            .await
+            .map_err(|error| error.to_string())?;
+        browser.flow(command, &store, &live.control).await
+    }
+
+    pub async fn browser_fetch(
+        &self,
+        target: Target,
+        request: &PageRequest,
+    ) -> Result<String, String> {
+        let live = self
+            .inner
+            .opened(target)
+            .await
+            .map_err(|error| error.to_string())?;
+        let _busy = live.busy();
+        let mut browser = self
+            .inner
+            .browser(&live)
+            .await
+            .map_err(|error| error.to_string())?;
+        browser.fetch(request, &live.control).await
+    }
+
+    pub async fn browser_network(
+        &self,
+        target: Target,
+        filter: Option<&str>,
+        id: Option<u32>,
+    ) -> Result<String, DisplayError> {
+        let live = self.inner.opened(target).await?;
+        let _busy = live.busy();
+        let browser = self.inner.browser(&live).await?;
+        browser.network(filter, id).await
+    }
+
+    pub async fn page_tools(
+        &self,
+        target: Target,
+        call: Option<&PageToolCall>,
+    ) -> Result<String, String> {
+        let live = self
+            .inner
+            .opened(target)
+            .await
+            .map_err(|error| error.to_string())?;
+        let _busy = live.busy();
+        let mut browser = self
+            .inner
+            .browser(&live)
+            .await
+            .map_err(|error| error.to_string())?;
+        browser.page_tools(call, &live.control).await
     }
 
     pub async fn shot_scale(&self, target: Target) -> Result<f64, DisplayError> {
@@ -652,8 +730,9 @@ impl Inner {
         {
             return Ok(());
         }
-        *slot = None;
-        let browser = Browser::connect(&endpoint).await?;
+        let refs = slot.take().map(|attached| attached.browser.next_ref());
+        let mut browser = Browser::connect(&endpoint).await?;
+        browser.continue_refs(refs.unwrap_or_default());
         *slot = Some(Attached {
             key: endpoint,
             browser,
@@ -669,15 +748,16 @@ impl Inner {
     ) -> Result<(), DisplayError> {
         let page = live.stack.devtools_page()?;
         if let Some(attached) = slot.as_ref()
-            && attached.key == page.target_id
+            && attached.browser.target_id() == page.target_id
             && attached.browser.is_alive().await
         {
             return Ok(());
         }
-        *slot = Some(Attached {
-            key: page.target_id.clone(),
-            browser: Browser::new(page, false),
-        });
+        let refs = slot.take().map(|attached| attached.browser.next_ref());
+        let mut browser = Browser::new(page, TabMode::Hosted(live.stack.tab_host().await?));
+        browser.continue_refs(refs.unwrap_or_default());
+        browser.capture_network().await?;
+        *slot = Some(Attached { browser });
         Ok(())
     }
 

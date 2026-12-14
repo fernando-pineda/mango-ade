@@ -13,7 +13,7 @@ use crate::support::{
     Harness, IDLE_NEVER, TempDir, TestPage, Watcher, agent, bot, cgroup_of, encoders_in, pids_in,
     pointer_mask, wait_until,
 };
-use mango_protocol::bots::BrowserStep;
+use mango_protocol::bots::{BrowserStep, FlowCommand};
 
 const FRAMES: usize = 12;
 const IDLE_SHORT: Duration = Duration::from_secs(2);
@@ -219,6 +219,77 @@ async fn take_control_pauses_browser_act_until_release() {
         DisplayResponse::Released
     );
     acting.await.unwrap().unwrap();
+    page.expect("input", "after release").await;
+}
+
+#[tokio::test]
+async fn take_control_pauses_a_flow_replay_until_release() {
+    let mut harness = Harness::start(IDLE_NEVER).await;
+    if !harness.has_video_stack().await {
+        return;
+    }
+    let mut page = TestPage::serve().await;
+    assert_eq!(
+        harness.open(bot(1), &page.url, None).await,
+        DisplayResponse::Opened
+    );
+    page.expect("cookie", "").await;
+    let snapshot = harness
+        .service
+        .browser_snapshot(bot(1), Look::Full)
+        .await
+        .unwrap();
+    let field = snapshot
+        .lines()
+        .find(|line| line.contains(" textbox"))
+        .and_then(|line| line.split_whitespace().next())
+        .unwrap_or_else(|| panic!("no textbox in {snapshot}"))
+        .to_owned();
+    let params =
+        |text: &str| std::collections::BTreeMap::from([("text".to_owned(), text.to_owned())]);
+    harness
+        .service
+        .browser_flow(
+            bot(1),
+            &FlowCommand::Save {
+                name: "note".to_owned(),
+                steps: vec![BrowserStep::Fill {
+                    element: field,
+                    value: "{{text}}".to_owned(),
+                }],
+                params: params("saved"),
+            },
+        )
+        .await
+        .unwrap();
+    page.expect("input", "saved").await;
+    let watcher = harness.watch(bot(1)).await;
+    let mut owner = harness.another_client().await;
+    assert_eq!(
+        control(&mut owner, watcher.id, true).await,
+        DisplayResponse::Controlled
+    );
+
+    let service = harness.service.clone();
+    let replaying = tokio::spawn(async move {
+        service
+            .browser_flow(
+                bot(1),
+                &FlowCommand::Run {
+                    name: "note".to_owned(),
+                    params: params("after release"),
+                },
+            )
+            .await
+    });
+    tokio::time::sleep(PAUSED).await;
+    assert!(!replaying.is_finished());
+    assert_eq!(
+        control(&mut owner, watcher.id, false).await,
+        DisplayResponse::Released
+    );
+    let ran = replaying.await.unwrap().unwrap();
+    assert!(ran.starts_with("ran flow \"note\": 1 steps in "), "{ran}");
     page.expect("input", "after release").await;
 }
 

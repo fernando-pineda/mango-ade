@@ -22,6 +22,7 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 #[cfg(target_os = "linux")]
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const EVENT_BACKLOG: usize = 256;
+const WATCHED_ONLY: &str = "Network.";
 #[cfg(any(target_os = "macos", test))]
 const DELIMITER: u8 = 0;
 const REVEALING: [&str; 4] = [
@@ -124,7 +125,7 @@ impl Cdp {
         events
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", test))]
     pub fn events(&self) -> broadcast::Receiver<Event> {
         let events = self
             .shared
@@ -327,6 +328,9 @@ fn dispatch(shared: &Shared, incoming: Incoming) {
                 !watcher.sender.is_closed()
             }
         });
+        if event.method.starts_with(WATCHED_ONLY) {
+            return;
+        }
         let events = shared.events.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(events) = &*events {
             let _ = events.send(event);
@@ -387,6 +391,32 @@ mod tests {
             json!({})
         );
         assert_eq!(chrome.await.unwrap(), ["Page.enable"]);
+    }
+
+    #[tokio::test]
+    async fn network_events_reach_their_watch_but_never_the_shared_broadcast() {
+        let (_chrome_reads, to_chrome) = std::io::pipe().unwrap();
+        let (from_chrome, mut chrome_writes) = std::io::pipe().unwrap();
+        let cdp = Cdp::start(to_chrome, from_chrome).unwrap();
+        let mut network = cdp.watch("s", &["Network.requestWillBeSent"]);
+        let mut shared = cdp.events();
+        tokio::task::spawn_blocking(move || {
+            let mut noise = String::new();
+            for index in 0..EVENT_BACKLOG * 2 {
+                noise.push_str(&format!(
+                    "{{\"method\":\"Network.requestWillBeSent\",\"sessionId\":\"s\",\"params\":{{\"n\":{index}}}}}\0"
+                ));
+            }
+            noise.push_str("{\"method\":\"Target.attachedToTarget\",\"params\":{}}\0");
+            std::io::Write::write_all(&mut chrome_writes, noise.as_bytes()).unwrap();
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            shared.recv().await.unwrap().method,
+            "Target.attachedToTarget"
+        );
+        assert_eq!(network.recv().await.unwrap().params, json!({ "n": 0 }));
     }
 
     #[tokio::test]

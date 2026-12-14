@@ -51,9 +51,9 @@ document.getElementById("submit").addEventListener("click", (event) => {
     const next = document.createElement("button");
     next.textContent = "Continue";
     document.body.insertBefore(next, document.getElementById("status"));
-    report("saved", [email, state.fullName, state.country, terms].join("|"));
     const leaked = Object.getOwnPropertyNames(window).filter((key) => !baseline.has(key));
-    report("traces", JSON.stringify({ attributes, trapped, webdriver: navigator.webdriver, leaked, untrusted }));
+    report("saved", [email, state.fullName, state.country, terms].join("|"))
+      .then(() => report("traces", JSON.stringify({ attributes, trapped, webdriver: navigator.webdriver, leaked, untrusted })));
   }, 30);
 });
 report("ready", location.search);
@@ -190,7 +190,7 @@ async fn bot_browser_fills_a_form_in_one_batch_without_traces() {
     page.expect("saved", "a@b.c|Ada Lovelace|ca|true").await;
     page.expect(
         "traces",
-        r#"{"attributes":[],"trapped":false,"webdriver":false,"leaked":[],"untrusted":["input#country","change#country"]}"#,
+        r#"{"attributes":[],"trapped":false,"webdriver":false,"leaked":[],"untrusted":[]}"#,
     )
     .await;
 

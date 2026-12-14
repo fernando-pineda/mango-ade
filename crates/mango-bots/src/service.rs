@@ -15,12 +15,13 @@ use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, SendError, Service, random
 use mango_protocol::bots::{
     Action, AttachmentKind, Avatar, BlockingPrompt, Bot, BotEvent, BotFile, BotId, BotImage,
     BotSettings, BotSpec, BotVideo, Bots, BotsError, BotsRequest, BotsResponse, BrowserStep,
-    ChatMessage, Computer, CustomComponent, CustomComponentSpec, Feedback, GeneratedImage,
-    GenerationStatus, ImageFormat, ImageGeneration, Key, KeysSent, ListedBot, Login, MAX_SENT_KEYS,
-    MAX_TRANSFER_CHUNK_BYTES, MediaKind, MediaSource, Outcome, Part, PeerBot, PromptKind, Provider,
-    ProviderStatus, QueuedMessage, Role, Schedule, ScheduledTask, ScheduledTaskSpec,
-    SessionOptions, TaskRunStatus, UiChartKind, UiComponent, UiMedia, UiNumber, UiPlace, WorkTask,
-    WorkTaskPatch, WorkTaskPriority, WorkTaskSpec, WorkTaskStatus, present,
+    ChatMessage, Computer, CustomComponent, CustomComponentSpec, Feedback, FlowCommand,
+    GeneratedImage, GenerationStatus, ImageFormat, ImageGeneration, Key, KeysSent, ListedBot,
+    Login, MAX_SENT_KEYS, MAX_TRANSFER_CHUNK_BYTES, MediaKind, MediaSource, Outcome, PageRequest,
+    PageToolCall, Part, PeerBot, PromptKind, Provider, ProviderStatus, QueuedMessage, Role,
+    Schedule, ScheduledTask, ScheduledTaskSpec, SessionOptions, TaskRunStatus, UiChartKind,
+    UiComponent, UiMedia, UiNumber, UiPlace, WorkTask, WorkTaskPatch, WorkTaskPriority,
+    WorkTaskSpec, WorkTaskStatus, present,
 };
 use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
 use serde::Deserialize;
@@ -240,6 +241,39 @@ pub trait Host: Send + Sync + 'static {
         bot: BotId,
         steps: Vec<BrowserStep>,
     ) -> impl Future<Output = Result<String, String>> + Send;
+    fn browser_flow(
+        &self,
+        bot: BotId,
+        command: FlowCommand,
+    ) -> impl Future<Output = Result<String, String>> + Send {
+        let _ = (bot, command);
+        async { Err("saved browser flows are not supported by this host".to_owned()) }
+    }
+    fn browser_fetch(
+        &self,
+        bot: BotId,
+        request: PageRequest,
+    ) -> impl Future<Output = Result<String, String>> + Send {
+        let _ = (bot, request);
+        async { Err("page requests are not supported by this host".to_owned()) }
+    }
+    fn browser_network(
+        &self,
+        bot: BotId,
+        filter: Option<String>,
+        id: Option<u32>,
+    ) -> impl Future<Output = Result<String, String>> + Send {
+        let _ = (bot, filter, id);
+        async { Err("network capture is not supported by this host".to_owned()) }
+    }
+    fn page_tools(
+        &self,
+        bot: BotId,
+        call: Option<PageToolCall>,
+    ) -> impl Future<Output = Result<String, String>> + Send {
+        let _ = (bot, call);
+        async { Err("page tools are not supported by this host".to_owned()) }
+    }
     fn screenshot(&self, bot: BotId) -> impl Future<Output = Result<Vec<u8>, String>> + Send;
     fn capture(
         &self,
@@ -4830,19 +4864,31 @@ impl<H: Host> Shared<H> {
                 .await
                 .map(Outcome::Text),
             Action::BrowserAct(mut steps) => {
-                for (index, step) in steps.iter_mut().enumerate() {
-                    let label = step.label();
-                    if let BrowserStep::Navigate { url } | BrowserStep::TabNew { url: Some(url) } =
-                        step
-                    {
-                        *url = public_web_address(url)
-                            .await
-                            .map_err(|error| format!("step {} ({label}): {error}", index + 1))?
-                            .to_string();
-                    }
-                }
+                public_steps(&mut steps).await?;
                 self.host.browser_act(bot, steps).await.map(Outcome::Text)
             }
+            Action::BrowserFlow(mut command) => {
+                if let FlowCommand::Save { steps, .. } = &mut command {
+                    public_steps(steps).await?;
+                }
+                self.host
+                    .browser_flow(bot, command)
+                    .await
+                    .map(Outcome::Text)
+            }
+            Action::BrowserFetch(mut request) => {
+                request.url = public_web_address(&request.url).await?.to_string();
+                self.host
+                    .browser_fetch(bot, request)
+                    .await
+                    .map(Outcome::Text)
+            }
+            Action::BrowserNetwork { filter, id } => self
+                .host
+                .browser_network(bot, filter, id)
+                .await
+                .map(Outcome::Text),
+            Action::PageTools(call) => self.host.page_tools(bot, call).await.map(Outcome::Text),
             Action::Computer(action) => {
                 self.host.computer(bot, action).await?;
                 done("done")
@@ -5607,6 +5653,19 @@ struct NewAgent<'a> {
     prompt: Option<&'a str>,
     gh_user: Option<&'a str>,
     trust: Option<bool>,
+}
+
+async fn public_steps(steps: &mut [BrowserStep]) -> Result<(), String> {
+    for (index, step) in steps.iter_mut().enumerate() {
+        let label = step.label();
+        if let BrowserStep::Navigate { url } | BrowserStep::TabNew { url: Some(url) } = step {
+            *url = public_web_address(url)
+                .await
+                .map_err(|error| format!("step {} ({label}): {error}", index + 1))?
+                .to_string();
+        }
+    }
+    Ok(())
 }
 
 fn is_agent_not_ready(error: &str) -> bool {

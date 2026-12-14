@@ -2,7 +2,9 @@ use std::path::PathBuf;
 
 use mango_daemon::{Evidence, Services};
 use mango_host::RunPath;
-use mango_protocol::bots::{BotId, BrowserStep, Computer, ImageFormat};
+use mango_protocol::bots::{
+    BotId, BrowserStep, Computer, FlowCommand, ImageFormat, PageRequest, PageToolCall,
+};
 use mango_protocol::session::{SessionId, TimelineEvent};
 use mango_vault::{TypingFailed, Typist, VaultService};
 use tokio::sync::mpsc;
@@ -132,6 +134,48 @@ mod shared {
             steps: Vec<BrowserStep>,
         ) -> Result<String, String> {
             self.service()?.browser_act(Target::Bot(bot), &steps).await
+        }
+
+        pub async fn browser_flow(
+            &self,
+            bot: BotId,
+            command: FlowCommand,
+        ) -> Result<String, String> {
+            self.service()?
+                .browser_flow(Target::Bot(bot), &command)
+                .await
+        }
+
+        pub async fn browser_fetch(
+            &self,
+            bot: BotId,
+            request: PageRequest,
+        ) -> Result<String, String> {
+            self.service()?
+                .browser_fetch(Target::Bot(bot), &request)
+                .await
+        }
+
+        pub async fn browser_network(
+            &self,
+            bot: BotId,
+            filter: Option<String>,
+            id: Option<u32>,
+        ) -> Result<String, String> {
+            self.service()?
+                .browser_network(Target::Bot(bot), filter.as_deref(), id)
+                .await
+                .map_err(browser_failed)
+        }
+
+        pub async fn page_tools(
+            &self,
+            bot: BotId,
+            call: Option<PageToolCall>,
+        ) -> Result<String, String> {
+            self.service()?
+                .page_tools(Target::Bot(bot), call.as_ref())
+                .await
         }
 
         pub async fn capture(&self, bot: BotId, format: ImageFormat) -> Result<Vec<u8>, String> {
@@ -384,6 +428,35 @@ impl Displays {
         &self,
         _bot: BotId,
         _steps: Vec<BrowserStep>,
+    ) -> Result<String, String> {
+        Err(NO_DISPLAYS.to_owned())
+    }
+
+    pub async fn browser_flow(&self, _bot: BotId, _command: FlowCommand) -> Result<String, String> {
+        Err(NO_DISPLAYS.to_owned())
+    }
+
+    pub async fn browser_fetch(
+        &self,
+        _bot: BotId,
+        _request: PageRequest,
+    ) -> Result<String, String> {
+        Err(NO_DISPLAYS.to_owned())
+    }
+
+    pub async fn browser_network(
+        &self,
+        _bot: BotId,
+        _filter: Option<String>,
+        _id: Option<u32>,
+    ) -> Result<String, String> {
+        Err(NO_DISPLAYS.to_owned())
+    }
+
+    pub async fn page_tools(
+        &self,
+        _bot: BotId,
+        _call: Option<PageToolCall>,
     ) -> Result<String, String> {
         Err(NO_DISPLAYS.to_owned())
     }

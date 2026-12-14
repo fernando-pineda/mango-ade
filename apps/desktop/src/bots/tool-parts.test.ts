@@ -163,6 +163,18 @@ describe("taskView", () => {
     expect(failed).toMatchObject({ tone: "error", title: "Acting on the page failed" })
   })
 
+  it("titles saved flows, page requests, the site API and page tools", () => {
+    const flow = taskView({ name: "browser_flow", summary: 'run flow "search"' }, text("ran flow"), false)
+    expect(flow).toMatchObject({ title: "Used a saved flow", running: false })
+    expect(flow.steps[0]).toEqual({ label: 'run flow "search"' })
+    const fetched = taskView({ name: "browser_fetch", method: "POST", url: "https://shop.example/api/cart" }, null, true)
+    expect(fetched).toMatchObject({ title: "Calling the site's API", running: true })
+    expect(fetched.steps[0]).toEqual({ label: "POST https://shop.example/api/cart", chips: [{ label: "shop.example" }] })
+    expect(taskView({ name: "browser_network", filter: null }, text("2 of 2"), false).title).toBe("Read the page's requests")
+    expect(taskView({ name: "browser_page_tools", tool: null }, text("1 page tools"), false).title).toBe("Listed the page's tools")
+    expect(taskView({ name: "browser_page_tools", tool: "search_flights" }, null, true).title).toBe("Using page tool search_flights")
+  })
+
   it("describes screenshots and image outcomes", () => {
     const view = taskView({ name: "screenshot" }, { type: "image", data: "AAAA" }, false)
     expect(view.steps).toEqual([{ label: "Captured an image" }])

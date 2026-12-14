@@ -148,6 +148,19 @@ pub enum ActionDto {
     BrowserAct {
         summary: String,
     },
+    BrowserFlow {
+        summary: String,
+    },
+    BrowserFetch {
+        method: String,
+        url: String,
+    },
+    BrowserNetwork {
+        filter: Option<String>,
+    },
+    BrowserPageTools {
+        tool: Option<String>,
+    },
     Screenshot,
     Computer {
         summary: String,
@@ -1116,6 +1129,17 @@ impl From<Action> for ActionDto {
                     .map(BrowserStep::label)
                     .collect::<Vec<_>>()
                     .join(", "),
+            },
+            Action::BrowserFlow(command) => Self::BrowserFlow {
+                summary: command.label(),
+            },
+            Action::BrowserFetch(request) => Self::BrowserFetch {
+                method: request.method,
+                url: request.url,
+            },
+            Action::BrowserNetwork { filter, .. } => Self::BrowserNetwork { filter },
+            Action::PageTools(call) => Self::BrowserPageTools {
+                tool: call.map(|call| call.name),
             },
             Action::Screenshot | Action::Capture(_) => Self::Screenshot,
             Action::Computer(computer) => Self::Computer {
@@ -2312,7 +2336,8 @@ fn describe(error: BotsError) -> String {
 #[cfg(test)]
 mod tests {
     use mango_protocol::bots::{
-        ImageFormat, UiNumber, UiOption, UiSeries, UiWeatherDay, UiWeatherHour,
+        FlowCommand, ImageFormat, PageRequest, PageToolCall, UiNumber, UiOption, UiSeries,
+        UiWeatherDay, UiWeatherHour,
     };
 
     use super::*;
@@ -2342,6 +2367,37 @@ mod tests {
         assert_eq!(
             action(Action::Capture(ImageFormat::Jpeg)),
             serde_json::json!({"name": "screenshot"})
+        );
+        assert_eq!(
+            action(Action::BrowserFlow(FlowCommand::Run {
+                name: "search".to_owned(),
+                params: [("query".to_owned(), "secret".to_owned())].into(),
+            })),
+            serde_json::json!({"name": "browser_flow", "summary": "run flow \"search\""})
+        );
+        assert_eq!(
+            action(Action::BrowserFetch(PageRequest {
+                method: "POST".to_owned(),
+                url: "https://shop.example/api/cart".to_owned(),
+                headers: Vec::new(),
+                body: Some("secret".to_owned()),
+                timeout_ms: None,
+            })),
+            serde_json::json!({"name": "browser_fetch", "method": "POST", "url": "https://shop.example/api/cart"})
+        );
+        assert_eq!(
+            action(Action::BrowserNetwork {
+                filter: None,
+                id: Some(3),
+            }),
+            serde_json::json!({"name": "browser_network", "filter": null})
+        );
+        assert_eq!(
+            action(Action::PageTools(Some(PageToolCall {
+                name: "search_flights".to_owned(),
+                input: "{}".to_owned(),
+            }))),
+            serde_json::json!({"name": "browser_page_tools", "tool": "search_flights"})
         );
         assert_eq!(
             action(Action::Computer(Computer::Drag {

@@ -12,6 +12,10 @@ globalThis.M = (() => {
   const MAX_NAME = 80;
   const MAX_VALUE = 60;
   const MAX_TEXT = 4000;
+  const MAX_PRINT_TEXT = 80;
+  const TESTIDS = ["data-testid", "data-test-id", "data-test", "data-qa", "data-cy"];
+  const LANDMARKS = "nav,header,footer,main,aside,dialog,[role=dialog],[role=navigation],[role=search],[role=banner],[role=main],[role=contentinfo]";
+  const PART_KEYS = { year: "year", month: "month", day: "day", hour: "hour", minute: "minute", second: "second", dayPeriod: "dayPeriod" };
   const refs = new Map();
   const ids = new WeakMap();
   let next = 0;
@@ -113,11 +117,71 @@ globalThis.M = (() => {
     return [...(element.labels ?? [])].some((label) => label.contains(hit));
   };
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const nameOrNull = (text) => clean(text) || null;
+  const contextOf = (element) => {
+    const form = element.closest("form");
+    if (form) {
+      const name = clean(form.getAttribute("aria-label") || form.getAttribute("name") || form.id);
+      return "form" + (name ? " " + name : "");
+    }
+    const landmark = element.closest(LANDMARKS);
+    if (!landmark) return null;
+    const name = clean(landmark.getAttribute("aria-label"));
+    return (landmark.getAttribute("role") || landmark.localName) + (name ? " " + name : "");
+  };
+  const printOf = (element) => ({
+    role: roleOf(element),
+    name: cut(nameOf(element), MAX_NAME),
+    tag: element.localName,
+    kind: element.localName === "input" ? element.type : null,
+    id: element.id || null,
+    testid: TESTIDS.map((name) => element.getAttribute(name)).find(Boolean) ?? null,
+    attr_name: element.getAttribute("name"),
+    label: element.labels?.length ? nameOrNull([...element.labels].map(labelText).join(" ")) : null,
+    placeholder: nameOrNull(element.getAttribute("placeholder")),
+    aria: nameOrNull(element.getAttribute("aria-label")),
+    text: isField(element) ? null : nameOrNull(cut(clean(element.innerText || element.textContent), MAX_PRINT_TEXT)),
+    context: contextOf(element),
+    href: element.localName === "a" ? pathOf(element.getAttribute("href")) : null,
+  });
+  const stepOf = (element) => (Number(element.step) > 0 ? Number(element.step) : 1);
+  const pathOf = (href) => {
+    try {
+      return href ? new URL(href, location.href).pathname : null;
+    } catch {
+      return null;
+    }
+  };
+  const optionIndex = (element, value) => {
+    const wanted = clean(value).toLowerCase();
+    const options = [...element.options];
+    const option = options.find((candidate) => candidate.value === value)
+      ?? options.find((candidate) => clean(candidate.label || candidate.text).toLowerCase() === wanted)
+      ?? options.find((candidate) => clean(candidate.label || candidate.text).toLowerCase().includes(wanted));
+    if (!option) throw new Error("there is no option " + JSON.stringify(value) + "; options: " + options.slice(0, 20).map((candidate) => clean(candidate.text)).join(", "));
+    if (option.disabled) throw new Error("option " + JSON.stringify(clean(option.text)) + " is disabled");
+    return option.index;
+  };
+  const pad = (number, size) => String(number).padStart(size, "0");
+  const partsOrder = (options) => new Intl.DateTimeFormat(undefined, options).formatToParts(new Date(2001, 10, 22, 15, 4, 5))
+    .map((part) => PART_KEYS[part.type]).filter(Boolean);
+  const hour12 = () => new Intl.DateTimeFormat(undefined, { hour: "numeric" }).resolvedOptions().hour12;
   const inView = (rect) => rect.top >= 0 && rect.left >= 0 && rect.bottom <= innerHeight && rect.right <= innerWidth;
   const reveal = (element) => {
     if (!inView(element.getBoundingClientRect())) element.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
   };
+  const painted = async () => {
+    if (document.visibilityState !== "visible") return;
+    const until = performance.now() + 500;
+    while (!performance.getEntriesByType("paint").length && performance.now() < until) {
+      await new Promise((resolve) => {
+        requestAnimationFrame(() => setTimeout(resolve, 0));
+        setTimeout(resolve, 50);
+      });
+    }
+  };
   const ready = async (ref, timeout, check) => {
+    await painted();
     const until = performance.now() + timeout;
     for (;;) {
       try {
@@ -245,6 +309,155 @@ globalThis.M = (() => {
         return "text";
       }
       throw new Error(ref + " is a " + roleOf(element) + "; fill works on text fields, use click or select");
+    },
+    fingerprint(ref) {
+      return printOf(find(ref));
+    },
+    candidates(want, limit) {
+      const out = [];
+      for (const element of collect(document, [])) {
+        if (!visible(element)) continue;
+        const role = roleOf(element);
+        const testid = TESTIDS.map((name) => element.getAttribute(name)).find(Boolean) ?? null;
+        if (role !== want.role && element.localName !== want.tag && !(want.testid && testid === want.testid) && !(want.id && element.id === want.id)) continue;
+        out.push({ ref: refOf(element), print: printOf(element) });
+        if (out.length >= limit) break;
+      }
+      return out;
+    },
+    async selectPlan(ref, value, timeout) {
+      return ready(ref, timeout, (element) => {
+        if (element.localName !== "select") throw new Error(ref + " is a " + roleOf(element) + ", not a select; click it and then the option");
+        if (element.disabled) throw new Error(ref + " is disabled");
+        const index = optionIndex(element, value);
+        reveal(element);
+        const listed = element.multiple || element.size > 1;
+        const target = listed ? element.options[index] : element;
+        target.scrollIntoView?.({ block: "nearest", behavior: "instant" });
+        const rect = target.getBoundingClientRect();
+        const enabled = [...element.options].filter((option) => !option.disabled && !option.hidden && getComputedStyle(option).display !== "none").map((option) => option.index);
+        const moves = enabled.indexOf(index) - Math.max(0, enabled.indexOf(element.selectedIndex));
+        return {
+          index,
+          current: element.selectedIndex,
+          listed,
+          moves,
+          at: [Math.round(rect.left + Math.min(rect.width / 2, 24)), Math.round(rect.top + rect.height / 2), innerWidth, innerHeight],
+        };
+      });
+    },
+    isOpen(ref) {
+      try {
+        return find(ref).matches(":open");
+      } catch {
+        return false;
+      }
+    },
+    selected(ref) {
+      const element = find(ref);
+      return { index: element.selectedIndex, text: clean(element.selectedOptions[0]?.text ?? "") };
+    },
+    valueOf(ref) {
+      return find(ref).value;
+    },
+    valueKind(ref) {
+      return find(ref).type;
+    },
+    location() {
+      return location.href;
+    },
+    rangePlan(ref, value) {
+      const element = find(ref);
+      const min = element.min === "" ? 0 : Number(element.min);
+      const max = element.max === "" ? 100 : Number(element.max);
+      const wanted = Number(value);
+      if (!Number.isFinite(wanted)) throw new Error(ref + " is a slider; give a number from " + min + " to " + max);
+      if (element.step === "any") return null;
+      const step = stepOf(element);
+      const [digits, exponent] = String(step).split("e-");
+      const decimals = (digits.split(".")[1] ?? "").length + Number(exponent ?? 0);
+      const target = Number(Math.min(max, Math.max(min, min + Math.round((wanted - min) / step) * step)).toFixed(decimals));
+      const rect = element.getBoundingClientRect();
+      const thumb = Math.min(8, rect.width / 2);
+      const x = rect.left + thumb + ((target - min) / (max - min || 1)) * (rect.width - 2 * thumb);
+      return { target: String(target), at: [Math.round(Math.min(Math.max(x, 0), innerWidth - 1)), Math.round(rect.top + rect.height / 2), innerWidth, innerHeight] };
+    },
+    rangeMoves(ref, target) {
+      const element = find(ref);
+      return Math.round((Number(target) - Number(element.value)) / stepOf(element));
+    },
+    fieldKeys(ref, value) {
+      const element = find(ref);
+      const type = element.type;
+      const match = {
+        date: /^(\d{4,6})-(\d{2})-(\d{2})$/,
+        month: /^(\d{4,6})-(\d{2})$/,
+        time: /^(\d{2}):(\d{2})(?::(\d{2}))?$/,
+        "datetime-local": /^(\d{4,6})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/,
+      }[type];
+      const parts = match && value.match(match);
+      if (!parts) return null;
+      const fields = {};
+      if (type === "time") [fields.hour, fields.minute, fields.second] = parts.slice(1);
+      else [fields.year, fields.month, fields.day, fields.hour, fields.minute, fields.second] = parts.slice(1);
+      const keys = [];
+      const date = type === "time" ? [] : partsOrder(type === "month" ? { year: "numeric", month: "2-digit" } : { year: "numeric", month: "2-digit", day: "2-digit" });
+      const time = type === "time" || type === "datetime-local" ? partsOrder({ hour: "2-digit", minute: "2-digit", ...(fields.second ? { second: "2-digit" } : {}) }) : [];
+      const twelve = hour12();
+      if (fields.year !== undefined) fields.year = fields.year.padStart(6, "0");
+      const digits = (text) => keys.push(...String(text).split(""));
+      for (const part of [...date, ...time]) {
+        if (part === "dayPeriod") keys.push(Number(fields.hour) < 12 ? "a" : "p");
+        else if (part === "hour") digits(pad(twelve ? (Number(fields.hour) % 12 || 12) : Number(fields.hour), 2));
+        else if (part === "month" && type === "month") keys.push("BackSpace", ...Array(Number(fields.month)).fill("Up"), "Right");
+        else if (fields[part] !== undefined) digits(fields[part]);
+      }
+      if (twelve && time.length && !time.includes("dayPeriod")) keys.push(Number(fields.hour) < 12 ? "a" : "p");
+      return keys;
+    },
+    async request(url, method, headers, body, timeout, limit, kept) {
+      const target = new URL(url, location.href);
+      if (target.origin !== location.origin) throw new Error(target.origin + " is not this page's origin " + location.origin + "; open that site first");
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeout);
+      const started = performance.now();
+      try {
+        const response = await fetch(target.href, { method, headers, body: body ?? undefined, mode: "same-origin", credentials: "include", cache: "no-store", redirect: "follow", signal: controller.signal });
+        if (new URL(response.url).origin !== location.origin) throw new Error("the answer came from " + new URL(response.url).origin + ", not this page's origin");
+        const type = response.headers.get("content-type") ?? "";
+        const textual = /^text\/|json|xml|javascript|graphql|x-www-form-urlencoded/i.test(type) || type === "";
+        let size = 0;
+        const chunks = [];
+        if (response.body) {
+          const reader = response.body.getReader();
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            size += value.length;
+            if (textual && chunks.reduce((sum, chunk) => sum + chunk.length, 0) < limit) chunks.push(value);
+          }
+        }
+        const bytes = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.length, 0));
+        let offset = 0;
+        for (const chunk of chunks) {
+          bytes.set(chunk, offset);
+          offset += chunk.length;
+        }
+        return {
+          status: response.status,
+          status_text: response.statusText,
+          url: response.url,
+          ms: Math.round(performance.now() - started),
+          headers: [...response.headers].filter(([name]) => kept.includes(name)),
+          body: textual ? new TextDecoder().decode(bytes.subarray(0, limit)) : null,
+          size,
+        };
+      } catch (error) {
+        if (controller.signal.aborted) throw new Error("no answer in " + timeout + " ms");
+        throw new Error("the request failed: " + (error?.message ?? error));
+      } finally {
+        clearTimeout(timer);
+      }
     },
     setValue(ref, value) {
       const element = find(ref);
