@@ -4,6 +4,15 @@ cd "$(dirname "$0")/.."
 cargo build --release --locked -p mango
 mkdir -p src-tauri/binaries
 cp ../../target/release/mango "src-tauri/binaries/mango-$(rustc --print host-tuple)"
+swift build -c release --package-path src-tauri/macos/mango-live-helper
+rm -rf src-tauri/binaries/live-helper-resources
+mkdir -p src-tauri/binaries/live-helper-resources
+cp -R src-tauri/macos/mango-live-helper/.build/release/*.bundle src-tauri/binaries/live-helper-resources/
+helper="src-tauri/binaries/mango-live-helper-$(rustc --print host-tuple)"
+cp src-tauri/macos/mango-live-helper/.build/release/mango-live-helper "$helper"
+if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+  codesign --force --options runtime --timestamp --entitlements src-tauri/macos/Entitlements.plist --sign "$APPLE_SIGNING_IDENTITY" "$helper"
+fi
 pnpm tauri build --config src-tauri/tauri.bundle.json
 
 notarize_bundle() {
@@ -22,7 +31,7 @@ notarize_bundle() {
 app_bundle="../../target/release/bundle/macos/Mango.app"
 if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
   if ! codesign --verify --deep --strict "$app_bundle" >/dev/null 2>&1; then
-    codesign --force --deep --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$app_bundle"
+    codesign --force --deep --options runtime --timestamp --entitlements src-tauri/macos/Entitlements.plist --sign "$APPLE_SIGNING_IDENTITY" "$app_bundle"
   fi
   if ! xcrun stapler validate "$app_bundle" >/dev/null 2>&1; then
     if [ -n "${APPLE_API_KEY_PATH:-}" ] && [ -n "${APPLE_API_KEY:-}" ] && [ -n "${APPLE_API_ISSUER:-}" ]; then

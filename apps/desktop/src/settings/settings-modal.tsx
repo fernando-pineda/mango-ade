@@ -3,6 +3,7 @@ import {
   RiApps2Line,
   RiCloseLine,
   RiCpuLine,
+  RiCursorLine,
   RiDashboard3Line,
   RiDownloadCloud2Line,
   RiLayoutMasonryLine,
@@ -20,6 +21,7 @@ import { cx } from "@/utils/cx"
 
 import { AppearanceSection } from "./appearance-section"
 import { GenerativeUiSection } from "./generative-ui-section"
+import { LiveControlSection } from "./live-control-section"
 import { MachinesSection } from "./machines-section"
 import { ModsSection } from "./mods-section"
 import { NotificationsSection } from "./notifications-section"
@@ -53,6 +55,7 @@ const GROUPS: readonly { label: string; items: readonly Entry[] }[] = [
     items: [
       { id: "skill", title: "Skill", icon: RiSparkling2Line },
       { id: "generative-ui", title: "Generative UI", icon: RiLayoutMasonryLine },
+      { id: "live-control", title: "Live Control", icon: RiCursorLine },
       { id: "mods", title: "Mods", icon: RiApps2Line },
     ],
   },
@@ -82,6 +85,8 @@ function SectionBody({ section, settings, reload }: { section: SettingsSection; 
       return <UsageSection />
     case "mods":
       return <ModsSection />
+    case "live-control":
+      return <LiveControlSection />
   }
 }
 

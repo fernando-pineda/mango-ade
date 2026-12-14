@@ -1,15 +1,18 @@
-import { RiApps2Line, RiKanbanView2, RiRobot2Line, RiShapesLine, type RemixiconComponentType } from "@remixicon/react"
+import { RiApps2Line, RiCursorLine, RiKanbanView2, RiRobot2Line, RiShapesLine, type RemixiconComponentType } from "@remixicon/react"
+
+import { IS_MOBILE } from "@/lib/platform"
 
 import { agentsViewStore, viewStore, type View } from "@/state/view"
 import { cx } from "@/utils/cx"
 
-export type SidebarTab = "agents" | "tasks" | "apps" | "design"
+export type SidebarTab = "agents" | "tasks" | "apps" | "design" | "live"
 
 const TABS: readonly { id: SidebarTab; label: string; icon: RemixiconComponentType; view: View }[] = [
   { id: "agents", label: "Agents", icon: RiRobot2Line, view: "terminals" },
   { id: "tasks", label: "Tasks", icon: RiKanbanView2, view: "tasks" },
   { id: "apps", label: "Apps", icon: RiApps2Line, view: "apps" },
   { id: "design", label: "Design", icon: RiShapesLine, view: "design" },
+  ...(IS_MOBILE ? [] : [{ id: "live", label: "Live Control", icon: RiCursorLine, view: "live-control" } as const]),
 ]
 
 const GAP_PX = 2

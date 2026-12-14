@@ -1,0 +1,19 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "live-control",
+  "platforms": [
+    "macOS",
+    "linux",
+    "windows"
+  ],
+  "windows": [
+    "live-control-hud"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-start-dragging",
+    "core:window:allow-close",
+    "core:window:allow-set-size"
+  ]
+}

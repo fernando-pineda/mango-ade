@@ -4,7 +4,7 @@ import { tabId, tabsOf } from "@/layout/tabs"
 import { actionOn, type Action, type Surface } from "@/shortcuts"
 import { controlStore } from "@/state/display-control"
 import { hasDisplay } from "@/state/places"
-import { viewStore } from "@/state/view"
+import { toggleView, viewStore } from "@/state/view"
 import { moveFocus, toggleZoom, workspaceStore } from "@/state/workspace"
 import { report } from "@/lib/report"
 import { changeAppZoom } from "@/shell/app-zoom"
@@ -26,6 +26,9 @@ function perform(action: Action, openPalette: () => void) {
     case "appZoom":
       changeAppZoom(action.change)
       return
+    case "liveControl":
+      toggleView("live-control")
+      return
   }
 }
 
@@ -33,6 +36,7 @@ function surface(): Surface {
   if (controlStore.get()) return "control"
   const view = viewStore.get()
   if (view === "bots") return "bot"
+  if (view === "live-control") return "live"
   if (view !== "terminals") return "terminals"
   const { active, tabs } = workspaceStore.get()
   if (active === null) return "terminals"

@@ -3,6 +3,8 @@ name: check-macos
 on:
   pull_request:
     paths:
+      - crates/mango-computer-use/**
+      - apps/desktop/src-tauri/macos/**
       - crates/mango-display/**
       - crates/mango-session/**
       - crates/mango/**
@@ -11,6 +13,8 @@ on:
   push:
     branches: [develop]
     paths:
+      - crates/mango-computer-use/**
+      - apps/desktop/src-tauri/macos/**
       - crates/mango-display/**
       - crates/mango-session/**
       - crates/mango/**
@@ -35,7 +39,16 @@ jobs:
         with:
           tool: cargo-nextest@0.9.152
       - run: brew install ffmpeg
-      - run: cargo clippy -p mango-display -p mango --all-targets --locked -- -D warnings
+      - run: cargo clippy -p mango-display -p mango -p mango-computer-use --all-targets --locked -- -D warnings
+      - run: swift build --package-path apps/desktop/src-tauri/macos/mango-live-helper
+      - run: cargo nextest run --profile ci -p mango-computer-use --locked
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: junit-macos-computer-use
+          path: target/nextest/ci/junit.xml
+          if-no-files-found: ignore
+          overwrite: true
       - run: cargo nextest run --profile ci -p mango-display --locked --test mac
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

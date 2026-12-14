@@ -6,7 +6,15 @@
       "app"
     ],
     "externalBin": [
-      "binaries/mango"
-    ]
+      "binaries/mango",
+      "binaries/mango-live-helper"
+    ],
+    "resources": {
+      "binaries/live-helper-resources": ""
+    },
+    "macOS": {
+      "infoPlist": "macos/Info.plist",
+      "entitlements": "macos/Entitlements.plist"
+    }
   }
 }
