@@ -268,6 +268,23 @@ export function Toast({ message }: { message: string | null }) {
   )
 }
 
+export function ImageLightboxContent({ owner, generation, deletable = false }: { owner: GenerationOwner; generation: GenerationDto; deletable?: boolean }) {
+  const ratio = ratioOf(generation)
+  const frame: CSSProperties = { aspectRatio: String(ratio), width: `min(100%, calc(min(64vh, 720px) * ${String(ratio)}))` }
+  return (
+    <div className="flex min-h-0 flex-col gap-3 overflow-y-auto px-4" data-generation-lightbox="">
+      <div className="relative mx-auto shrink-0 overflow-hidden rounded-2xl bg-background-secondary-default" style={frame}>
+        <GenerationImage fit="contain" generation={generation} owner={owner} />
+      </div>
+      {generation.prompt === "" ? null : <p className="text-body-regular text-text-primary [overflow-wrap:anywhere]">{generation.prompt}</p>}
+      {generation.revisedPrompt === undefined ? null : (
+        <p className="text-caption-1-regular text-text-secondary [overflow-wrap:anywhere]">Revised: {generation.revisedPrompt}</p>
+      )}
+      <GenerationActions deletable={deletable} generation={generation} owner={owner} />
+    </div>
+  )
+}
+
 export function ImageLightbox({
   owner,
   generation,
@@ -281,23 +298,10 @@ export function ImageLightbox({
   deletable?: boolean
   onOpenChange: (open: boolean) => void
 }) {
-  const ratio = generation === null ? DEFAULT_RATIO : ratioOf(generation)
-  const frame: CSSProperties = { aspectRatio: String(ratio), width: `min(100%, calc(min(64vh, 720px) * ${String(ratio)}))` }
   return (
     <Modal aria-label="Image preview" isOpen={open && generation !== null} size="xl" onOpenChange={onOpenChange}>
       <ModalHeader title="Image" />
-      {generation === null ? null : (
-        <div className="flex min-h-0 flex-col gap-3 overflow-y-auto px-4" data-generation-lightbox="">
-          <div className="relative mx-auto overflow-hidden rounded-2xl bg-background-secondary-default" style={frame}>
-            <GenerationImage fit="contain" generation={generation} owner={owner} />
-          </div>
-          {generation.prompt === "" ? null : <p className="text-body-regular text-text-primary [overflow-wrap:anywhere]">{generation.prompt}</p>}
-          {generation.revisedPrompt === undefined ? null : (
-            <p className="text-caption-1-regular text-text-secondary [overflow-wrap:anywhere]">Revised: {generation.revisedPrompt}</p>
-          )}
-          <GenerationActions deletable={deletable} generation={generation} owner={owner} />
-        </div>
-      )}
+      {generation === null ? null : <ImageLightboxContent deletable={deletable} generation={generation} owner={owner} />}
     </Modal>
   )
 }

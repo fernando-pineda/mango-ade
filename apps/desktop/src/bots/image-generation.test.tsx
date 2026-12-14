@@ -13,6 +13,7 @@ import { applyGeneration, applyGenerationRemoved, chatsStore, EMPTY_CHAT } from 
 import { imageFileName, regeneratePrompt } from "./generation-actions"
 import { dropFromGallery, galleriesStore, loadGallery, upsertGallery } from "./generations"
 import { ImageGenerationFrame } from "./image-generation-frame"
+import { ImageLightboxContent } from "./image-generation-ui"
 import { capabilityNote, distribute, ImageGallery } from "./image-gallery"
 import { botGallery, rateBotGeneration, type GenerationDto, type MessageDto, type Provider } from "./ipc"
 import { botKey } from "./store"
@@ -146,6 +147,14 @@ describe("ImageGenerationFrame", () => {
     expect(html).toContain("the image did not come back in this reply")
     expect(html).toContain('aria-label="Try again"')
     expect(html).not.toContain('aria-label="Download"')
+  })
+})
+
+describe("ImageLightboxContent", () => {
+  it("keeps the image at its full aspect-ratio size while the prompt scrolls beneath it", () => {
+    const html = renderToStaticMarkup(<ImageLightboxContent generation={generation(1, { prompt: "a lighthouse ".repeat(200) })} owner={OWNER} />)
+    expect(html).toMatch(/<div class="[^"]*\bshrink-0\b[^"]*" style="aspect-ratio:0.5;/)
+    expect(html).toMatch(/<div class="[^"]*\boverflow-y-auto\b[^"]*" data-generation-lightbox="">/)
   })
 })
 
