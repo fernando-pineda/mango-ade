@@ -1,7 +1,10 @@
 import type { ListedBot } from "@/bots/ipc"
-import type { Session } from "@/lib/ipc"
+import type { ScheduledTask } from "@/bots/scheduled-tasks"
+import { botKey } from "@/bots/store"
+import type { PlaceId, Session } from "@/lib/ipc"
 import type { SessionEntry } from "@/state/places"
 
+import { placedKey, type PlacedAgent, type PlacedScheduled, type PlacedTask } from "./board"
 import type { WorkTask } from "./ipc"
 
 export function workTask(id: number, patch: Partial<WorkTask> = {}): WorkTask {
@@ -61,4 +64,16 @@ export function listedBot(id: number, name: string, color = "#ff6a1a"): ListedBo
     },
     replying: false,
   }
+}
+
+export function placedTask(place: PlaceId, placeLabel: string, id: number, patch: Partial<WorkTask> = {}): PlacedTask {
+  return { key: placedKey(place, id), place, placeLabel, task: workTask(id, patch) }
+}
+
+export function placedAgent(place: PlaceId, placeLabel: string, id: number, name: string, color?: string): PlacedAgent {
+  return { key: botKey(place, id), place, placeLabel, listed: listedBot(id, name, color) }
+}
+
+export function placedScheduled(place: PlaceId, placeLabel: string, task: ScheduledTask): PlacedScheduled {
+  return { key: placedKey(place, task.id), place, placeLabel, task }
 }

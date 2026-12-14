@@ -22,13 +22,13 @@ export type PlaceTasks = { tasks: readonly WorkTask[]; error: string | null; act
 
 export type TaskEditor = { place: PlaceId; task: WorkTask | null; status: WorkTaskStatus }
 
-export type TaskBoardFilter = { place: PlaceId | null; agent: AgentFilter; query: string }
+export type TaskBoardFilter = { agent: AgentFilter; query: string }
 
 const EMPTY: PlaceTasks = { tasks: [], error: null, actionError: null, loaded: false }
 
 export const tasksStore = createStore<ReadonlyMap<PlaceId, PlaceTasks>>(new Map())
 
-export const taskFilterStore = createStore<TaskBoardFilter>({ place: null, agent: "all", query: "" })
+export const taskFilterStore = createStore<TaskBoardFilter>({ agent: "all", query: "" })
 
 export const taskEditorStore = createStore<TaskEditor | null>(null)
 
@@ -86,17 +86,20 @@ export async function refreshTasks(place: PlaceId): Promise<boolean> {
   }
 }
 
-export function useTasksRefresh(place: PlaceId | null, active: boolean) {
+export function useTasksRefresh(places: readonly PlaceId[], active: boolean) {
+  const key = places.join(",")
   useEffect(() => {
-    if (place === null || !active) return
-    void refreshTasks(place)
-    const timer = setInterval(() => {
-      void refreshTasks(place)
-    }, TASKS_INTERVAL_MS)
+    if (key === "" || !active) return
+    const connected = key.split(",")
+    const refresh = () => {
+      for (const place of connected) void refreshTasks(place)
+    }
+    refresh()
+    const timer = setInterval(refresh, TASKS_INTERVAL_MS)
     return () => {
       clearInterval(timer)
     }
-  }, [place, active])
+  }, [key, active])
 }
 
 export async function moveTask(place: PlaceId, task: number, status: WorkTaskStatus, index: number): Promise<void> {

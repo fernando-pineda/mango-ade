@@ -75,10 +75,8 @@ function TasksPanel() {
   return (
     <TasksSidebar
       agent={board.filter.agent}
-      bots={board.bots}
+      agents={board.agents}
       counts={board.counts}
-      place={board.place}
-      places={places}
       scheduled={board.scheduled}
       onShowScheduled={showScheduledSection}
     />

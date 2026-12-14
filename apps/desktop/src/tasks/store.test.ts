@@ -76,6 +76,24 @@ describe("tasks store", () => {
     expect(ids("backlog")).toEqual([1, 2, 3])
   })
 
+  it("keeps two machines' tasks with the same id apart and routes each mutation to its own machine", async () => {
+    vi.mocked(listWorkTasks).mockImplementation((place) =>
+      Promise.resolve(place === "host" ? [workTask(1, { position: 0 }), workTask(2, { position: 1 })] : [workTask(1, { title: "On the mac", position: 0 })]),
+    )
+    await Promise.all([refreshTasks("host"), refreshTasks("local")])
+    expect(placeTasks("local").tasks.map((task) => task.title)).toEqual(["On the mac"])
+    expect(placeTasks("host").tasks.map((task) => task.id)).toEqual([1, 2])
+    vi.mocked(moveWorkTask).mockResolvedValue(workTask(1, { status: "done" }))
+    await moveTask("local", 1, "done", 0)
+    expect(vi.mocked(moveWorkTask)).toHaveBeenCalledWith("local", 1, "done", 0)
+    expect(placeTasks("host").tasks.map((task) => task.status)).toEqual(["backlog", "backlog"])
+    vi.mocked(deleteWorkTask).mockResolvedValue()
+    await removeTask("local", 1)
+    expect(vi.mocked(deleteWorkTask)).toHaveBeenCalledWith("local", 1)
+    expect(placeTasks("local").tasks).toEqual([])
+    expect(placeTasks("host").tasks.map((task) => task.id)).toEqual([1, 2])
+  })
+
   it("replaces an updated task and drops a deleted one", async () => {
     vi.mocked(updateWorkTask).mockResolvedValue(workTask(1, { title: "Renamed", position: 0 }))
     await updateTask("host", 1, { title: "Renamed" })

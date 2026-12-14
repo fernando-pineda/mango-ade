@@ -2,19 +2,20 @@ import { RiDeleteBinLine } from "@remixicon/react"
 import { useState } from "react"
 
 import { BotAvatar } from "@/bots/bot-avatar"
-import type { ListedBot } from "@/bots/ipc"
-import { botsStore } from "@/bots/store"
+import { botKey, botsStore, type PlaceBots } from "@/bots/store"
 import { Button } from "@/components/base/buttons/button"
 import { Input } from "@/components/base/input/input"
 import { Modal, ModalBody, ModalFooter, ModalHeader, useModalClose } from "@/components/base/modal/modal"
 import { Select, SelectItem } from "@/components/base/select/select"
 import { Textarea } from "@/components/base/textarea/textarea"
 import { PendingGlyph } from "@/components/pending-glyph"
-import type { PlaceId } from "@/lib/ipc"
+import { PlaceSwitch } from "@/components/place-switch"
+import type { PlaceId, PlaceSnapshot } from "@/lib/ipc"
 import { placesStore, type SessionEntry } from "@/state/places"
 
-import { COLUMNS, PRIORITIES, emptySpec, specOf, taskPatch } from "./board"
+import { COLUMNS, PRIORITIES, connectedPlaces, emptySpec, specOf, taskPatch } from "./board"
 import { TASK_PRIORITIES, TASK_STATUSES, type WorkTaskSpec } from "./ipc"
+import { PlaceTag } from "./place-tag"
 import { createTask, removeTask, taskEditorStore, taskFilterStore, updateTask, type TaskEditor } from "./store"
 
 const NONE = "none"
@@ -39,19 +40,23 @@ export function placeWorkers(
 
 export function TaskForm({
   editor,
-  bots,
+  places,
+  botsByPlace,
   sessions,
   defaultBot,
   onDone,
 }: {
   editor: TaskEditor
-  bots: readonly ListedBot[]
+  places: readonly PlaceSnapshot[]
+  botsByPlace: ReadonlyMap<PlaceId, PlaceBots>
   sessions: Iterable<SessionEntry>
   defaultBot: number | null
   onDone: () => void
 }) {
-  const { place, task } = editor
+  const { task } = editor
+  const [place, setPlace] = useState(editor.place)
   const [spec, setSpec] = useState<WorkTaskSpec>(() => (task === null ? emptySpec(editor.status, defaultBot) : specOf(task)))
+  const bots = botsByPlace.get(place)?.bots ?? []
   const workers = placeWorkers(place, sessions, spec.botId)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -94,6 +99,18 @@ export function TaskForm({
   return (
     <form className="flex min-h-0 flex-1 flex-col" data-task-form="" onSubmit={submit}>
       <ModalBody className="flex flex-col gap-3">
+        {task !== null ? (
+          <PlaceTag label={places.find((snapshot) => snapshot.place === place)?.label ?? place} />
+        ) : places.length > 1 ? (
+          <PlaceSwitch
+            places={places}
+            value={place}
+            onValueChange={(next) => {
+              setPlace(next)
+              change({ botId: null, workerSessionId: null, workerName: null })
+            }}
+          />
+        ) : null}
         <Input
           autoFocus
           label="Title"
@@ -226,12 +243,13 @@ export function TaskDialog() {
   const editor = taskEditorStore.use((current) => current)
   const byPlace = botsStore.use((current) => current)
   const sessions = placesStore.use((state) => state.sessions)
+  const allPlaces = placesStore.use((state) => state.places)
   const agent = taskFilterStore.use((filter) => filter.agent)
   const close = () => {
     taskEditorStore.set(null)
   }
   const bots = editor === null ? [] : (byPlace.get(editor.place)?.bots ?? [])
-  const defaultBot = typeof agent === "number" && bots.some((listed) => listed.bot.id === agent) ? agent : null
+  const defaultBot = editor === null ? null : (bots.find((listed) => botKey(editor.place, listed.bot.id) === agent)?.bot.id ?? null)
   return (
     <Modal className="max-h-[calc(100dvh-2rem)]" isOpen={editor !== null} size="md" onOpenChange={(open) => {
       if (!open) close()
@@ -240,9 +258,10 @@ export function TaskDialog() {
       {editor === null ? null : (
         <TaskForm
           key={`${editor.place}-${String(editor.task?.id ?? "new")}`}
-          bots={bots}
+          botsByPlace={byPlace}
           defaultBot={defaultBot}
           editor={editor}
+          places={connectedPlaces(allPlaces)}
           sessions={sessions.values()}
           onDone={close}
         />
