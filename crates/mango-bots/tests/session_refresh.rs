@@ -13,8 +13,8 @@ use mango_bots::{
 use mango_client::Client;
 use mango_daemon::{DaemonConfig, Services, serve_until};
 use mango_protocol::bots::{
-    Avatar, BotEvent, BotId, BotSettings, BotSpec, Bots, BotsRequest, BotsResponse, ChatMessage,
-    Computer, Part, Role,
+    Avatar, BotEvent, BotId, BotSettings, BotSpec, Bots, BotsRequest, BotsResponse, BrowserStep,
+    ChatMessage, Computer, ImageFormat, Part, Role,
 };
 use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
 use mango_transport::{IdentityError, IdentitySource, LocalNode, PeerNode, UserId};
@@ -82,6 +82,18 @@ impl Host for TestHost {
 
     async fn browse(&self, _bot: BotId, _url: &str) -> Result<(), String> {
         Ok(())
+    }
+
+    async fn browser_snapshot(&self, _bot: BotId, _diff: bool) -> Result<String, String> {
+        Ok(String::new())
+    }
+
+    async fn browser_act(&self, _bot: BotId, _steps: Vec<BrowserStep>) -> Result<String, String> {
+        Ok(String::new())
+    }
+
+    async fn capture(&self, _bot: BotId, _format: ImageFormat) -> Result<Vec<u8>, String> {
+        Ok(Vec::new())
     }
 
     async fn screenshot(&self, _bot: BotId) -> Result<Vec<u8>, String> {

@@ -241,7 +241,7 @@ async fn bot_profile_persists_and_belongs_to_one_bot() {
 #[tokio::test]
 async fn bot_browser_is_driven_in_place_over_a_fresh_debugging_port() {
     let mut harness = Harness::start(IDLE_NEVER).await;
-    if !harness.has_driver_stack().await {
+    if !harness.has_stack(true).await {
         return;
     }
     let profile = harness.state.join("bots/1/browser-profile");

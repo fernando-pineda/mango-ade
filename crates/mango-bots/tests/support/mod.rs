@@ -11,8 +11,8 @@ use mango_bots::{BotsService, Host, NewWorker, PeerSender};
 use mango_client::Client;
 use mango_daemon::{DaemonConfig, Services, serve_until};
 use mango_protocol::bots::{
-    Action, Avatar, BotEvent, BotId, BotSpec, Bots, BotsRequest, BotsResponse, Computer, Outcome,
-    PeerBot,
+    Action, Avatar, BotEvent, BotId, BotSpec, Bots, BotsRequest, BotsResponse, BrowserStep,
+    Computer, ImageFormat, Outcome, PeerBot,
 };
 use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
 use mango_transport::{
@@ -176,6 +176,18 @@ impl Host for FakeHost {
 
     async fn browse(&self, _bot: BotId, _url: &str) -> Result<(), String> {
         Ok(())
+    }
+
+    async fn browser_snapshot(&self, _bot: BotId, diff: bool) -> Result<String, String> {
+        Ok(format!("page: Example | https://example.com/ diff={diff}"))
+    }
+
+    async fn browser_act(&self, _bot: BotId, steps: Vec<BrowserStep>) -> Result<String, String> {
+        Ok(format!("done: {steps:?}"))
+    }
+
+    async fn capture(&self, _bot: BotId, format: ImageFormat) -> Result<Vec<u8>, String> {
+        Ok(format.mime_type().as_bytes().to_vec())
     }
 
     async fn screenshot(&self, _bot: BotId) -> Result<Vec<u8>, String> {

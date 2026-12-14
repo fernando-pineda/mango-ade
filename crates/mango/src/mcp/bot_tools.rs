@@ -3,10 +3,10 @@ use std::env;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use mango_protocol::bots::{
-    Action, Bots, BotsError, BotsRequest, BotsResponse, Computer, Key, MAX_SENT_KEYS, MediaKind,
-    MediaSource, Metric, Outcome, ScrollDirection, Tone, UiChartKind, UiComponent, UiMedia,
-    UiNumber, UiOption, UiPlace, UiQuestion, UiSelect, UiSeries, UiSky, UiWeather,
-    UiWeatherCondition, UiWeatherDay, UiWeatherHour, present,
+    Action, Bots, BotsError, BotsRequest, BotsResponse, BrowserStep, BrowserWait, Computer,
+    ImageFormat, Key, MAX_SENT_KEYS, MediaKind, MediaSource, Metric, Outcome, ScrollDirection,
+    Tone, UiChartKind, UiComponent, UiMedia, UiNumber, UiOption, UiPlace, UiQuestion, UiSelect,
+    UiSeries, UiSky, UiWeather, UiWeatherCondition, UiWeatherDay, UiWeatherHour, present,
 };
 use mango_protocol::session::SessionId;
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,7 @@ use crate::command::{CommandError, connect};
 const KEY_VARIABLE: &str = "MANGO_BOT_KEY";
 const DEFAULT_WAIT_SECONDS: u32 = 120;
 const DEFAULT_READ_LINES: u32 = 60;
+const MAX_COMPUTER_WAIT_MS: u32 = 10_000;
 const COMPONENT_SAVE_DESCRIPTION: &str = "Save a reusable custom Generative UI component: create one, or update one you created (omitted fields keep their value). The template is a JSON node tree drawn with the app's design system in light and dark mode; it never runs code. Nodes: stack {direction: vertical|horizontal, gap: none|sm|md|lg, align: start|center|end|stretch|between, wrap, children}, card {title, subtitle, children}, text {text, style: title|heading|body|caption|mono, tone}, badge {text, tone}, metric {label, value, delta, tone}, progress {value, max (default 100), label}, fields {items: [{label, value}] or one binding}, table {columns, rows: [[cells]] or one binding to a list of rows}, image {src: https URL, alt}, divider, link {label, href: https URL}, button {label, send, style: primary|secondary} (the owner confirms, then send comes back to you as a chat message), each {items: one binding to a list, as: a name (default item), children}. tone is default, muted, accent, info, success, warning, danger or one binding. Any node takes when: one binding, drawn only when truthy. Strings bind data with {{prop}}, {{prop.field}}, {{item.field}} inside each and {{$index}}; a binding starts with a declared prop or an each name. Limits: 200 nodes, 12 levels, 3 nested each, 16 KiB template, 24 KiB render data.";
 
 pub fn tools() -> Vec<Tool> {
@@ -513,11 +514,81 @@ pub fn tools() -> Vec<Tool> {
             call: |arguments| act_with(arguments, |open: BrowserOpen| Ok(Action::Browse(open.url))),
         },
         Tool {
-            name: "screenshot",
-            description: "Return a PNG of your own display.",
-            input_schema: || object(json!({}), &[]),
+            name: "browser_snapshot",
+            description: "Read the page open in your own browser in milliseconds: its URL, title, tabs, scroll position and the interactive elements in view as refs (e12) with role, name, value and state. With diff true, list only the elements that were added (+), changed (~) or removed (-) since your last snapshot of this page. Prefer this over screenshot.",
+            input_schema: || {
+                object(
+                    json!({
+                        "diff": { "type": "boolean", "description": "Only what changed since your last snapshot of this page." },
+                    }),
+                    &[],
+                )
+            },
             annotations: READS,
-            call: |arguments| act_with(arguments, |_: NoArguments| Ok(Action::Screenshot)),
+            call: |arguments| {
+                act_with(arguments, |snapshot: BrowserSnapshot| {
+                    Ok(Action::BrowserSnapshot {
+                        diff: snapshot.diff.unwrap_or(false),
+                    })
+                })
+            },
+        },
+        Tool {
+            name: "browser_act",
+            description: "Act on the page in your own browser: give steps, an ordered batch that runs in one call in milliseconds, or a single step's fields directly. Steps use element refs from browser_snapshot or browser_open. Actions: click, double_click, hover (ref); fill (ref, value: clears and sets a text field); type (text, optional ref); select (ref, value: option value or label); press (key such as Enter, Tab, Escape, ctrl+a); scroll (direction, amount, optional ref); wait (exactly one of text, selector, ref to go away, idle true or ms; timeout_ms up to 15000); extract (ref or selector, or nothing for the whole page's text); navigate (url); back; forward; reload; tab_new (optional url); tab_switch (index from 1); tab_close (optional index). The batch stops at the first failing step and answers with the step, the reason and a fresh snapshot; on success it answers with the time taken, extracted text and what changed on the page.",
+            input_schema: || {
+                let step = json!({
+                    "action": { "type": "string", "enum": ["click", "double_click", "hover", "fill", "type", "select", "press", "scroll", "wait", "extract", "navigate", "back", "forward", "reload", "tab_new", "tab_switch", "tab_close"] },
+                    "ref": { "type": "string", "description": "Element ref from browser_snapshot, such as e12." },
+                    "value": { "type": "string", "description": "Text for fill; option value or label for select." },
+                    "text": { "type": "string", "description": "Text for type; text to wait for." },
+                    "key": { "type": "string", "description": "Key or combination for press." },
+                    "direction": { "type": "string", "enum": ["up", "down", "left", "right"] },
+                    "amount": { "type": "integer", "minimum": 1, "maximum": 20, "description": "Wheel notches for scroll, 5 by default." },
+                    "selector": { "type": "string", "description": "CSS selector for wait or extract." },
+                    "idle": { "type": "boolean", "description": "For wait: until the page stops changing." },
+                    "ms": { "type": "integer", "minimum": 1, "maximum": 10000, "description": "For wait: a fixed pause." },
+                    "timeout_ms": { "type": "integer", "minimum": 1, "maximum": 15000 },
+                    "url": { "type": "string" },
+                    "index": { "type": "integer", "minimum": 1, "description": "Tab number from 1." },
+                });
+                let mut properties = step.as_object().cloned().unwrap_or_default();
+                properties.insert(
+                    "steps".to_owned(),
+                    json!({
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 25,
+                        "items": { "type": "object", "properties": step, "required": ["action"], "additionalProperties": false },
+                    }),
+                );
+                object(Value::Object(properties), &[])
+            },
+            annotations: Annotations {
+                destructive_hint: true,
+                open_world_hint: true,
+                ..WRITES
+            },
+            call: |arguments| act_with(arguments, browser_act),
+        },
+        Tool {
+            name: "screenshot",
+            description: "Capture your own display as an image, JPEG by default (fast to read) or png for lossless detail. Displays larger than 1568 px are scaled down, and computer coordinates use this image's pixels. Use it for canvas, PDFs, CAPTCHAs and visual checks; read pages with browser_snapshot.",
+            input_schema: || {
+                object(
+                    json!({ "format": { "type": "string", "enum": ["jpeg", "png"] } }),
+                    &[],
+                )
+            },
+            annotations: READS,
+            call: |arguments| {
+                act_with(arguments, |capture: Capture| {
+                    Ok(Action::Capture(match capture.format {
+                        Some(Format::Png) => ImageFormat::Png,
+                        Some(Format::Jpeg) | None => ImageFormat::Jpeg,
+                    }))
+                })
+            },
         },
         Tool {
             name: "web_search",
@@ -565,15 +636,19 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "computer",
-            description: "Act on your own display: click or move at x,y (pixels from the top-left of the screenshot), type text, press a key combination such as ctrl+l or Return, or scroll at x,y.",
+            description: "Act on your own display by pixels, for what browser_act cannot reach: click, double_click, right_click or move at x,y (pixels from the top-left of the screenshot), drag from start_x,start_y to x,y, type text, press a key combination such as ctrl+l or Return, scroll at x,y by scroll_amount notches (3 by default), or wait ms milliseconds.",
             input_schema: || {
                 object(
                     json!({
-                        "action": { "type": "string", "enum": ["click", "move", "type", "key", "scroll"] },
+                        "action": { "type": "string", "enum": ["click", "double_click", "right_click", "move", "drag", "type", "key", "scroll", "wait"] },
                         "x": { "type": "integer", "minimum": 0 },
                         "y": { "type": "integer", "minimum": 0 },
+                        "start_x": { "type": "integer", "minimum": 0, "description": "Where drag starts." },
+                        "start_y": { "type": "integer", "minimum": 0, "description": "Where drag starts." },
                         "text": { "type": "string", "description": "Text for type, combination for key." },
                         "direction": { "type": "string", "enum": ["up", "down", "left", "right"] },
+                        "scroll_amount": { "type": "integer", "minimum": 1, "maximum": 100 },
+                        "ms": { "type": "integer", "minimum": 1, "maximum": 10000, "description": "Milliseconds for wait." },
                     }),
                     &["action"],
                 )
@@ -908,6 +983,10 @@ async fn act(action: Action) -> Result<Vec<Content>, CommandError> {
         BotsResponse::Acted(Outcome::Image { png }) => Ok(vec![Content::Image {
             data: STANDARD.encode(png),
             mime_type: "image/png",
+        }]),
+        BotsResponse::Acted(Outcome::Picture { format, data }) => Ok(vec![Content::Image {
+            data: STANDARD.encode(data),
+            mime_type: format.mime_type(),
         }]),
         BotsResponse::Acted(Outcome::Failed(reason)) => Err(CommandError::Refused(reason)),
         BotsResponse::Error(BotsError::Refused(reason)) => Err(CommandError::Refused(reason)),
@@ -1488,13 +1567,174 @@ struct WebFetch {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrowserSnapshot {
+    diff: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Capture {
+    format: Option<Format>,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
+enum Format {
+    Jpeg,
+    Png,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StepArguments {
+    action: StepAction,
+    #[serde(rename = "ref")]
+    element: Option<String>,
+    value: Option<String>,
+    text: Option<String>,
+    key: Option<String>,
+    direction: Option<Direction>,
+    amount: Option<u8>,
+    selector: Option<String>,
+    idle: Option<bool>,
+    ms: Option<u32>,
+    timeout_ms: Option<u32>,
+    url: Option<String>,
+    index: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum StepAction {
+    Click,
+    DoubleClick,
+    Hover,
+    Fill,
+    Type,
+    Select,
+    Press,
+    Scroll,
+    Wait,
+    Extract,
+    Navigate,
+    Back,
+    Forward,
+    Reload,
+    TabNew,
+    TabSwitch,
+    TabClose,
+}
+
+fn browser_act(arguments: Map<String, Value>) -> Result<Action, CommandError> {
+    let refused = |error: serde_json::Error| CommandError::Refused(error.to_string());
+    let steps: Vec<StepArguments> = match arguments.get("steps") {
+        Some(_) if arguments.len() > 1 => {
+            return Err(CommandError::Refused(
+                "give steps or the fields of a single step, not both".to_owned(),
+            ));
+        }
+        Some(steps) => serde_json::from_value(steps.clone()).map_err(refused)?,
+        None => vec![serde_json::from_value(Value::Object(arguments)).map_err(refused)?],
+    };
+    steps
+        .into_iter()
+        .enumerate()
+        .map(|(index, step)| {
+            browser_step(step)
+                .map_err(|reason| CommandError::Refused(format!("step {}: {reason}", index + 1)))
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Action::BrowserAct)
+}
+
+fn browser_step(step: StepArguments) -> Result<BrowserStep, String> {
+    let needs = |field: Option<String>, name: &str, action: &str| {
+        field.ok_or_else(|| format!("{action} needs {name}"))
+    };
+    let element = |element: Option<String>, action: &str| {
+        needs(
+            element,
+            "ref, an element ref from browser_snapshot such as e12",
+            action,
+        )
+    };
+    Ok(match step.action {
+        StepAction::Click => BrowserStep::Click {
+            element: element(step.element, "click")?,
+        },
+        StepAction::DoubleClick => BrowserStep::DoubleClick {
+            element: element(step.element, "double_click")?,
+        },
+        StepAction::Hover => BrowserStep::Hover {
+            element: element(step.element, "hover")?,
+        },
+        StepAction::Fill => BrowserStep::Fill {
+            element: element(step.element, "fill")?,
+            value: needs(step.value, "value", "fill")?,
+        },
+        StepAction::Type => BrowserStep::Type {
+            element: step.element,
+            text: needs(step.text, "text", "type")?,
+        },
+        StepAction::Select => BrowserStep::Select {
+            element: element(step.element, "select")?,
+            value: needs(step.value, "value", "select")?,
+        },
+        StepAction::Press => BrowserStep::Press {
+            key: needs(step.key, "key", "press")?,
+        },
+        StepAction::Scroll => BrowserStep::Scroll {
+            direction: scroll_direction(step.direction.ok_or("scroll needs direction")?),
+            amount: step.amount,
+            element: step.element,
+        },
+        StepAction::Wait => BrowserStep::Wait {
+            until: match (step.text, step.selector, step.element, step.idle, step.ms) {
+                (Some(text), None, None, None, None) => BrowserWait::Text(text),
+                (None, Some(selector), None, None, None) => BrowserWait::Selector(selector),
+                (None, None, Some(element), None, None) => BrowserWait::ElementGone(element),
+                (None, None, None, Some(true), None) => BrowserWait::Idle,
+                (None, None, None, None, Some(ms)) => BrowserWait::Ms(ms),
+                _ => {
+                    return Err(
+                        "wait needs exactly one of text, selector, ref (to go away), idle or ms"
+                            .to_owned(),
+                    );
+                }
+            },
+            timeout_ms: step.timeout_ms,
+        },
+        StepAction::Extract => BrowserStep::Extract {
+            element: step.element,
+            selector: step.selector,
+        },
+        StepAction::Navigate => BrowserStep::Navigate {
+            url: needs(step.url, "url", "navigate")?,
+        },
+        StepAction::Back => BrowserStep::Back,
+        StepAction::Forward => BrowserStep::Forward,
+        StepAction::Reload => BrowserStep::Reload,
+        StepAction::TabNew => BrowserStep::TabNew { url: step.url },
+        StepAction::TabSwitch => BrowserStep::TabSwitch {
+            index: step.index.ok_or("tab_switch needs index")?,
+        },
+        StepAction::TabClose => BrowserStep::TabClose { index: step.index },
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
 enum ComputerAction {
     Click,
+    DoubleClick,
+    RightClick,
     Move,
+    Drag,
     Type,
     Key,
     Scroll,
+    Wait,
 }
 
 #[derive(Deserialize)]
@@ -1512,8 +1752,21 @@ struct ComputerArguments {
     action: ComputerAction,
     x: Option<u16>,
     y: Option<u16>,
+    start_x: Option<u16>,
+    start_y: Option<u16>,
     text: Option<String>,
     direction: Option<Direction>,
+    scroll_amount: Option<u8>,
+    ms: Option<u32>,
+}
+
+fn scroll_direction(direction: Direction) -> ScrollDirection {
+    match direction {
+        Direction::Up => ScrollDirection::Up,
+        Direction::Down => ScrollDirection::Down,
+        Direction::Left => ScrollDirection::Left,
+        Direction::Right => ScrollDirection::Right,
+    }
 }
 
 fn computer(arguments: ComputerArguments) -> Result<Action, CommandError> {
@@ -1532,23 +1785,57 @@ fn computer(arguments: ComputerArguments) -> Result<Action, CommandError> {
             let (x, y) = point()?;
             Computer::Click { x, y }
         }
+        ComputerAction::DoubleClick => {
+            let (x, y) = point()?;
+            Computer::DoubleClick { x, y }
+        }
+        ComputerAction::RightClick => {
+            let (x, y) = point()?;
+            Computer::RightClick { x, y }
+        }
         ComputerAction::Move => {
             let (x, y) = point()?;
             Computer::Move { x, y }
+        }
+        ComputerAction::Drag => {
+            let (x, y) = point()?;
+            let (Some(start_x), Some(start_y)) = (arguments.start_x, arguments.start_y) else {
+                return Err(CommandError::Refused(
+                    "start_x and start_y are required".to_owned(),
+                ));
+            };
+            Computer::Drag {
+                start_x,
+                start_y,
+                x,
+                y,
+            }
         }
         ComputerAction::Type => Computer::Type(typed()?),
         ComputerAction::Key => Computer::Key(typed()?),
         ComputerAction::Scroll => {
             let (x, y) = point()?;
-            let direction = match arguments.direction {
-                Some(Direction::Up) => ScrollDirection::Up,
-                Some(Direction::Down) => ScrollDirection::Down,
-                Some(Direction::Left) => ScrollDirection::Left,
-                Some(Direction::Right) => ScrollDirection::Right,
-                None => return Err(CommandError::Refused("direction is required".to_owned())),
-            };
-            Computer::Scroll { direction, x, y }
+            let direction = arguments
+                .direction
+                .map(scroll_direction)
+                .ok_or_else(|| CommandError::Refused("direction is required".to_owned()))?;
+            Computer::Scroll {
+                direction,
+                x,
+                y,
+                amount: arguments.scroll_amount,
+            }
         }
+        ComputerAction::Wait => Computer::Wait {
+            ms: arguments
+                .ms
+                .filter(|ms| (1..=MAX_COMPUTER_WAIT_MS).contains(ms))
+                .ok_or_else(|| {
+                    CommandError::Refused(format!(
+                        "ms from 1 to {MAX_COMPUTER_WAIT_MS} is required"
+                    ))
+                })?,
+        },
     };
     Ok(Action::Computer(computer))
 }
@@ -1685,6 +1972,130 @@ fn knowledge_action(tool: &str, args: &impl Serialize) -> Result<Action, Command
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn arguments(input: Value) -> Map<String, Value> {
+        input.as_object().cloned().unwrap()
+    }
+
+    #[test]
+    fn browser_act_takes_a_batch_or_a_single_step() {
+        let batch = browser_act(arguments(json!({
+            "steps": [
+                { "action": "fill", "ref": "e2", "value": "a@b.c" },
+                { "action": "select", "ref": "e4", "value": "Canada" },
+                { "action": "click", "ref": "e6" },
+                { "action": "wait", "text": "Saved", "timeout_ms": 2000 },
+                { "action": "wait", "ref": "e9" },
+                { "action": "scroll", "direction": "down", "amount": 2 },
+                { "action": "tab_close" },
+            ],
+        })))
+        .unwrap();
+        assert_eq!(
+            batch,
+            Action::BrowserAct(vec![
+                BrowserStep::Fill {
+                    element: "e2".to_owned(),
+                    value: "a@b.c".to_owned(),
+                },
+                BrowserStep::Select {
+                    element: "e4".to_owned(),
+                    value: "Canada".to_owned(),
+                },
+                BrowserStep::Click {
+                    element: "e6".to_owned(),
+                },
+                BrowserStep::Wait {
+                    until: BrowserWait::Text("Saved".to_owned()),
+                    timeout_ms: Some(2000),
+                },
+                BrowserStep::Wait {
+                    until: BrowserWait::ElementGone("e9".to_owned()),
+                    timeout_ms: None,
+                },
+                BrowserStep::Scroll {
+                    direction: ScrollDirection::Down,
+                    amount: Some(2),
+                    element: None,
+                },
+                BrowserStep::TabClose { index: None },
+            ])
+        );
+        assert_eq!(
+            browser_act(arguments(json!({ "action": "press", "key": "Enter" }))).unwrap(),
+            Action::BrowserAct(vec![BrowserStep::Press {
+                key: "Enter".to_owned(),
+            }])
+        );
+    }
+
+    #[test]
+    fn browser_act_names_what_a_step_misses() {
+        let refused = |input: Value| match browser_act(arguments(input)) {
+            Err(CommandError::Refused(reason)) => reason,
+            other => panic!("expected a refusal, got {other:?}"),
+        };
+        assert_eq!(
+            refused(json!({ "steps": [{ "action": "back" }, { "action": "fill", "ref": "e2" }] })),
+            "step 2: fill needs value"
+        );
+        assert_eq!(
+            refused(json!({ "action": "wait", "text": "a", "ms": 5 })),
+            "step 1: wait needs exactly one of text, selector, ref (to go away), idle or ms"
+        );
+        assert_eq!(
+            refused(json!({ "steps": [], "action": "back" })),
+            "give steps or the fields of a single step, not both"
+        );
+        assert!(refused(json!({ "action": "click", "target": "e1" })).contains("unknown field"));
+    }
+
+    #[test]
+    fn computer_keeps_old_arguments_and_adds_drag_double_click_and_wait() {
+        let parse = |input: Value| computer(serde_json::from_value(input).unwrap());
+        assert_eq!(
+            parse(json!({ "action": "scroll", "x": 1, "y": 2, "direction": "up" })).unwrap(),
+            Action::Computer(Computer::Scroll {
+                direction: ScrollDirection::Up,
+                x: 1,
+                y: 2,
+                amount: None,
+            })
+        );
+        assert_eq!(
+            parse(json!({ "action": "scroll", "x": 1, "y": 2, "direction": "down", "scroll_amount": 9 }))
+                .unwrap(),
+            Action::Computer(Computer::Scroll {
+                direction: ScrollDirection::Down,
+                x: 1,
+                y: 2,
+                amount: Some(9),
+            })
+        );
+        assert_eq!(
+            parse(json!({ "action": "drag", "start_x": 1, "start_y": 2, "x": 3, "y": 4 })).unwrap(),
+            Action::Computer(Computer::Drag {
+                start_x: 1,
+                start_y: 2,
+                x: 3,
+                y: 4,
+            })
+        );
+        assert_eq!(
+            parse(json!({ "action": "double_click", "x": 5, "y": 6 })).unwrap(),
+            Action::Computer(Computer::DoubleClick { x: 5, y: 6 })
+        );
+        assert_eq!(
+            parse(json!({ "action": "right_click", "x": 5, "y": 6 })).unwrap(),
+            Action::Computer(Computer::RightClick { x: 5, y: 6 })
+        );
+        assert_eq!(
+            parse(json!({ "action": "wait", "ms": 250 })).unwrap(),
+            Action::Computer(Computer::Wait { ms: 250 })
+        );
+        assert!(parse(json!({ "action": "wait", "ms": 60000 })).is_err());
+        assert!(parse(json!({ "action": "drag", "x": 3, "y": 4 })).is_err());
+    }
 
     #[test]
     fn task_args_keep_an_explicit_null_worker_apart_from_an_omitted_one() {

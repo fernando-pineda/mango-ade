@@ -152,6 +152,17 @@ describe("taskView", () => {
     expect(view.steps.at(-1)).toEqual({ label: "Stopped before it finished" })
   })
 
+  it("titles browser snapshots and batched browser actions", () => {
+    const acting = taskView({ name: "browser_act", summary: "fill e2, click e6" }, null, true)
+    expect(acting).toMatchObject({ title: "Acting on the page", running: true })
+    expect(acting.steps[0]).toEqual({ label: "fill e2, click e6" })
+    const read = taskView({ name: "browser_snapshot", diff: true }, text("no changes in view"), false)
+    expect(read).toMatchObject({ title: "Read the page", running: false })
+    expect(read.steps[0]).toEqual({ label: "changes only" })
+    const failed = taskView({ name: "browser_act", summary: "click e9" }, { type: "failed", reason: "step 1 of 1 (click e9) failed: e9 is covered" }, false)
+    expect(failed).toMatchObject({ tone: "error", title: "Acting on the page failed" })
+  })
+
   it("describes screenshots and image outcomes", () => {
     const view = taskView({ name: "screenshot" }, { type: "image", data: "AAAA" }, false)
     expect(view.steps).toEqual([{ label: "Captured an image" }])

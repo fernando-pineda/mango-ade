@@ -46,6 +46,8 @@ const MANGO_TOOLS: &[&str] = &[
     "remember",
     "forget",
     "browser_open",
+    "browser_snapshot",
+    "browser_act",
     "screenshot",
     "computer",
     "web_search",

@@ -2,7 +2,9 @@
 mod action;
 #[cfg(target_os = "linux")]
 mod apps;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod browser;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod cdp;
 #[cfg(target_os = "linux")]
 mod chrome;
@@ -10,8 +12,6 @@ mod chrome;
 mod control;
 #[cfg(target_os = "linux")]
 mod doctor;
-#[cfg(target_os = "linux")]
-mod driver;
 pub mod family;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod files;
@@ -23,10 +23,12 @@ mod headless;
 mod input;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod keys;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod page_input;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod service;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod shot;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod state;
 #[cfg(target_os = "linux")]
@@ -37,6 +39,8 @@ mod timeline;
 mod tools;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod video;
+#[cfg(target_os = "linux")]
+mod ws;
 #[cfg(target_os = "linux")]
 mod x11;
 #[cfg(target_os = "linux")]
@@ -52,4 +56,8 @@ use headless as stack;
 use x11_stack as stack;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use browser::Look;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use service::{DisplayService, LoginPath};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use shot::Shot;

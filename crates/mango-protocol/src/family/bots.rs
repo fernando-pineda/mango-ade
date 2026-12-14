@@ -7,7 +7,7 @@ pub enum Bots {}
 
 impl Family for Bots {
     const ID: FamilyId = FamilyId::BOTS;
-    const VERSION: u16 = 20;
+    const VERSION: u16 = 21;
     type Request = BotsRequest;
     type Response = BotsResponse;
     type Event = BotEvent;
@@ -556,6 +556,17 @@ pub enum ScrollDirection {
     Right,
 }
 
+impl ScrollDirection {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Up => "up",
+            Self::Down => "down",
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Computer {
     Click {
@@ -572,7 +583,155 @@ pub enum Computer {
         direction: ScrollDirection,
         x: u16,
         y: u16,
+        #[serde(default)]
+        amount: Option<u8>,
     },
+    DoubleClick {
+        x: u16,
+        y: u16,
+    },
+    RightClick {
+        x: u16,
+        y: u16,
+    },
+    Drag {
+        start_x: u16,
+        start_y: u16,
+        x: u16,
+        y: u16,
+    },
+    Wait {
+        ms: u32,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ImageFormat {
+    #[default]
+    Jpeg,
+    Png,
+}
+
+impl ImageFormat {
+    pub fn mime_type(self) -> &'static str {
+        match self {
+            Self::Jpeg => "image/jpeg",
+            Self::Png => "image/png",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BrowserStep {
+    Click {
+        element: String,
+    },
+    DoubleClick {
+        element: String,
+    },
+    Hover {
+        element: String,
+    },
+    Fill {
+        element: String,
+        value: String,
+    },
+    Type {
+        element: Option<String>,
+        text: String,
+    },
+    Select {
+        element: String,
+        value: String,
+    },
+    Press {
+        key: String,
+    },
+    Scroll {
+        direction: ScrollDirection,
+        amount: Option<u8>,
+        element: Option<String>,
+    },
+    Wait {
+        until: BrowserWait,
+        timeout_ms: Option<u32>,
+    },
+    Extract {
+        element: Option<String>,
+        selector: Option<String>,
+    },
+    Navigate {
+        url: String,
+    },
+    Back,
+    Forward,
+    Reload,
+    TabNew {
+        url: Option<String>,
+    },
+    TabSwitch {
+        index: u32,
+    },
+    TabClose {
+        index: Option<u32>,
+    },
+}
+
+impl BrowserStep {
+    pub fn label(&self) -> String {
+        match self {
+            BrowserStep::Click { element } => format!("click {element}"),
+            BrowserStep::DoubleClick { element } => format!("double_click {element}"),
+            BrowserStep::Hover { element } => format!("hover {element}"),
+            BrowserStep::Fill { element, .. } => format!("fill {element}"),
+            BrowserStep::Type { element, .. } => match element {
+                Some(element) => format!("type into {element}"),
+                None => "type".to_owned(),
+            },
+            BrowserStep::Select { element, value } => format!("select {value:?} in {element}"),
+            BrowserStep::Press { key } => format!("press {key}"),
+            BrowserStep::Scroll {
+                direction, element, ..
+            } => {
+                let direction = direction.name();
+                match element {
+                    Some(element) => format!("scroll {direction} at {element}"),
+                    None => format!("scroll {direction}"),
+                }
+            }
+            BrowserStep::Wait { until, .. } => match until {
+                BrowserWait::Text(text) => format!("wait for text {text:?}"),
+                BrowserWait::Selector(selector) => format!("wait for {selector}"),
+                BrowserWait::ElementGone(element) => format!("wait for {element} to go away"),
+                BrowserWait::Idle => "wait for idle".to_owned(),
+                BrowserWait::Ms(ms) => format!("wait {ms} ms"),
+            },
+            BrowserStep::Extract { element, selector } => match (element, selector) {
+                (Some(element), _) => format!("extract {element}"),
+                (None, Some(selector)) => format!("extract {selector}"),
+                (None, None) => "extract page".to_owned(),
+            },
+            BrowserStep::Navigate { url } => format!("navigate {url}"),
+            BrowserStep::Back => "back".to_owned(),
+            BrowserStep::Forward => "forward".to_owned(),
+            BrowserStep::Reload => "reload".to_owned(),
+            BrowserStep::TabNew { .. } => "tab_new".to_owned(),
+            BrowserStep::TabSwitch { index } => format!("tab_switch {index}"),
+            BrowserStep::TabClose { index } => match index {
+                Some(index) => format!("tab_close {index}"),
+                None => "tab_close".to_owned(),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BrowserWait {
+    Text(String),
+    Selector(String),
+    ElementGone(String),
+    Idle,
+    Ms(u32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -782,6 +941,11 @@ pub enum Action {
         path: String,
         prompt: Option<String>,
     },
+    Capture(ImageFormat),
+    BrowserSnapshot {
+        diff: bool,
+    },
+    BrowserAct(Vec<BrowserStep>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -947,6 +1111,11 @@ pub enum Outcome {
         png: Vec<u8>,
     },
     Failed(String),
+    Picture {
+        format: ImageFormat,
+        #[serde(with = "serde_bytes")]
+        data: Vec<u8>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2040,6 +2209,61 @@ mod tests {
         for kind in PropKind::ALL {
             assert_eq!(PropKind::parse(kind.as_str()), Some(kind));
         }
-        assert_eq!(Bots::VERSION, 20);
+        assert_eq!(Bots::VERSION, 21);
+    }
+
+    #[test]
+    fn browser_actions_pictures_and_computer_moves_are_appended() {
+        for (action, index) in [
+            (Action::Capture(ImageFormat::Jpeg), 21),
+            (Action::BrowserSnapshot { diff: true }, 22),
+            (
+                Action::BrowserAct(vec![
+                    BrowserStep::Fill {
+                        element: "e2".to_owned(),
+                        value: "a@b.c".to_owned(),
+                    },
+                    BrowserStep::Wait {
+                        until: BrowserWait::ElementGone("e3".to_owned()),
+                        timeout_ms: Some(500),
+                    },
+                    BrowserStep::TabClose { index: None },
+                ]),
+                23,
+            ),
+        ] {
+            let encoded = postcard::to_stdvec(&action).unwrap();
+            assert_eq!(encoded[0], index, "{action:?}");
+            assert_eq!(postcard::from_bytes::<Action>(&encoded).unwrap(), action);
+        }
+        let picture = Outcome::Picture {
+            format: ImageFormat::Png,
+            data: vec![1, 2],
+        };
+        let encoded = postcard::to_stdvec(&picture).unwrap();
+        assert_eq!(encoded[0], 3);
+        assert_eq!(postcard::from_bytes::<Outcome>(&encoded).unwrap(), picture);
+        for (computer, index) in [
+            (Computer::DoubleClick { x: 1, y: 2 }, 5),
+            (Computer::RightClick { x: 1, y: 2 }, 6),
+            (
+                Computer::Drag {
+                    start_x: 1,
+                    start_y: 2,
+                    x: 3,
+                    y: 4,
+                },
+                7,
+            ),
+            (Computer::Wait { ms: 300 }, 8),
+        ] {
+            let encoded = postcard::to_stdvec(&computer).unwrap();
+            assert_eq!(encoded[0], index, "{computer:?}");
+            assert_eq!(
+                postcard::from_bytes::<Computer>(&encoded).unwrap(),
+                computer
+            );
+        }
+        assert_eq!(ImageFormat::default().mime_type(), "image/jpeg");
     }
 }

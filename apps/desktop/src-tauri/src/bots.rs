@@ -6,13 +6,13 @@ use mango_client::ClientError;
 use mango_protocol::RequestError;
 use mango_protocol::bots::{
     Action, Avatar, Bot, BotEvent, BotFile, BotId, BotImage, BotSettings, BotSpec, BotVideo, Bots,
-    BotsError, BotsRequest, BotsResponse, ChatMessage, ComponentProp, Computer, CustomComponent,
-    CustomComponentSpec, Feedback, GenerationStatus, ImageGeneration, ListedBot, MediaKind,
-    MediaSource, Metric, Outcome, Part, PeerBot, PropKind, Provider, ProviderStatus, QueuedMessage,
-    Role, Schedule, ScheduledTask, ScheduledTaskSpec, ScrollDirection, SessionOptions,
-    TaskRunStatus, Tone, UiChartKind, UiComponent, UiMedia, UiPlace, UiQuestion, UiSelect, UiSky,
-    UiWeather, UiWeatherCondition, WorkTask, WorkTaskPatch, WorkTaskPriority, WorkTaskSpec,
-    WorkTaskStatus, present,
+    BotsError, BotsRequest, BotsResponse, BrowserStep, ChatMessage, ComponentProp, Computer,
+    CustomComponent, CustomComponentSpec, Feedback, GenerationStatus, ImageGeneration, ListedBot,
+    MediaKind, MediaSource, Metric, Outcome, Part, PeerBot, PropKind, Provider, ProviderStatus,
+    QueuedMessage, Role, Schedule, ScheduledTask, ScheduledTaskSpec, SessionOptions, TaskRunStatus,
+    Tone, UiChartKind, UiComponent, UiMedia, UiPlace, UiQuestion, UiSelect, UiSky, UiWeather,
+    UiWeatherCondition, WorkTask, WorkTaskPatch, WorkTaskPriority, WorkTaskSpec, WorkTaskStatus,
+    present,
 };
 use mango_protocol::session::{SessionId, SessionInfo};
 use serde::{Deserialize, Serialize};
@@ -141,6 +141,12 @@ pub enum ActionDto {
     },
     BrowserOpen {
         url: String,
+    },
+    BrowserSnapshot {
+        diff: bool,
+    },
+    BrowserAct {
+        summary: String,
     },
     Screenshot,
     Computer {
@@ -1078,7 +1084,15 @@ impl From<Action> for ActionDto {
             Action::Remember(text) => Self::Remember { text },
             Action::Forget(number) => Self::Forget { number },
             Action::Browse(url) => Self::BrowserOpen { url },
-            Action::Screenshot => Self::Screenshot,
+            Action::BrowserSnapshot { diff } => Self::BrowserSnapshot { diff },
+            Action::BrowserAct(steps) => Self::BrowserAct {
+                summary: steps
+                    .iter()
+                    .map(BrowserStep::label)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            },
+            Action::Screenshot | Action::Capture(_) => Self::Screenshot,
             Action::Computer(computer) => Self::Computer {
                 summary: summary(&computer),
             },
@@ -1137,18 +1151,21 @@ impl From<Action> for ActionDto {
 fn summary(computer: &Computer) -> String {
     match computer {
         Computer::Click { x, y } => format!("click at {x}, {y}"),
+        Computer::DoubleClick { x, y } => format!("double click at {x}, {y}"),
+        Computer::RightClick { x, y } => format!("right click at {x}, {y}"),
         Computer::Move { x, y } => format!("move to {x}, {y}"),
+        Computer::Drag {
+            start_x,
+            start_y,
+            x,
+            y,
+        } => format!("drag from {start_x}, {start_y} to {x}, {y}"),
         Computer::Type(text) => format!("type {text:?}"),
         Computer::Key(combo) => format!("press {combo}"),
-        Computer::Scroll { direction, x, y } => {
-            let direction = match direction {
-                ScrollDirection::Up => "up",
-                ScrollDirection::Down => "down",
-                ScrollDirection::Left => "left",
-                ScrollDirection::Right => "right",
-            };
-            format!("scroll {direction} at {x}, {y}")
-        }
+        Computer::Scroll {
+            direction, x, y, ..
+        } => format!("scroll {} at {x}, {y}", direction.name()),
+        Computer::Wait { ms } => format!("wait {ms} ms"),
     }
 }
 
@@ -1156,8 +1173,8 @@ impl From<Outcome> for OutcomeDto {
     fn from(outcome: Outcome) -> Self {
         match outcome {
             Outcome::Text(text) => Self::Text { text },
-            Outcome::Image { png } => Self::Image {
-                data: STANDARD.encode(png),
+            Outcome::Image { png: data } | Outcome::Picture { data, .. } => Self::Image {
+                data: STANDARD.encode(data),
             },
             Outcome::Failed(reason) => Self::Failed { reason },
         }
@@ -2180,9 +2197,56 @@ fn describe(error: BotsError) -> String {
 
 #[cfg(test)]
 mod tests {
-    use mango_protocol::bots::{UiNumber, UiOption, UiSeries, UiWeatherDay, UiWeatherHour};
+    use mango_protocol::bots::{
+        ImageFormat, UiNumber, UiOption, UiSeries, UiWeatherDay, UiWeatherHour,
+    };
 
     use super::*;
+
+    #[test]
+    fn browser_tool_calls_reach_the_chat_with_short_summaries() {
+        let action = |action: Action| serde_json::to_value(ActionDto::from(action)).unwrap();
+        assert_eq!(
+            action(Action::BrowserAct(vec![
+                BrowserStep::Fill {
+                    element: "e2".to_owned(),
+                    value: "secret".to_owned(),
+                },
+                BrowserStep::Click {
+                    element: "e6".to_owned(),
+                },
+                BrowserStep::Navigate {
+                    url: "https://example.com/".to_owned(),
+                },
+            ])),
+            serde_json::json!({"name": "browser_act", "summary": "fill e2, click e6, navigate https://example.com/"})
+        );
+        assert_eq!(
+            action(Action::BrowserSnapshot { diff: true }),
+            serde_json::json!({"name": "browser_snapshot", "diff": true})
+        );
+        assert_eq!(
+            action(Action::Capture(ImageFormat::Jpeg)),
+            serde_json::json!({"name": "screenshot"})
+        );
+        assert_eq!(
+            action(Action::Computer(Computer::Drag {
+                start_x: 1,
+                start_y: 2,
+                x: 3,
+                y: 4,
+            })),
+            serde_json::json!({"name": "computer", "summary": "drag from 1, 2 to 3, 4"})
+        );
+        assert_eq!(
+            serde_json::to_value(OutcomeDto::from(Outcome::Picture {
+                format: ImageFormat::Jpeg,
+                data: vec![1, 2, 3],
+            }))
+            .unwrap(),
+            serde_json::json!({"type": "image", "data": "AQID"})
+        );
+    }
 
     fn kind(chunk: Option<ChunkDto>) -> serde_json::Value {
         serde_json::to_value(chunk.expect("a chunk")).unwrap()

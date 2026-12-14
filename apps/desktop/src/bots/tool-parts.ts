@@ -3,6 +3,7 @@ import {
   RiBookmarkLine,
   RiCameraLine,
   RiComputerLine,
+  RiCursorLine,
   RiDeleteBinLine,
   RiGlobalLine,
   RiMessage3Line,
@@ -56,6 +57,10 @@ export function toolTitle(action: ActionDto): string {
       return `Forget memory ${String(action.number)}`
     case "browser_open":
       return "Open in browser"
+    case "browser_snapshot":
+      return "Read the page"
+    case "browser_act":
+      return "Act on the page"
     case "screenshot":
       return "Take a screenshot"
     case "computer":
@@ -92,7 +97,10 @@ export function toolInput(action: ActionDto): string {
     case "web_fetch":
       return action.url
     case "computer":
+    case "browser_act":
       return action.summary
+    case "browser_snapshot":
+      return action.diff ? "changes only" : ""
     case "web_search":
       return action.query
     case "create_agent":
@@ -313,6 +321,8 @@ const WORKING_TITLES = {
   agents: { running: "Listing workers", done: "Listed workers", icon: RiTeamLine },
   remember: { running: "Remembering", done: "Remembered", icon: RiBookmarkLine },
   browser_open: { running: "Opening in the browser", done: "Opened in the browser", icon: RiWindowLine },
+  browser_snapshot: { running: "Reading the page", done: "Read the page", icon: RiWindowLine },
+  browser_act: { running: "Acting on the page", done: "Acted on the page", icon: RiCursorLine },
   screenshot: { running: "Taking a screenshot", done: "Took a screenshot", icon: RiCameraLine },
   computer: { running: "Using the computer", done: "Used the computer", icon: RiComputerLine },
 } as const
@@ -324,6 +334,8 @@ function taskTitles(action: ActionDto): TaskTitles {
     case "agents":
     case "remember":
     case "browser_open":
+    case "browser_snapshot":
+    case "browser_act":
     case "screenshot":
     case "computer":
       return WORKING_TITLES[action.name]
