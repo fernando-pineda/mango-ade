@@ -181,13 +181,32 @@ Mango Apps are self-contained web apps (dashboards, trackers, calculators, small
 |---|---|
 | `app_list` | every app on this machine with its manifest and backend status |
 | `app_get` | one app: manifest, files (`contents`, default true), backend status and build/runtime logs, and saved storage (`storage: true`) |
-| `app_create` | `slug` (lowercase, digits, single hyphens), `name`, optional `description`, `icon` (one emoji), `tags`, `entry` (default `index.html`), and `html` for one file or `files` `[{ path, content, encoding: "utf8" \| "base64" }]` |
-| `app_update` | same metadata fields, `files` to add or replace, `remove` paths, `replace_files: true` to drop everything not given; `background` on both |
+| `app_create` | `slug` (lowercase, digits, single hyphens), `name`, optional `description`, `icon` (one emoji), `tags`, `entry` (default `index.html`), and `html` for one file, `files` `[{ path, content, encoding: "utf8" \| "base64" }]` or `[{ path, source_path }]`, and `source_dir` |
+| `app_update` | same metadata fields, `files` and `source_dir` to add or replace, `remove` paths, `replace_files: true` to drop everything not given; `background` on both |
 | `app_backend_call` | `slug`, `method`, optional `params`: calls the app's Rust backend as the app would |
 | `app_backend_restart` | restarts the backend, or rebuilds it after a failed build |
 | `app_delete` | removes the app with its files, storage and backend |
 
-Rules: an app runs in a sandboxed frame with no network access, no parent access and no build step, so inline or bundle every script, style, font and image with relative paths. Only the entry is served as an HTML document: keep one page and use in-page or hash routing, and load other content as JS, JSON or CSS. Limits: 256 files, 4 MiB per file, 8 MiB per app. An open app reloads by itself after `app_update`; its storage is kept.
+Rules: an app runs in a sandboxed frame with no network access, no parent access and no build step, so inline or bundle every script, style, font and image with relative paths. Only the entry is served as an HTML document: keep one page and use in-page or hash routing, and load other content as JS, JSON or CSS. Limits: 10,000 files and 2 GiB per app, no per-file limit. An open app reloads by itself after `app_update`; its storage is kept.
+
+Publish compiled bundles from disk, never by pasting their bytes into a tool call:
+
+- `source_dir`: absolute path of a folder (for example a Vite `dist/` plus `backend/`); every file becomes an app file with the same relative path, byte for byte. Entries whose name starts with a dot and `node_modules` and `target` folders are skipped; symbolic links and special files are refused. With `app_update`, add `replace_files: true` to make the app match the folder exactly.
+- `files[].source_path`: absolute path of one regular file on disk, instead of `content`.
+- A path given by two sources (`source_dir`, `files`, `html`) is an error, and so is a path both given and listed in `remove`.
+- `app_get` includes contents up to 512 KiB per answer and marks larger files `omitted`.
+
+The same from a shell, for agents and the owner (`MANGO_BOT_ID` attributes the app to the agent):
+
+```bash
+mango app create map --name "Map" --icon 🗺️ --dir ./bundle   # index.html, assets/ and backend/
+mango app update map --file index.html=./dist/index.html
+mango app update map --dir ./bundle --replace-files
+mango app get map --out ./map-export   # every file, byte for byte
+mango app list --json
+mango app backend-call map ping '{}'
+mango app delete map
+```
 
 Inside the app, `window.mango` is ready before your scripts run:
 

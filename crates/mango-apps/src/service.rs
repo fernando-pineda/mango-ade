@@ -133,6 +133,48 @@ impl AppsService {
                 .read(&slug.clone(), move |store| store.file(&slug, &path))
                 .await
                 .map(AppsResponse::File),
+            AppsRequest::FileRange {
+                slug,
+                path,
+                offset,
+                length,
+            } => self
+                .read(&slug.clone(), move |store| {
+                    store.file_range(&slug, &path, offset, length)
+                })
+                .await
+                .map(|(size, generation, data)| AppsResponse::FileRange {
+                    size,
+                    generation,
+                    data,
+                }),
+            AppsRequest::BeginUpload { size } => {
+                let upload = self
+                    .blocking(move |store| store.uploads().begin(size))
+                    .await?;
+                let shared = self.shared.clone();
+                let abandoned = upload.clone();
+                tokio::spawn(async move {
+                    events.closed().await;
+                    shared.store.uploads().discard(&[abandoned]);
+                });
+                Ok(AppsResponse::Upload(upload))
+            }
+            AppsRequest::UploadChunk {
+                upload,
+                offset,
+                data,
+            } => self
+                .blocking(move |store| store.uploads().chunk(&upload, offset, &data))
+                .await
+                .map(|()| AppsResponse::Accepted),
+            AppsRequest::DiscardUploads { uploads } => self
+                .blocking(move |store| {
+                    store.uploads().discard(&uploads);
+                    Ok(())
+                })
+                .await
+                .map(|()| AppsResponse::Accepted),
             AppsRequest::KvList { slug } => self
                 .read(&slug.clone(), move |store| store.kv_list(&slug))
                 .await
@@ -410,6 +452,7 @@ mod tests {
                 entry: None,
                 tags: Vec::new(),
                 files: Vec::new(),
+                uploads: Vec::new(),
                 background: false,
             },
             created_by_bot,

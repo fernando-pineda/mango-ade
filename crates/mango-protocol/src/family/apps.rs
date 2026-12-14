@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::bots::BotId;
+pub use super::bots::MAX_TRANSFER_CHUNK_BYTES;
 use super::bytes_or_base64;
 use super::{Family, FamilyId};
 
@@ -8,16 +9,17 @@ pub enum Apps {}
 
 impl Family for Apps {
     const ID: FamilyId = FamilyId::APPS;
-    const VERSION: u16 = 2;
+    const VERSION: u16 = 3;
     type Request = AppsRequest;
     type Response = AppsResponse;
     type Event = AppsEvent;
 }
 
 pub const MAX_SLUG_LENGTH: usize = 48;
-pub const MAX_FILES: usize = 256;
-pub const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
-pub const MAX_APP_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_FILES: usize = 10_000;
+pub const MAX_PATH_LENGTH: usize = 200;
+pub const MAX_APP_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+pub const MAX_INLINE_BYTES: usize = 2 * MAX_TRANSFER_CHUNK_BYTES;
 pub const MAX_KEY_BYTES: usize = 256;
 pub const MAX_VALUE_BYTES: usize = 256 * 1024;
 pub const MAX_KEYS: usize = 1024;
@@ -76,6 +78,12 @@ impl std::fmt::Debug for AppFile {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppUpload {
+    pub path: String,
+    pub upload: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppFileInfo {
     pub path: String,
     pub bytes: u64,
@@ -90,6 +98,7 @@ pub struct AppDraft {
     pub entry: Option<String>,
     pub tags: Vec<String>,
     pub files: Vec<AppFile>,
+    pub uploads: Vec<AppUpload>,
     pub background: bool,
 }
 
@@ -101,6 +110,7 @@ pub struct AppPatch {
     pub entry: Option<String>,
     pub tags: Option<Vec<String>>,
     pub files: Vec<AppFile>,
+    pub uploads: Vec<AppUpload>,
     pub remove: Vec<String>,
     pub replace_files: bool,
     pub background: Option<bool>,
@@ -168,6 +178,24 @@ pub enum AppsRequest {
     BackendRestart {
         slug: String,
     },
+    BeginUpload {
+        size: u64,
+    },
+    UploadChunk {
+        upload: String,
+        offset: u64,
+        #[serde(with = "bytes_or_base64")]
+        data: Vec<u8>,
+    },
+    DiscardUploads {
+        uploads: Vec<String>,
+    },
+    FileRange {
+        slug: String,
+        path: String,
+        offset: u64,
+        length: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -192,6 +220,14 @@ pub enum AppsResponse {
         runtime: String,
     },
     BackendResult(String),
+    Upload(String),
+    Accepted,
+    FileRange {
+        size: u64,
+        generation: u64,
+        #[serde(with = "bytes_or_base64")]
+        data: Vec<u8>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -290,6 +326,10 @@ mod tests {
                     entry: None,
                     tags: Vec::new(),
                     files: vec![file.clone()],
+                    uploads: vec![AppUpload {
+                        path: "video.mp4".to_owned(),
+                        upload: "u1".to_owned(),
+                    }],
                     background: true,
                 },
                 created_by_bot: Some(BotId(3)),
@@ -403,7 +443,7 @@ mod tests {
     #[test]
     fn apps_wire_tags_stay_stable() {
         assert_eq!(FamilyId::APPS, FamilyId(11));
-        assert_eq!(Apps::VERSION, 2);
+        assert_eq!(Apps::VERSION, 3);
         assert_eq!(postcard::to_allocvec(&AppsRequest::List).unwrap(), [0]);
         assert_eq!(postcard::to_allocvec(&AppsRequest::Watch).unwrap(), [11]);
         assert_eq!(postcard::to_allocvec(&AppsResponse::Watching).unwrap(), [8]);
@@ -414,5 +454,55 @@ mod tests {
             .unwrap(),
             [15, 0]
         );
+    }
+
+    #[test]
+    fn chunked_transfers_are_appended_and_fit_one_frame() {
+        for (request, index) in [
+            (AppsRequest::BeginUpload { size: 1 << 30 }, 16),
+            (
+                AppsRequest::UploadChunk {
+                    upload: "u1".to_owned(),
+                    offset: 4,
+                    data: vec![0, 255],
+                },
+                17,
+            ),
+            (
+                AppsRequest::DiscardUploads {
+                    uploads: vec!["u1".to_owned()],
+                },
+                18,
+            ),
+            (
+                AppsRequest::FileRange {
+                    slug: "a".to_owned(),
+                    path: "video.mp4".to_owned(),
+                    offset: 0,
+                    length: 4,
+                },
+                19,
+            ),
+        ] {
+            assert_eq!(postcard::to_allocvec(&request).unwrap()[0], index);
+            round_trip(&request);
+        }
+        for (response, index) in [
+            (AppsResponse::Upload("u1".to_owned()), 13),
+            (AppsResponse::Accepted, 14),
+            (
+                AppsResponse::FileRange {
+                    size: 9,
+                    generation: 2,
+                    data: vec![3],
+                },
+                15,
+            ),
+        ] {
+            assert_eq!(postcard::to_allocvec(&response).unwrap()[0], index);
+            round_trip(&response);
+        }
+        const { assert!(MAX_INLINE_BYTES + MAX_TRANSFER_CHUNK_BYTES < crate::MAX_FRAME_LENGTH) };
+        const { assert!(MAX_FILES * (MAX_PATH_LENGTH + 16) < crate::MAX_FRAME_LENGTH / 2) };
     }
 }

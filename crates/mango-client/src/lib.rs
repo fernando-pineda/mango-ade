@@ -1,3 +1,5 @@
+pub mod apps;
+
 use std::io;
 use std::marker::PhantomData;
 use std::net::SocketAddr;
