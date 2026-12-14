@@ -2,6 +2,24 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## v2.6.1 (2026-12-13)
+
+### Features
+
+- **bots**: attachments move in 4 MiB chunks instead of one RPC frame (`BeginUpload`, `UploadChunk`, `DiscardUploads`, `AttachmentRange`), so the limits are now 25 MiB per image, 256 MiB per video, 100 MiB per file and 512 MiB per message, with up to 1 GiB of video source before compression; videos up to 256 MiB upload without compression, staged images are stored by reference (`Part::StoredImage`) and stored media downloads by range, with a "Load video" button above 32 MiB (#264)
+- **bots**: ACP prompts inline video, image and binary blocks only within a 20 MiB budget per prompt and always keep the workspace path note; queued messages no longer hold attachment bytes in memory (#264)
+- **bots**: new `browser_flow` tool saves a multi-step browser task for the current site and replays it with new `{{params}}` and no model calls, healing small page changes through multi-signal element fingerprints and stopping with a fresh snapshot when a step no longer matches; flows stay on their own origin and passwords must be params (#263)
+- **bots**: new `browser_network` tool lists the tab's last 50 XHR and fetch requests with credentials redacted, and `browser_fetch` sends a same-origin request with the page's cookies (private, loopback and metadata addresses are refused) (#263)
+- **bots**: new `browser_page_tools` tool lists and calls the WebMCP tools a page offers, and `browser_snapshot` shows them as a `page tools:` line (#263)
+- **bots**: `select`, sliders and `date`/`time`/`datetime-local`/`month` inputs are driven with trusted clicks and keys and verified after input; tab steps now work on macOS; `screenshot` takes `format: "webp"` (lossless) (#263)
+
+### Fixes
+
+- **media**: Mango.app launched from Finder finds ffmpeg and ffprobe in `/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin`, `~/.local/bin` and the Nix profile, and on macOS falls back to the built-in `/usr/bin/avconvert` when ffmpeg is missing (#264)
+- **bots**: element input waits for the document's first paint (at most 500 ms), so the first click on a fresh page is no longer dropped (#263)
+
+Bots protocol is now 22: update the desktop app, the iOS app and every daemon together.
+
 ## v2.6.0 (2026-12-13)
 
 ### Features
