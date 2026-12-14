@@ -610,31 +610,52 @@ mod desktop {
             .map_err(refused)
     }
 
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum HudDock {
+        Left,
+        Center,
+        Right,
+    }
+
+    const HUD_WIDTH: f64 = 560.0;
+    const HUD_HEIGHT: f64 = 68.0;
+    const HUD_MARGIN: f64 = 16.0;
+    const HUD_TOP: f64 = 36.0;
+
+    fn hud_position(monitor: &tauri::Monitor, edge: HudDock) -> (f64, f64) {
+        let scale = monitor.scale_factor();
+        let left = f64::from(monitor.position().x) / scale;
+        let width = f64::from(monitor.size().width) / scale;
+        let x = match edge {
+            HudDock::Left => left + HUD_MARGIN,
+            HudDock::Center => left + (width - HUD_WIDTH) / 2.0,
+            HudDock::Right => left + width - HUD_WIDTH - HUD_MARGIN,
+        };
+        (x, f64::from(monitor.position().y) / scale + HUD_TOP)
+    }
+
     #[tauri::command]
     pub fn live_control_open_hud(app: AppHandle) -> Result<(), CommandError> {
         if let Some(window) = app.get_webview_window(HUD_LABEL) {
             window.show().map_err(refused)?;
             return window.set_focus().map_err(refused);
         }
-        let (width, height) = (460.0, 68.0);
-        let x = app
+        let (x, y) = app
             .primary_monitor()
             .ok()
             .flatten()
-            .map(|monitor| {
-                let scale = monitor.scale_factor();
-                f64::from(monitor.position().x) / scale
-                    + (f64::from(monitor.size().width) / scale - width) / 2.0
-            })
-            .unwrap_or(400.0);
+            .map_or((400.0, HUD_TOP), |monitor| {
+                hud_position(&monitor, HudDock::Center)
+            });
         WebviewWindowBuilder::new(
             &app,
             HUD_LABEL,
             WebviewUrl::App("index.html?window=live-control-hud".into()),
         )
         .title("Live Control")
-        .inner_size(width, height)
-        .position(x, 36.0)
+        .inner_size(HUD_WIDTH, HUD_HEIGHT)
+        .position(x, y)
         .decorations(false)
         .transparent(true)
         .shadow(false)
@@ -646,6 +667,23 @@ mod desktop {
         .build()
         .map(|_| ())
         .map_err(refused)
+    }
+
+    #[tauri::command]
+    pub fn live_control_dock_hud(app: AppHandle, edge: HudDock) -> Result<(), CommandError> {
+        let window = app
+            .get_webview_window(HUD_LABEL)
+            .ok_or_else(|| refused("The Live Control HUD is closed"))?;
+        let monitor = window
+            .current_monitor()
+            .ok()
+            .flatten()
+            .or_else(|| app.primary_monitor().ok().flatten())
+            .ok_or_else(|| refused("No display for the HUD"))?;
+        let (x, y) = hud_position(&monitor, edge);
+        window
+            .set_position(tauri::LogicalPosition::new(x, y))
+            .map_err(refused)
     }
 
     #[tauri::command]
@@ -761,6 +799,7 @@ mod mobile {
         live_control_voice_models,
         live_control_download_voice_model,
         live_control_open_hud,
+        live_control_dock_hud,
         live_control_close_hud,
     );
 }
