@@ -51,3 +51,13 @@ describe("shortcuts on a display", () => {
     expect(actionOn("control", { ...NONE, key: "=", ctrlKey: true }, false)).toBeNull()
   })
 })
+
+describe("Live Control shortcut", () => {
+  it("opens with Cmd+Shift+Space on macOS and Ctrl+Shift+Space on Linux, also from other surfaces", () => {
+    expect(actionFor({ ...NONE, key: " ", metaKey: true, shiftKey: true }, true)).toEqual({ kind: "liveControl" })
+    expect(actionFor({ ...NONE, key: " ", ctrlKey: true, shiftKey: true }, false)).toEqual({ kind: "liveControl" })
+    expect(actionFor({ ...NONE, key: " ", metaKey: true }, true)).toBeNull()
+    expect(actionOn("live", { ...NONE, key: " ", metaKey: true, shiftKey: true }, true)).toEqual({ kind: "liveControl" })
+    expect(actionOn("live", { ...NONE, key: "d", metaKey: true }, true)).toBeNull()
+  })
+})

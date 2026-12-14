@@ -8,6 +8,7 @@ export type Action =
   | { kind: "focus"; direction: Direction }
   | { kind: "zoom" }
   | { kind: "appZoom"; change: ZoomChange }
+  | { kind: "liveControl" }
 
 type Keys = Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "shiftKey" | "altKey">
 
@@ -44,16 +45,19 @@ export function actionFor(keys: Keys, mac: boolean): Action | null {
   if (key === "k" && !refine && !(mac && option)) return { kind: "palette" }
   if (key === "d" && !(mac && option)) return { kind: "split", edge: refine ? "down" : "right" }
   if (key === "Enter" && refine && !(mac && option)) return { kind: "zoom" }
+  if (key === " " && keys.shiftKey && !option) return { kind: "liveControl" }
   return null
 }
 
-export type Surface = "terminals" | "display" | "bot" | "control"
+export type Surface = "terminals" | "display" | "bot" | "control" | "live"
 
 export function actionOn(surface: Surface, keys: Keys, mac: boolean): Action | null {
   if (surface === "control") return null
   const action = actionFor(keys, mac)
-  if (surface !== "terminals" && action && action.kind !== "palette" && action.kind !== "appZoom") return null
+  if (surface !== "terminals" && action && action.kind !== "palette" && action.kind !== "appZoom" && action.kind !== "liveControl") return null
   return action
 }
 
 export const PALETTE_SHORTCUT = IS_MAC ? "⌘K" : "Ctrl+Shift+K"
+
+export const LIVE_SHORTCUT = IS_MAC ? "⌘⇧Space" : "Ctrl+Shift+Space"

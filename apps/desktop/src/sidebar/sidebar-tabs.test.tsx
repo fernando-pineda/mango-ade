@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it } from "vitest"
 import { shownBotStore } from "@/bots/store"
 import { agentsViewStore, toggleView, viewStore } from "@/state/view"
 
-import { SidebarTabs, selectSidebarTab, sidebarTab, thumbOffset, thumbWidth } from "./sidebar-tabs"
+import { SidebarTabs, selectSidebarTab, sidebarTab, sidebarTabs, thumbOffset, thumbWidth } from "./sidebar-tabs"
 
 beforeEach(() => {
   shownBotStore.set(null)
@@ -13,9 +13,9 @@ beforeEach(() => {
 })
 
 describe("sidebar tabs", () => {
-  it("renders Agents, Tasks, Apps and Design in that order", () => {
+  it("renders Agents, Tasks, Apps, Design and Live Control in that order", () => {
     const html = renderToStaticMarkup(<SidebarTabs />)
-    const order = ["agents", "tasks", "apps", "design"].map((tab) => html.indexOf(`data-sidebar-tab="${tab}"`))
+    const order = ["agents", "tasks", "apps", "design", "live"].map((tab) => html.indexOf(`data-sidebar-tab="${tab}"`))
     expect(order.every((index) => index >= 0)).toBe(true)
     expect(order).toEqual([...order].sort((left, right) => left - right))
   })
@@ -27,6 +27,7 @@ describe("sidebar tabs", () => {
       ["tasks", "Tasks"],
       ["apps", "Apps"],
       ["design", "Design"],
+      ["live", "Live Control"],
     ] as const) {
       expect(html).toMatch(new RegExp(`<button(?=[^>]*data-sidebar-tab="${tab}")(?=[^>]*aria-label="${label}")(?=[^>]*title="${label}")[^>]*>`))
       expect(html).not.toContain(`>${label}<`)
@@ -40,6 +41,12 @@ describe("sidebar tabs", () => {
     expect(sidebarTab("tasks")).toBe("tasks")
     expect(sidebarTab("apps")).toBe("apps")
     expect(sidebarTab("design")).toBe("design")
+    expect(sidebarTab("live-control")).toBe("live")
+  })
+
+  it("leaves Live Control out on mobile", () => {
+    expect(sidebarTabs(true).map((tab) => tab.id)).toEqual(["agents", "tasks", "apps", "design"])
+    expect(sidebarTabs(false).map((tab) => tab.id)).toContain("live")
   })
 
   it("switches the view per tab and keeps the current one on a repeated pick", () => {
