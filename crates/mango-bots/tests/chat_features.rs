@@ -11,10 +11,10 @@ use mango_bots::{
 };
 use mango_client::Client;
 use mango_protocol::bots::{
-    Action, BotEvent, BotId, BotSettings, Bots, BotsRequest, BotsResponse, ChatMessage,
-    ComponentProp, CustomComponentSpec, Feedback, GenerationStatus, ImageGeneration, MediaKind,
-    MediaSource, Outcome, Part, PropKind, Role, UiChartKind, UiComponent, UiMedia, UiNumber,
-    UiOption, UiPlace, UiQuestion, UiSelect, UiSeries,
+    Action, BotEvent, BotId, BotSettings, Bots, BotsRequest, BotsResponse, BrowserStep,
+    ChatMessage, ComponentProp, CustomComponentSpec, Feedback, GenerationStatus, ImageFormat,
+    ImageGeneration, MediaKind, MediaSource, Outcome, Part, PropKind, Role, UiChartKind,
+    UiComponent, UiMedia, UiNumber, UiOption, UiPlace, UiQuestion, UiSelect, UiSeries,
 };
 use serde_json::{Value, json};
 use support::{Daemon, FakeAgent, FakeHost};
@@ -95,6 +95,62 @@ fn image(source: MediaSource) -> Action {
             caption: None,
         },
     })
+}
+
+#[tokio::test]
+async fn browser_tools_answer_with_page_state_and_refuse_private_addresses() {
+    let (dir, daemon, _host) = start("browser", Duration::from_secs(3600)).await;
+    let bot = daemon.create_bot("Surfer").await;
+
+    let opened = daemon
+        .act(bot, Action::Browse("https://93.184.215.14".to_owned()))
+        .await;
+    assert_eq!(
+        said(&opened),
+        "opened\npage: Example | https://example.com/ diff=false"
+    );
+    let changes = daemon
+        .act(bot, Action::BrowserSnapshot { diff: true })
+        .await;
+    assert_eq!(
+        said(&changes),
+        "page: Example | https://example.com/ diff=true"
+    );
+    let refused = daemon
+        .act(
+            bot,
+            Action::BrowserAct(vec![BrowserStep::Navigate {
+                url: "http://127.0.0.1:8080/".to_owned(),
+            }]),
+        )
+        .await;
+    assert!(
+        matches!(&refused, Outcome::Failed(reason) if reason.contains("cannot be opened")),
+        "{refused:?}"
+    );
+    let acted = daemon
+        .act(
+            bot,
+            Action::BrowserAct(vec![BrowserStep::TabNew {
+                url: Some("https://93.184.215.14".to_owned()),
+            }]),
+        )
+        .await;
+    assert_eq!(
+        said(&acted),
+        r#"done: [TabNew { url: Some("https://93.184.215.14/") }]"#
+    );
+    let picture = daemon.act(bot, Action::Capture(ImageFormat::Jpeg)).await;
+    assert_eq!(
+        picture,
+        Outcome::Picture {
+            format: ImageFormat::Jpeg,
+            data: b"image/jpeg".to_vec(),
+        }
+    );
+
+    daemon.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test]
@@ -474,7 +530,7 @@ fn render_custom(slug: &str, data: &Value) -> Action {
 fn said(outcome: &Outcome) -> &str {
     match outcome {
         Outcome::Text(text) | Outcome::Failed(text) => text,
-        Outcome::Image { .. } => "",
+        Outcome::Image { .. } | Outcome::Picture { .. } => "",
     }
 }
 

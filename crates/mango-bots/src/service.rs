@@ -14,12 +14,13 @@ use chrono::Local;
 use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, SendError, Service, random_hex};
 use mango_protocol::bots::{
     Action, Avatar, BlockingPrompt, Bot, BotEvent, BotFile, BotId, BotImage, BotSettings, BotSpec,
-    BotVideo, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage, Computer, CustomComponent,
-    CustomComponentSpec, Feedback, GeneratedImage, GenerationStatus, ImageGeneration, Key,
-    KeysSent, ListedBot, Login, MAX_SENT_KEYS, MediaKind, MediaSource, Outcome, Part, PeerBot,
-    PromptKind, Provider, ProviderStatus, QueuedMessage, Role, Schedule, ScheduledTask,
-    ScheduledTaskSpec, SessionOptions, TaskRunStatus, UiChartKind, UiComponent, UiMedia, UiNumber,
-    UiPlace, WorkTask, WorkTaskPatch, WorkTaskPriority, WorkTaskSpec, WorkTaskStatus, present,
+    BotVideo, Bots, BotsError, BotsRequest, BotsResponse, BrowserStep, ChatMessage, Computer,
+    CustomComponent, CustomComponentSpec, Feedback, GeneratedImage, GenerationStatus, ImageFormat,
+    ImageGeneration, Key, KeysSent, ListedBot, Login, MAX_SENT_KEYS, MediaKind, MediaSource,
+    Outcome, Part, PeerBot, PromptKind, Provider, ProviderStatus, QueuedMessage, Role, Schedule,
+    ScheduledTask, ScheduledTaskSpec, SessionOptions, TaskRunStatus, UiChartKind, UiComponent,
+    UiMedia, UiNumber, UiPlace, WorkTask, WorkTaskPatch, WorkTaskPriority, WorkTaskSpec,
+    WorkTaskStatus, present,
 };
 use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
 use serde::Deserialize;
@@ -223,7 +224,22 @@ pub trait Host: Send + Sync + 'static {
         async { None }
     }
     fn browse(&self, bot: BotId, url: &str) -> impl Future<Output = Result<(), String>> + Send;
+    fn browser_snapshot(
+        &self,
+        bot: BotId,
+        diff: bool,
+    ) -> impl Future<Output = Result<String, String>> + Send;
+    fn browser_act(
+        &self,
+        bot: BotId,
+        steps: Vec<BrowserStep>,
+    ) -> impl Future<Output = Result<String, String>> + Send;
     fn screenshot(&self, bot: BotId) -> impl Future<Output = Result<Vec<u8>, String>> + Send;
+    fn capture(
+        &self,
+        bot: BotId,
+        format: ImageFormat,
+    ) -> impl Future<Output = Result<Vec<u8>, String>> + Send;
     fn open_screen(
         &self,
         bot: BotId,
@@ -687,7 +703,9 @@ impl Turn {
 
     fn end_tool(&self, call: u64, outcome: &Outcome) {
         let stored = match outcome {
-            Outcome::Image { .. } => Outcome::Text("screenshot taken".to_owned()),
+            Outcome::Image { .. } | Outcome::Picture { .. } => {
+                Outcome::Text("screenshot taken".to_owned())
+            }
             outcome => outcome.clone(),
         };
         let mut log = lock(&self.log);
@@ -4358,11 +4376,39 @@ impl<H: Host> Shared<H> {
             Action::Browse(url) => {
                 let url = public_web_address(&url).await?;
                 self.host.browse(bot, url.as_str()).await?;
-                done("opened")
+                let page = self
+                    .host
+                    .browser_snapshot(bot, false)
+                    .await
+                    .unwrap_or_else(|error| format!("no page snapshot: {error}"));
+                done(&format!("opened\n{page}"))
             }
             Action::Screenshot => Ok(Outcome::Image {
                 png: self.host.screenshot(bot).await?,
             }),
+            Action::Capture(format) => Ok(Outcome::Picture {
+                format,
+                data: self.host.capture(bot, format).await?,
+            }),
+            Action::BrowserSnapshot { diff } => self
+                .host
+                .browser_snapshot(bot, diff)
+                .await
+                .map(Outcome::Text),
+            Action::BrowserAct(mut steps) => {
+                for (index, step) in steps.iter_mut().enumerate() {
+                    let label = step.label();
+                    if let BrowserStep::Navigate { url } | BrowserStep::TabNew { url: Some(url) } =
+                        step
+                    {
+                        *url = public_web_address(url)
+                            .await
+                            .map_err(|error| format!("step {} ({label}): {error}", index + 1))?
+                            .to_string();
+                    }
+                }
+                self.host.browser_act(bot, steps).await.map(Outcome::Text)
+            }
             Action::Computer(action) => {
                 self.host.computer(bot, action).await?;
                 done("done")

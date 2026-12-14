@@ -192,6 +192,12 @@ fn alias(name: &str) -> Option<RawKeysym> {
         "super" | "cmd" | "win" => key::Super_L,
         "enter" => key::Return,
         "esc" => key::Escape,
+        "arrowup" => key::Up,
+        "arrowdown" => key::Down,
+        "arrowleft" => key::Left,
+        "arrowright" => key::Right,
+        "pageup" => key::Page_Up,
+        "pagedown" => key::Page_Down,
         _ => return None,
     })
 }

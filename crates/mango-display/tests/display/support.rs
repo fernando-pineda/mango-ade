@@ -324,19 +324,6 @@ impl Harness {
         false
     }
 
-    pub async fn has_driver_stack(&mut self) -> bool {
-        if !self.has_stack(true).await {
-            return false;
-        }
-        let report = self.doctor().await;
-        if *check(&report, "bun") == Check::Ok {
-            return true;
-        }
-        assert!(std::env::var_os("CI").is_some(), "bun missing: {report:?}");
-        eprintln!("skipping, bun missing on CI: {report:?}");
-        false
-    }
-
     pub async fn watch(&self, target: Target) -> Watcher {
         self.watch_tab(target, None).await
     }
@@ -708,6 +695,10 @@ field.addEventListener('input', () => report('input', field.value));
 
 impl TestPage {
     pub async fn serve() -> Self {
+        Self::serve_html(PAGE).await
+    }
+
+    pub async fn serve_html(page: &'static str) -> Self {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
         let (sender, events) = mpsc::unbounded_channel();
@@ -720,6 +711,9 @@ impl TestPage {
                     let read = stream.read(&mut buffer).await.unwrap_or(0);
                     let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
                     let path = request.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                    if path.starts_with("/hang") {
+                        std::future::pending::<()>().await;
+                    }
                     let (status, body) = match path.strip_prefix("/event?") {
                         Some(query) => {
                             let fields = parse_query(query);
@@ -728,7 +722,7 @@ impl TestPage {
                                 .unwrap();
                             ("204 No Content", "")
                         }
-                        None if path.starts_with("/?") || path == "/" => ("200 OK", PAGE),
+                        None if path.starts_with("/?") || path == "/" => ("200 OK", page),
                         None => ("404 Not Found", ""),
                     };
                     let response = format!(

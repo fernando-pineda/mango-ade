@@ -6,21 +6,23 @@ use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
 use std::time::Duration;
 
 use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, SendError, Service};
-use mango_protocol::bots::BotId;
+use mango_protocol::bots::{BotId, BrowserStep, ImageFormat};
 use mango_protocol::session::{SessionId, TimelineEvent};
 use tokio::sync::broadcast::{self, error::RecvError};
-use tokio::sync::{Mutex, MutexGuard, Notify, mpsc, watch};
+use tokio::sync::{MappedMutexGuard, Mutex, MutexGuard, Notify, mpsc, watch};
 use tokio::time::Instant;
 
 use crate::action;
-use crate::control::Control;
+use crate::browser::{Browser, Look};
 #[cfg(target_os = "linux")]
-use crate::driver::{self, Driver};
+use crate::chrome;
+use crate::control::Control;
 use crate::family::{
     Action, ActionOutput, Display, DisplayError, DisplayEvent, DisplayInfo, DisplayRequest,
     DisplayResponse, DoctorReport, OwnerInput, PageInfo, TabId, Target, VideoFrame, WatchId,
 };
 use crate::files;
+use crate::shot::{self, Shot};
 use crate::stack::{Backend, Stack};
 use crate::state::{Record, State};
 use crate::timeline::{describe, opened};
@@ -30,8 +32,6 @@ use crate::video::{SharedFrame, Subscription, Video};
 const DISPOSABLE_PROFILE: &str = "chrome-profile";
 const OWNER_PROFILE: &str = "owner-profile";
 const BOT_PROFILE: &str = "browser-profile";
-#[cfg(target_os = "linux")]
-const DRIVER_DIR: &str = "browser-driver";
 const NEW_TAB: &str = "chrome://newtab/";
 const MAX_PROFILE_NAME: usize = 64;
 const CHROME_REOPEN_GUARD: Duration = Duration::from_secs(5);
@@ -57,8 +57,6 @@ struct Inner {
     doctor: Mutex<()>,
     timeline: mpsc::UnboundedSender<(SessionId, TimelineEvent)>,
     browser_opened: mpsc::UnboundedSender<SessionId>,
-    #[cfg(target_os = "linux")]
-    driver: Driver,
 }
 
 #[derive(Default)]
@@ -79,6 +77,12 @@ struct Live {
     chrome_reopened_at: StdMutex<Option<Instant>>,
     is_chrome_left_closed: AtomicBool,
     is_chrome_watched: AtomicBool,
+    browser: Mutex<Option<Attached>>,
+}
+
+struct Attached {
+    key: String,
+    browser: Browser,
 }
 
 impl DisplayService {
@@ -93,8 +97,6 @@ impl DisplayService {
         files::create_private_dir(&state_dir)?;
         let state = State::load_or_create(&state_dir)?;
         let inner = Arc::new(Inner {
-            #[cfg(target_os = "linux")]
-            driver: Driver::new(state_dir.join(DRIVER_DIR)),
             state_dir,
             bot_profiles,
             backend: Backend::new(&state.instance),
@@ -218,26 +220,73 @@ impl DisplayService {
 
     #[cfg(target_os = "linux")]
     async fn drive(&self, live: &Arc<Live>, url: &str) -> Result<bool, DisplayError> {
-        let bun = match self.inner.driver.ready().await {
-            Ok(bun) => bun,
-            Err(error) => return Ok(without_driver(live.target, error)),
-        };
-        let endpoint = {
+        {
             let _starting = live.chrome_start.lock().await;
             live.is_chrome_left_closed.store(false, Ordering::SeqCst);
             let profile_dir = self.inner.chrome_profile(live).await;
             live.open_browser_tab(&profile_dir, None, "about:blank")
                 .await?;
             self.inner.watch_chrome(live);
-            driver::endpoint(&profile_dir)
-        };
-        let Some(endpoint) = endpoint else {
-            return Ok(false);
-        };
+        }
         drop(live.control.agent_input().await);
-        match self.inner.driver.goto(&bun, &endpoint, url).await {
-            Err(error @ DisplayError::Unavailable(_)) => Ok(without_driver(live.target, error)),
-            driven => driven.map(|()| true),
+        let mut browser = match self.inner.browser(live).await {
+            Ok(browser) => browser,
+            Err(error @ DisplayError::Unavailable(_)) => {
+                return Ok(without_devtools(live.target, error));
+            }
+            Err(error) => return Err(error),
+        };
+        browser.navigate(url).await.map(|()| true)
+    }
+
+    pub async fn browser_snapshot(
+        &self,
+        target: Target,
+        look: Look,
+    ) -> Result<String, DisplayError> {
+        let live = self.inner.opened(target).await?;
+        let _busy = live.busy();
+        let mut browser = self.inner.browser(&live).await?;
+        browser.snapshot(look).await
+    }
+
+    pub async fn browser_act(
+        &self,
+        target: Target,
+        steps: &[BrowserStep],
+    ) -> Result<String, String> {
+        let live = self
+            .inner
+            .opened(target)
+            .await
+            .map_err(|error| error.to_string())?;
+        let _busy = live.busy();
+        let mut browser = self
+            .inner
+            .browser(&live)
+            .await
+            .map_err(|error| error.to_string())?;
+        browser.act(steps, &live.control).await
+    }
+
+    pub async fn shot_scale(&self, target: Target) -> Result<f64, DisplayError> {
+        let live = self.inner.display(target).await?;
+        let (width, height) = live.stack.size().await?;
+        Ok(shot::scale(width.into(), height.into()))
+    }
+
+    pub async fn shot(&self, target: Target, format: ImageFormat) -> Result<Shot, DisplayError> {
+        match self.act(target, Action::Screenshot).await? {
+            ActionOutput::Screenshot(screenshot) => {
+                tokio::task::spawn_blocking(move || shot::encode(&screenshot.png, format))
+                    .await
+                    .map_err(|error| {
+                        DisplayError::Failed(format!("screenshot not encoded: {error}"))
+                    })?
+            }
+            other => Err(DisplayError::Failed(format!(
+                "the display answered {other:?} to a screenshot"
+            ))),
         }
     }
 
@@ -564,6 +613,72 @@ impl Inner {
         self.watch_idle(&live);
         self.watch_exit(&live);
         Ok(live)
+    }
+
+    async fn opened(&self, target: Target) -> Result<Arc<Live>, DisplayError> {
+        self.settled(target)
+            .await
+            .displays
+            .get(&target)
+            .cloned()
+            .ok_or(DisplayError::NotOpen(target))
+    }
+
+    async fn browser<'a>(
+        &self,
+        live: &'a Live,
+    ) -> Result<MappedMutexGuard<'a, Browser>, DisplayError> {
+        let mut slot = live.browser.lock().await;
+        self.attach_devtools(live, &mut slot).await?;
+        MutexGuard::try_map(slot, |slot| {
+            slot.as_mut().map(|attached| &mut attached.browser)
+        })
+        .map_err(|_| DisplayError::Unavailable("the browser is not open".to_owned()))
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn attach_devtools(
+        &self,
+        live: &Live,
+        slot: &mut Option<Attached>,
+    ) -> Result<(), DisplayError> {
+        let profile = self.chrome_profile(live).await;
+        let endpoint = chrome::endpoint(&profile).ok_or_else(|| {
+            DisplayError::Unavailable("the browser is not open; call browser_open first".to_owned())
+        })?;
+        if let Some(attached) = slot.as_ref()
+            && attached.key == endpoint
+            && attached.browser.is_alive().await
+        {
+            return Ok(());
+        }
+        *slot = None;
+        let browser = Browser::connect(&endpoint).await?;
+        *slot = Some(Attached {
+            key: endpoint,
+            browser,
+        });
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    async fn attach_devtools(
+        &self,
+        live: &Live,
+        slot: &mut Option<Attached>,
+    ) -> Result<(), DisplayError> {
+        let page = live.stack.devtools_page()?;
+        if let Some(attached) = slot.as_ref()
+            && attached.key == page.target_id
+            && attached.browser.is_alive().await
+        {
+            return Ok(());
+        }
+        *slot = Some(Attached {
+            key: page.target_id.clone(),
+            browser: Browser::new(page, false),
+        });
+        Ok(())
     }
 
     async fn hold_profile(&self, name: String, target: Target) -> Result<PathBuf, DisplayError> {
@@ -927,6 +1042,7 @@ impl Live {
             chrome_reopened_at: StdMutex::new(None),
             is_chrome_left_closed: AtomicBool::new(false),
             is_chrome_watched: AtomicBool::new(false),
+            browser: Mutex::new(None),
         }
     }
 
@@ -1019,8 +1135,8 @@ pub(crate) fn clean_page_title(raw: &str) -> String {
 }
 
 #[cfg(target_os = "linux")]
-fn without_driver(target: Target, error: DisplayError) -> bool {
-    eprintln!("{target:?} opens URLs without Playwright: {error}");
+fn without_devtools(target: Target, error: DisplayError) -> bool {
+    eprintln!("{target:?} opens URLs without DevTools: {error}");
     false
 }
 

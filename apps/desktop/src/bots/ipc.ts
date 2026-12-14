@@ -74,6 +74,8 @@ const actionSchema = v.variant("name", [
   v.object({ name: v.literal("remember"), text: v.string() }),
   v.object({ name: v.literal("forget"), number: v.number() }),
   v.object({ name: v.literal("browser_open"), url: v.string() }),
+  v.object({ name: v.literal("browser_snapshot"), diff: v.boolean() }),
+  v.object({ name: v.literal("browser_act"), summary: v.string() }),
   v.object({ name: v.literal("screenshot") }),
   v.object({ name: v.literal("computer"), summary: v.string() }),
   v.object({ name: v.literal("web_search"), query: v.string(), max_results: v.number() }),

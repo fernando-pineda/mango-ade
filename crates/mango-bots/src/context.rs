@@ -157,7 +157,11 @@ pub(crate) fn system_prompt(bot: &Bot, private: &Path, generative_ui: bool) -> S
          web_search, read public web pages with web_fetch, discover and message other bots \
          across this machine and connected peer machines (bots, message_bot), keep a memory \
          (remember, forget), drive your own browser display directly (open pages with \
-         browser_open, interact with them through computer, capture them with screenshot), show \
+         browser_open, which answers with the page and its elements as refs such as e12; read \
+         the page with browser_snapshot, where diff: true lists only what changed; act with \
+         browser_act, one call that runs a batch of steps such as fill, select, click, press, \
+         wait and extract and answers with what changed; use screenshot and computer only for \
+         canvas, PDFs, CAPTCHAs and visual checks), show \
          generative UI components in the chat (render_ui), use the knowledge tools \
          (knowledge_for, knowledge_search, knowledge_get, knowledge_save), and manage your \
          scheduled tasks (schedule_list, schedule_create, schedule_update, schedule_delete, \
@@ -1585,6 +1589,8 @@ mod tests {
             "web_search",
             "web_fetch",
             "browser_open",
+            "browser_snapshot",
+            "browser_act",
             "screenshot",
             "computer",
             "render_ui",
@@ -1684,7 +1690,7 @@ mod tests {
         let prompt = system_prompt(&ops_bot(""), Path::new("/state/7"), true);
         assert!(
             prompt.contains(
-                "drive your own browser display directly (open pages with browser_open, interact with them through computer, capture them with screenshot)"
+                "act with browser_act, one call that runs a batch of steps such as fill, select, click, press, wait and extract and answers with what changed; use screenshot and computer only for canvas, PDFs, CAPTCHAs and visual checks"
             ),
             "{prompt}"
         );

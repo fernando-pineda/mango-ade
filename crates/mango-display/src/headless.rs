@@ -379,6 +379,12 @@ impl Stack {
         }
     }
 
+    pub fn devtools_page(&self) -> Result<Page, DisplayError> {
+        self.current.page.borrow().clone().ok_or_else(|| {
+            DisplayError::Unavailable("the browser is not open; call browser_open first".to_owned())
+        })
+    }
+
     pub async fn has_browser(&self) -> Result<bool, DisplayError> {
         Ok(self.instance.lock().await.is_some())
     }

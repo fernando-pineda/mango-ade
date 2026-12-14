@@ -7,7 +7,6 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 use x11rb::protocol::xproto::Window;
 
-use crate::driver;
 use crate::family::DisplayError;
 use crate::files::{self, failed};
 use crate::systemd::Slice;
@@ -20,6 +19,8 @@ const POLL: Duration = Duration::from_millis(100);
 const PREVIOUS_EXIT_TIMEOUT: Duration = Duration::from_secs(10);
 const LOG: &str = "chrome.log";
 const SINGLETON_LOCK: &str = "SingletonLock";
+const ACTIVE_PORT: &str = "DevToolsActivePort";
+const ENDPOINT_TIMEOUT: Duration = Duration::from_secs(10);
 const DEBUGGING: [&str; 3] = [
     "--remote-debugging-port=0",
     "--disable-blink-features=AutomationControlled",
@@ -56,7 +57,7 @@ pub async fn open(
     if before.is_empty() {
         wait_for_previous_exit(profile).await;
         if launch.debugging {
-            driver::forget_endpoint(profile)?;
+            forget_endpoint(profile)?;
         }
     }
     let (width, height) = on_screen(&launch.screen, |screen| {
@@ -131,7 +132,7 @@ pub async fn open(
         .await?;
         if let Some(window) = found {
             if launch.debugging && before.is_empty() {
-                driver::wait_for_endpoint(profile).await;
+                wait_for_endpoint(profile).await;
             }
             return Ok(Some(window));
         }
@@ -142,6 +143,29 @@ pub async fn open(
         START_TIMEOUT.as_secs(),
         files::log_tail(&log_path)
     )))
+}
+
+pub fn endpoint(profile: &Path) -> Option<String> {
+    let active = std::fs::read_to_string(profile.join(ACTIVE_PORT)).ok()?;
+    let mut lines = active.lines();
+    let port: u16 = lines.next()?.parse().ok()?;
+    let path = lines.next()?;
+    Some(format!("ws://127.0.0.1:{port}{path}"))
+}
+
+fn forget_endpoint(profile: &Path) -> Result<(), DisplayError> {
+    let path = profile.join(ACTIVE_PORT);
+    match std::fs::remove_file(&path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(failed(&path, error)),
+        _ => Ok(()),
+    }
+}
+
+async fn wait_for_endpoint(profile: &Path) {
+    let deadline = Instant::now() + ENDPOINT_TIMEOUT;
+    while endpoint(profile).is_none() && Instant::now() < deadline {
+        tokio::time::sleep(POLL).await;
+    }
 }
 
 async fn wait_for_previous_exit(profile: &Path) {

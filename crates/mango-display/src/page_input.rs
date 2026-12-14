@@ -9,9 +9,10 @@ use xkeysym::{Keysym, key};
 
 use crate::action::validate;
 use crate::cdp::Cdp;
+#[cfg(target_os = "macos")]
+use crate::family::OwnerInput;
 use crate::family::{
-    Action, ActionOutput, Click, DisplayError, OwnerInput, Point, PointerButton, Screenshot,
-    ScrollDirection,
+    Action, ActionOutput, Click, DisplayError, Point, PointerButton, Screenshot, ScrollDirection,
 };
 use crate::keys::parse_combo;
 
@@ -41,6 +42,7 @@ struct PointerState {
     buttons: u32,
 }
 
+#[cfg(target_os = "macos")]
 #[derive(Clone, Default)]
 pub struct Pressed {
     keys: Vec<Keysym>,
@@ -268,6 +270,7 @@ pub async fn perform(
     Ok(ActionOutput::Done)
 }
 
+#[cfg(target_os = "macos")]
 pub async fn owner(
     page: &Page,
     pointer: &Pointer,
@@ -324,6 +327,7 @@ pub async fn owner(
     Ok(pressed)
 }
 
+#[cfg(target_os = "macos")]
 pub async fn release_all(
     page: &Page,
     pointer: &Pointer,
@@ -349,6 +353,7 @@ pub async fn release_all(
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
 impl Pressed {
     fn modifiers(&self) -> u32 {
         self.keys
@@ -376,20 +381,19 @@ async fn press(
         move_to(page, pointer, at, 0, modifiers).await?;
     }
     let at = pointer.get();
+    let mut sent = Vec::new();
     for clicks in 1..=count {
-        page.mouse(
+        sent.push(page.mouse(
             "mousePressed",
             at,
             Some(button),
             button_bit(button),
             clicks,
             modifiers,
-        )
-        .await?;
-        page.mouse("mouseReleased", at, Some(button), 0, clicks, modifiers)
-            .await?;
+        ));
+        sent.push(page.mouse("mouseReleased", at, Some(button), 0, clicks, modifiers));
     }
-    Ok(())
+    futures_util::future::try_join_all(sent).await.map(drop)
 }
 
 async fn drag(
@@ -506,6 +510,7 @@ async fn type_text(page: &Page, text: &str) -> Result<(), DisplayError> {
     insert(page, &mut run).await
 }
 
+#[cfg(target_os = "macos")]
 async fn insert_text(page: &Page, text: &str) -> Result<(), DisplayError> {
     if text.is_empty() {
         return Ok(());

@@ -2,7 +2,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use mango_bots::{BotNotification, BotNotificationKind, Host, NewWorker, PeerSender};
-use mango_protocol::bots::{BlockingPrompt, BotId, Computer, Key, KeysSent, PeerBot, PromptKind};
+use mango_protocol::bots::{
+    BlockingPrompt, BotId, BrowserStep, Computer, ImageFormat, Key, KeysSent, PeerBot, PromptKind,
+};
 use mango_protocol::session::SessionError;
 use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
 use mango_push::{BotPushEvent, BotPushNotification, PushService};
@@ -135,8 +137,20 @@ impl<I: IdentitySource> Host for BotHost<I> {
         self.displays.browse(bot, url).await
     }
 
+    async fn browser_snapshot(&self, bot: BotId, diff: bool) -> Result<String, String> {
+        self.displays.browser_snapshot(bot, diff).await
+    }
+
+    async fn browser_act(&self, bot: BotId, steps: Vec<BrowserStep>) -> Result<String, String> {
+        self.displays.browser_act(bot, steps).await
+    }
+
     async fn screenshot(&self, bot: BotId) -> Result<Vec<u8>, String> {
         self.displays.screenshot(bot).await
+    }
+
+    async fn capture(&self, bot: BotId, format: ImageFormat) -> Result<Vec<u8>, String> {
+        self.displays.capture(bot, format).await
     }
 
     async fn open_screen(&self, bot: BotId) -> Result<Option<Vec<u8>>, String> {

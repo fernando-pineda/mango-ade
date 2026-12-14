@@ -2,6 +2,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use mango_client::Client;
+use mango_display::Look;
 use mango_display::family::{
     Action, ActionOutput, Display, DisplayError, DisplayEvent, DisplayRequest, DisplayResponse,
     OwnerInput, Point, PointerButton, ScrollDirection, Target, VideoFrame, WatchId,
@@ -9,9 +10,10 @@ use mango_display::family::{
 
 use crate::browser::{BODY, FIELD, click, open_page};
 use crate::support::{
-    Harness, IDLE_NEVER, TempDir, TestPage, Watcher, agent, cgroup_of, encoders_in, pids_in,
+    Harness, IDLE_NEVER, TempDir, TestPage, Watcher, agent, bot, cgroup_of, encoders_in, pids_in,
     pointer_mask, wait_until,
 };
+use mango_protocol::bots::BrowserStep;
 
 const FRAMES: usize = 12;
 const IDLE_SHORT: Duration = Duration::from_secs(2);
@@ -166,6 +168,58 @@ async fn take_control_pauses_agent_input_until_release() {
         DisplayResponse::Acted(ActionOutput::Done)
     );
     assert_eq!(harness.cursor(agent(1)).await, AGENT_POINT);
+}
+
+#[tokio::test]
+async fn take_control_pauses_browser_act_until_release() {
+    let mut harness = Harness::start(IDLE_NEVER).await;
+    if !harness.has_video_stack().await {
+        return;
+    }
+    let mut page = TestPage::serve().await;
+    assert_eq!(
+        harness.open(bot(1), &page.url, None).await,
+        DisplayResponse::Opened
+    );
+    page.expect("cookie", "").await;
+    let snapshot = harness
+        .service
+        .browser_snapshot(bot(1), Look::Full)
+        .await
+        .unwrap();
+    let field = snapshot
+        .lines()
+        .find(|line| line.contains(" textbox"))
+        .and_then(|line| line.split_whitespace().next())
+        .unwrap_or_else(|| panic!("no textbox in {snapshot}"))
+        .to_owned();
+    let watcher = harness.watch(bot(1)).await;
+    let mut owner = harness.another_client().await;
+    assert_eq!(
+        control(&mut owner, watcher.id, true).await,
+        DisplayResponse::Controlled
+    );
+
+    let service = harness.service.clone();
+    let acting = tokio::spawn(async move {
+        service
+            .browser_act(
+                bot(1),
+                &[BrowserStep::Fill {
+                    element: field,
+                    value: "after release".to_owned(),
+                }],
+            )
+            .await
+    });
+    tokio::time::sleep(PAUSED).await;
+    assert!(!acting.is_finished());
+    assert_eq!(
+        control(&mut owner, watcher.id, false).await,
+        DisplayResponse::Released
+    );
+    acting.await.unwrap().unwrap();
+    page.expect("input", "after release").await;
 }
 
 #[tokio::test]
