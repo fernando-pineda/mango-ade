@@ -1,15 +1,15 @@
-mod assets;
-pub mod document;
 mod family;
-mod ops;
-mod repo;
+mod image;
+pub mod layout;
 mod service;
 mod store;
 
 pub use family::{
-    Asset, AssetData, Design, DesignError, DesignEvent, DesignRequest, DesignResponse, LibraryItem,
-    NewPage, Page, PageId, PageSummary, Project, ProjectDetail, ProjectId, ProjectPatch,
-    ProjectSpec, Rect, RepoChange, RepoFile, RepoStatus, Version,
+    AssetData, AssetInfo, Branch, BranchSpec, CommentAuthor, CommentReply, CommentStatus, Design,
+    DesignComment, DesignError, DesignEvent, DesignRequest, DesignResponse, EdgeSpec, Graph,
+    Journey, JourneyEdge, JourneyId, JourneyNode, JourneyPatch, JourneySpec, JourneySummary,
+    NewComment, NodeKind, NodeSpec, Pin, Platform, Provenance, Rect, Screen, ScreenSpec, Theme,
+    Tone, Variant, VariantSpec, VariantSpecs, Variants,
 };
-pub use ops::{MAX_NODES, merge, subtree, validate};
-pub use service::{AGENT_ORIGIN, DesignService};
+pub use image::{MAX_ASSET_BYTES, inspect, is_asset_id, sha256};
+pub use service::DesignService;

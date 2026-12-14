@@ -1,27 +1,26 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use mango_client::{Client, ClientError};
-use mango_design::{Design, DesignEvent, DesignRequest, DesignResponse, ProjectId};
+use mango_design::{Design, DesignEvent, DesignRequest, DesignResponse, JourneyId};
 use mango_protocol::{Family, RequestError};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::async_runtime::JoinHandle;
 use tauri::http::{Request, Response, StatusCode, Uri, header};
 use tauri::ipc::Channel;
-use tauri::{AppHandle, Runtime};
+use tauri::{AppHandle, Manager, Runtime};
 
-use crate::place::{CommandError, Connector};
+use crate::config::PlaceId;
+use crate::place::{CommandError, Connector, Places};
 
-#[cfg(desktop)]
-const FIGMA_API: &str = "https://api.figma.com/v1/files/";
-#[cfg(desktop)]
-const FIGMA_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-#[cfg(desktop)]
-const MAX_FIGMA_BYTES: usize = 32 * 1024 * 1024;
-
+pub const SCHEME: &str = "mangodesign";
+const ASSET_TIMEOUT: Duration = Duration::from_secs(20);
 const OUTDATED: &str =
     "Mango on this machine is too old for Design; update it from Settings > Updates";
+#[cfg(desktop)]
+const MAX_EXPORT_FRAMES: usize = 200;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -86,11 +85,11 @@ pub async fn request(
 
 async fn forward(
     mut client: Client,
-    project: Option<ProjectId>,
+    journey: Option<JourneyId>,
     messages: &Channel<WatchMessage>,
 ) -> Result<(), CommandError> {
     let (response, mut events) = client
-        .request_stream::<Design>(DesignRequest::Watch(project))
+        .request_stream::<Design>(DesignRequest::Watch(journey))
         .await
         .map_err(refused)?;
     if let DesignResponse::Error(error) = response {
@@ -109,7 +108,7 @@ async fn forward(
 pub async fn watch(
     connector: &Connector,
     watches: &Watches,
-    project: Option<ProjectId>,
+    journey: Option<JourneyId>,
     messages: Channel<WatchMessage>,
 ) -> Result<u64, CommandError> {
     let client = connector.connect().await?;
@@ -117,7 +116,7 @@ pub async fn watch(
     let running = Arc::clone(&watches.running);
     let mut guard = watches.running();
     let task = tauri::async_runtime::spawn(async move {
-        if let Err(error) = forward(client, project, &messages).await {
+        if let Err(error) = forward(client, journey, &messages).await {
             let _ = messages.send(WatchMessage::Closed(error.to_string()));
         }
         lock(&running).remove(&id);
@@ -126,166 +125,61 @@ pub async fn watch(
     Ok(id)
 }
 
-#[cfg(desktop)]
-fn figma_url(file: &str, nodes: Option<&str>) -> Result<String, CommandError> {
-    if !(8..=64).contains(&file.len()) || !file.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
-        return Err(CommandError::Refused(
-            "that is not a Figma file key".to_owned(),
-        ));
-    }
-    match nodes.map(str::trim).filter(|ids| !ids.is_empty()) {
-        Some(ids)
-            if ids.len() <= 512
-                && ids
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || b":;,-".contains(&byte)) =>
-        {
-            Ok(format!("{FIGMA_API}{file}/nodes?ids={ids}&geometry=paths"))
-        }
-        Some(_) => Err(CommandError::Refused(
-            "those are not Figma node ids".to_owned(),
-        )),
-        None => Ok(format!("{FIGMA_API}{file}?geometry=paths")),
-    }
+#[derive(Debug, PartialEq, Eq)]
+struct AssetPath {
+    place: PlaceId,
+    journey: JourneyId,
+    asset: String,
 }
 
-#[cfg(mobile)]
-#[tauri::command]
-pub async fn design_figma_fetch(
-    file: String,
-    nodes: Option<String>,
-    token: String,
-) -> Result<String, CommandError> {
-    let _ = (file, nodes, token);
-    Err(CommandError::Refused(
-        "Figma import needs Mango Desktop".to_owned(),
-    ))
-}
-
-#[cfg(desktop)]
-#[tauri::command]
-pub async fn design_figma_fetch(
-    file: String,
-    nodes: Option<String>,
-    token: String,
-) -> Result<String, CommandError> {
-    let url = figma_url(&file, nodes.as_deref())?;
-    let token = token.trim();
-    if token.is_empty() || token.len() > 256 || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
-        return Err(CommandError::Refused(
-            "enter a Figma personal access token".to_owned(),
-        ));
-    }
-    let failed =
-        |error: reqwest::Error| CommandError::Refused(format!("Figma did not answer: {error}"));
-    let client = reqwest::Client::builder()
-        .user_agent(format!("mango-desktop/{}", env!("CARGO_PKG_VERSION")))
-        .timeout(FIGMA_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(failed)?;
-    let mut response = client
-        .get(url)
-        .header("X-Figma-Token", token)
-        .send()
-        .await
-        .map_err(failed)?;
-    let status = response.status();
-    let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(failed)? {
-        if body.len() + chunk.len() > MAX_FIGMA_BYTES {
-            return Err(CommandError::Refused(
-                "the Figma file is larger than 32 MiB; import a frame by its node id".to_owned(),
-            ));
-        }
-        body.extend_from_slice(&chunk);
-    }
-    let text = String::from_utf8_lossy(&body).into_owned();
-    if !status.is_success() {
-        return Err(CommandError::Refused(format!(
-            "Figma answered {status}: {}",
-            text.chars().take(300).collect::<String>()
-        )));
-    }
-    Ok(text)
-}
-
-pub const SCHEME: &str = "mangodesign";
-const FRAME_SHELL: &str = include_str!("../../src/design/frame-shell.html");
-const LIBRARIES: &str =
-    "https://cdn.jsdelivr.net https://unpkg.com https://esm.sh https://cdnjs.cloudflare.com";
-const RUNTIME_ASSETS: [&str; 2] = ["index.global-", "lucide.min-"];
-
-pub fn serve<R: Runtime>(app: &AppHandle<R>, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
-    let dev = if cfg!(debug_assertions) {
-        app.config()
-            .build
-            .dev_url
-            .as_ref()
-            .map(|url| url.origin().ascii_serialization())
-    } else {
-        None
-    };
-    route(request.uri(), dev.as_deref(), |path| {
-        app.asset_resolver()
-            .get(path.to_owned())
-            .map(|asset| (asset.bytes, asset.mime_type))
+fn asset_path(uri: &Uri) -> Option<AssetPath> {
+    let mut segments = uri.path().strip_prefix("/asset/")?.split('/');
+    let place = PlaceId::parse(segments.next()?).ok()?;
+    let journey = JourneyId(segments.next()?.parse().ok()?);
+    let asset = segments.next()?.to_owned();
+    (segments.next().is_none() && mango_design::is_asset_id(&asset)).then_some(AssetPath {
+        place,
+        journey,
+        asset,
     })
 }
 
-fn route(
-    uri: &Uri,
-    dev: Option<&str>,
-    resolve: impl FnOnce(&str) -> Option<(Vec<u8>, String)>,
-) -> Response<Vec<u8>> {
-    let (Some(scheme), Some(host)) = (uri.scheme_str(), uri.host()) else {
-        return status(StatusCode::BAD_REQUEST);
-    };
-    let origin = format!("{scheme}://{host}");
-    let path = uri.path();
-    if path == "/frame" {
-        return respond(
-            FRAME_SHELL.as_bytes().to_vec(),
-            "text/html; charset=utf-8",
-            "no-store",
-            &frame_policy(&origin, dev),
-        );
-    }
-    let runtime = path.strip_prefix("/assets/").is_some_and(|name| {
-        !name.contains(['/', '\\', '%'])
-            && name.ends_with(".js")
-            && RUNTIME_ASSETS.iter().any(|prefix| name.starts_with(prefix))
-    });
-    if !runtime {
+pub async fn serve<R: Runtime>(app: &AppHandle<R>, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
+    let Some(path) = asset_path(request.uri()) else {
         return status(StatusCode::NOT_FOUND);
-    }
-    match resolve(path) {
-        Some((bytes, mime_type)) => respond(
-            bytes,
-            &mime_type,
-            "public, max-age=31536000, immutable",
-            &frame_policy(&origin, dev),
+    };
+    let Ok(connector) = app.state::<Places>().connector(path.place) else {
+        return status(StatusCode::NOT_FOUND);
+    };
+    let fetched = tokio::time::timeout(
+        ASSET_TIMEOUT,
+        self::request(
+            &connector,
+            DesignRequest::GetAsset {
+                journey: path.journey,
+                asset: path.asset,
+            },
         ),
-        None => status(StatusCode::NOT_FOUND),
-    }
-}
-
-fn frame_policy(origin: &str, dev: Option<&str>) -> String {
-    let runtime = dev.map_or_else(|| origin.to_owned(), |dev| format!("{origin} {dev}"));
-    format!(
-        "default-src 'none'; script-src {runtime} 'unsafe-inline' 'unsafe-eval' {LIBRARIES}; style-src {runtime} 'unsafe-inline' {LIBRARIES} https://fonts.googleapis.com; font-src {runtime} data: https://fonts.gstatic.com {LIBRARIES}; img-src {origin} data: blob: https:; media-src data: blob: https:; connect-src 'none'; frame-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'; sandbox allow-scripts"
     )
-}
-
-fn respond(body: Vec<u8>, content_type: &str, cache: &str, policy: &str) -> Response<Vec<u8>> {
-    Response::builder()
-        .header(header::CONTENT_TYPE, content_type)
-        .header(header::CONTENT_SECURITY_POLICY, policy)
-        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
-        .header(header::REFERRER_POLICY, "no-referrer")
-        .header(header::CACHE_CONTROL, cache)
-        .body(body)
-        .unwrap_or_else(|_| status(StatusCode::INTERNAL_SERVER_ERROR))
+    .await;
+    match fetched {
+        Ok(Ok(DesignResponse::AssetData(data))) => Response::builder()
+            .header(header::CONTENT_TYPE, data.asset.mime)
+            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+            .header(
+                header::CACHE_CONTROL,
+                "private, max-age=31536000, immutable",
+            )
+            .header(
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; sandbox",
+            )
+            .body(data.bytes)
+            .unwrap_or_else(|_| status(StatusCode::INTERNAL_SERVER_ERROR)),
+        Ok(Ok(_)) => status(StatusCode::BAD_GATEWAY),
+        Ok(Err(_)) => status(StatusCode::NOT_FOUND),
+        Err(_) => status(StatusCode::GATEWAY_TIMEOUT),
+    }
 }
 
 fn status(code: StatusCode) -> Response<Vec<u8>> {
@@ -294,12 +188,127 @@ fn status(code: StatusCode) -> Response<Vec<u8>> {
     response
 }
 
+#[derive(Debug, Deserialize)]
+pub struct PngFrame {
+    name: String,
+    data: String,
+}
+
+#[cfg_attr(not(desktop), allow(dead_code))]
+fn file_stem(name: &str) -> String {
+    let mut stem = String::with_capacity(name.len());
+    for character in name.trim().chars() {
+        if character.is_ascii_alphanumeric() || character == '-' || character == '_' {
+            stem.push(character.to_ascii_lowercase());
+        } else if !stem.ends_with('-') {
+            stem.push('-');
+        }
+    }
+    let stem: String = stem.trim_matches('-').chars().take(96).collect();
+    if stem.is_empty() {
+        "frame".to_owned()
+    } else {
+        stem
+    }
+}
+
+#[cfg_attr(not(desktop), allow(dead_code))]
+fn png_bytes(frame: &PngFrame) -> Result<Vec<u8>, CommandError> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&frame.data)
+        .map_err(|_| CommandError::BadInput("frame data is not base64"))?;
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err(CommandError::BadInput("frame data is not a PNG image"));
+    }
+    Ok(bytes)
+}
+
+#[cfg_attr(not(desktop), allow(dead_code))]
+fn write_frames(dir: &std::path::Path, frames: &[PngFrame]) -> Result<Vec<String>, CommandError> {
+    use std::io::Write;
+    let mut saved = Vec::with_capacity(frames.len());
+    for frame in frames {
+        let bytes = png_bytes(frame)?;
+        let stem = file_stem(&frame.name);
+        let mut attempt = 0_u32;
+        let (path, mut file) = loop {
+            let name = if attempt == 0 {
+                format!("{stem}.png")
+            } else {
+                format!("{stem}-{}.png", attempt + 1)
+            };
+            let path = dir.join(name);
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(file) => break (path, file),
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::AlreadyExists && attempt < 999 =>
+                {
+                    attempt += 1;
+                }
+                Err(error) => {
+                    return Err(CommandError::Refused(format!(
+                        "could not save {}: {error}",
+                        path.display()
+                    )));
+                }
+            }
+        };
+        file.write_all(&bytes)
+            .and_then(|()| file.sync_all())
+            .map_err(|error| {
+                let _ = std::fs::remove_file(&path);
+                CommandError::Refused(format!("could not save {}: {error}", path.display()))
+            })?;
+        saved.push(path.display().to_string());
+    }
+    Ok(saved)
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn design_export_frames_png(
+    frames: Vec<PngFrame>,
+) -> Result<Option<Vec<String>>, CommandError> {
+    if frames.is_empty() || frames.len() > MAX_EXPORT_FRAMES {
+        return Err(CommandError::BadInput("export 1 to 200 frames at a time"));
+    }
+    let Some(folder) = rfd::AsyncFileDialog::new()
+        .set_title("Export frames as PNG")
+        .pick_folder()
+        .await
+    else {
+        return Ok(None);
+    };
+    let dir = folder.path().to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || write_frames(&dir, &frames))
+        .await
+        .map_err(|error| CommandError::Refused(error.to_string()))?
+        .map(Some)
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+pub async fn design_export_frames_png(
+    frames: Vec<PngFrame>,
+) -> Result<Option<Vec<String>>, CommandError> {
+    let _ = frames;
+    Err(CommandError::Refused(
+        "choosing a folder needs Mango Desktop; share the PNG instead".to_owned(),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
+    use base64::Engine;
     use mango_daemon::{DaemonConfig, Services, serve_until};
-    use mango_design::{DesignService, ProjectSpec};
+    use mango_design::DesignService;
     use tokio::sync::oneshot;
 
     use super::*;
@@ -338,98 +347,94 @@ mod tests {
             if socket.exists() {
                 break;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
         (dir, socket, stop)
     }
 
-    fn header(response: &Response<Vec<u8>>, name: header::HeaderName) -> &str {
-        response.headers()[name].to_str().unwrap()
-    }
-
     #[test]
-    fn the_frame_shell_is_served_with_its_own_sandboxed_policy() {
-        let uri: Uri = "mangodesign://localhost/frame".parse().unwrap();
-        let response = route(&uri, None, |_| panic!("the shell is built in"));
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(response.body(), FRAME_SHELL.as_bytes());
-        let policy = header(&response, header::CONTENT_SECURITY_POLICY);
-        assert!(policy.starts_with("default-src 'none'; script-src mangodesign://localhost 'unsafe-inline' 'unsafe-eval' https://cdn.jsdelivr.net"), "{policy}");
-        assert!(policy.ends_with("sandbox allow-scripts"), "{policy}");
-        assert!(policy.contains("connect-src 'none';"));
-        assert!(
-            policy.contains("font-src mangodesign://localhost data: https://fonts.gstatic.com")
-        );
-        assert!(!policy.contains("allow-same-origin"));
-        assert!(!policy.contains("frame-ancestors"));
-        assert_eq!(header(&response, header::X_CONTENT_TYPE_OPTIONS), "nosniff");
-        assert_eq!(header(&response, header::REFERRER_POLICY), "no-referrer");
-        assert_eq!(header(&response, header::CACHE_CONTROL), "no-store");
-        let windows: Uri = "http://mangodesign.localhost/frame".parse().unwrap();
-        let response = route(&windows, Some("http://localhost:1420"), |_| None);
-        assert!(header(&response, header::CONTENT_SECURITY_POLICY).contains(
-            "script-src http://mangodesign.localhost http://localhost:1420 'unsafe-inline'"
-        ));
-    }
-
-    #[test]
-    fn only_the_bundled_preview_runtime_is_served_from_app_assets() {
-        let uri: Uri = "mangodesign://localhost/assets/index.global-Ab12.js"
+    fn asset_urls_name_a_place_a_journey_and_a_sha256_only() {
+        let sha = mango_design::sha256(b"x");
+        let uri: Uri = format!("mangodesign://localhost/asset/local/12/{sha}")
             .parse()
             .unwrap();
-        let response = route(&uri, None, |path| {
-            assert_eq!(path, "/assets/index.global-Ab12.js");
-            Some((b"tw".to_vec(), "text/javascript".to_owned()))
-        });
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(response.body(), b"tw");
-        assert_eq!(header(&response, header::CONTENT_TYPE), "text/javascript");
         assert_eq!(
-            header(&response, header::CACHE_CONTROL),
-            "public, max-age=31536000, immutable"
+            asset_path(&uri),
+            Some(AssetPath {
+                place: PlaceId::parse("local").unwrap(),
+                journey: JourneyId(12),
+                asset: sha.clone(),
+            })
         );
+        let windows: Uri = format!("http://mangodesign.localhost/asset/local/12/{sha}")
+            .parse()
+            .unwrap();
+        assert!(asset_path(&windows).is_some());
         for denied in [
-            "mangodesign://localhost/assets/index-Ab12.js",
-            "mangodesign://localhost/index.html",
-            "mangodesign://localhost/assets/lucide.min-x.js.map",
-            "mangodesign://localhost/assets/lucide.min-%2e%2e/index.html",
-            "mangodesign://localhost/frame/x",
+            format!("mangodesign://localhost/asset/local/12/{sha}/x"),
+            format!("mangodesign://localhost/asset/local/x/{sha}"),
+            "mangodesign://localhost/asset/local/12/..%2f..%2fjourneys.sqlite3".to_owned(),
+            format!("mangodesign://localhost/frame/local/12/{sha}"),
+            format!(
+                "mangodesign://localhost/asset/local/12/{}",
+                sha.to_uppercase()
+            ),
         ] {
             let uri: Uri = denied.parse().unwrap();
-            assert_eq!(
-                route(&uri, None, |_| panic!("{denied} must not be resolved")).status(),
-                StatusCode::NOT_FOUND,
-                "{denied}"
-            );
+            assert_eq!(asset_path(&uri), None, "{denied}");
         }
-        let missing: Uri = "mangodesign://localhost/assets/lucide.min-x.js"
-            .parse()
-            .unwrap();
-        assert_eq!(
-            route(&missing, None, |_| None).status(),
-            StatusCode::NOT_FOUND
-        );
     }
 
     #[test]
-    fn figma_urls_accept_only_keys_and_node_ids() {
+    fn exported_frames_get_safe_unique_png_names() {
+        let dir = temp_dir();
+        let png = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\nrest");
+        let frame = |name: &str| PngFrame {
+            name: name.to_owned(),
+            data: png.clone(),
+        };
+        let saved = write_frames(
+            &dir,
+            &[
+                frame("welcome-light"),
+                frame("../../Welcome Light"),
+                frame(""),
+            ],
+        )
+        .unwrap();
+        let names: Vec<String> = saved
+            .iter()
+            .map(|path| {
+                PathBuf::from(path)
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
         assert_eq!(
-            figma_url("AbC123xyz0", None).unwrap(),
-            "https://api.figma.com/v1/files/AbC123xyz0?geometry=paths"
+            names,
+            ["welcome-light.png", "welcome-light-2.png", "frame.png"]
         );
-        assert_eq!(
-            figma_url("AbC123xyz0", Some("1:2,3-4")).unwrap(),
-            "https://api.figma.com/v1/files/AbC123xyz0/nodes?ids=1:2,3-4&geometry=paths"
+        assert!(
+            saved
+                .iter()
+                .all(|path| PathBuf::from(path).parent() == Some(dir.as_path()))
         );
-        assert!(figma_url("../../me", None).is_err());
-        assert!(figma_url("AbC123xyz0", Some("1:2&x=y")).is_err());
+        assert_eq!(std::fs::read(&saved[0]).unwrap(), b"\x89PNG\r\n\x1a\nrest");
+        let jpeg = PngFrame {
+            name: "x".to_owned(),
+            data: base64::engine::general_purpose::STANDARD.encode([0xff, 0xd8, 0xff]),
+        };
+        assert!(write_frames(&dir, &[jpeg]).is_err());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn an_old_daemon_without_design_asks_for_an_update_instead_of_failing_the_place() {
         let (dir, socket, stop) = daemon(Services::new()).await;
         let mut client = Client::connect_unix(&socket).await.unwrap();
-        match send(&mut client, DesignRequest::ListProjects).await {
+        match send(&mut client, DesignRequest::ListJourneys).await {
             Err(CommandError::Refused(message)) => assert_eq!(message, OUTDATED),
             other => panic!("{other:?}"),
         }
@@ -446,19 +451,14 @@ mod tests {
             .unwrap();
         let (dir, socket, stop) = daemon(services).await;
         let mut client = Client::connect_unix(&socket).await.unwrap();
-        let created = send(
-            &mut client,
-            DesignRequest::CreateProject(ProjectSpec {
-                name: "Shell".to_owned(),
-                description: String::new(),
-            }),
-        )
-        .await
-        .unwrap();
-        assert!(matches!(created, DesignResponse::Project(ref project) if project.page_count == 1));
-        let json = serde_json::to_value(&created).unwrap();
-        assert_eq!(json["project"]["pageCount"], 1);
-        match send(&mut client, DesignRequest::GetProject(ProjectId(999))).await {
+        let listed = send(&mut client, DesignRequest::ListJourneys)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&listed).unwrap(),
+            serde_json::json!({ "journeys": [] })
+        );
+        match send(&mut client, DesignRequest::GetJourney(JourneyId(999))).await {
             Err(CommandError::Refused(message)) => assert!(message.contains("999"), "{message}"),
             other => panic!("{other:?}"),
         }

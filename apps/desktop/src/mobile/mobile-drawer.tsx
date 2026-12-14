@@ -53,7 +53,7 @@ import { mobileTasksTabStore } from "./mobile-tasks-view"
 
 const DrawerApps = lazy(() => import("@/apps/mobile-apps-view").then((module) => ({ default: module.DrawerApps })))
 
-const DrawerDesigns = lazy(() => import("@/design/design-sidebar").then((module) => ({ default: module.DesignProjectList })))
+const DrawerDesigns = lazy(() => import("@/design/design-sidebar").then((module) => ({ default: module.DesignJourneyList })))
 
 const MOBILE_MODS = modApi({}, () => undefined)
 

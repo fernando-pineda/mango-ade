@@ -786,24 +786,14 @@ fn mcp_server_answers_the_protocol_and_every_tool_group() {
     ];
     expected.extend(["browser_open", "computer"]);
     expected.extend([
-        "design_list_projects",
-        "design_get_project",
-        "design_create_project",
-        "design_update_project",
-        "design_list_pages",
-        "design_get_page",
-        "design_create_page",
-        "design_update_page",
-        "design_delete_page",
-        "design_mutate_nodes",
-        "design_list_library",
-        "design_save_component",
-        "design_list_assets",
-        "design_add_asset",
-        "design_list_versions",
-        "design_create_version",
-        "design_restore_version",
-        "design_repo_status",
+        "design_list_journeys",
+        "design_get_journey",
+        "design_create_journey",
+        "design_update_journey",
+        "design_delete_journey",
+        "design_list_comments",
+        "design_reply_comment",
+        "design_resolve_comment",
     ]);
     assert_eq!(names, expected);
 

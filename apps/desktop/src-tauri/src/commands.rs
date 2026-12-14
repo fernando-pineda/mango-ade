@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use mango_design::{DesignRequest, DesignResponse, ProjectId};
+use mango_design::{DesignRequest, DesignResponse, JourneyId};
 use mango_display::family::OwnerInput;
 use mango_protocol::bots::{
     Avatar, Bot, BotId, BotSpec, BotsRequest, ListedBot, PeerBot, SessionOptions,
@@ -460,13 +460,13 @@ pub async fn design_watch(
     places: State<'_, Places>,
     watches: State<'_, Watches>,
     place: PlaceId,
-    project: Option<u64>,
+    journey: Option<u64>,
     messages: Channel<WatchMessage>,
 ) -> Result<u64, CommandError> {
     design::watch(
         &places.connector(place)?,
         watches.inner(),
-        project.map(ProjectId),
+        journey.map(JourneyId),
         messages,
     )
     .await
