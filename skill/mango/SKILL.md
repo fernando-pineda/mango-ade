@@ -71,6 +71,8 @@ On a Linux host a top-level session gets its own virtual display when it is crea
 - `key` takes a combo such as `Return`, `ctrl+l` or `shift+Tab`. `type` types text as-is.
 - `cursor` prints the pointer position `<x> <y>`.
 
+Bots drive their browser with MCP tools instead: `browser_snapshot` reads the page as element refs (`e12`), `browser_act` runs a batch of steps in one call, `browser_flow` saves a multi-step task for the current site and replays it with new `{{params}}` and no model calls (passwords must be params), `browser_fetch` sends a same-origin HTTP request with the page's cookies, `browser_network` lists the page's recent XHR and fetch requests with credentials redacted, and `browser_page_tools` lists or calls the WebMCP tools the page offers.
+
 ## Patterns
 
 Delegate and collect:
