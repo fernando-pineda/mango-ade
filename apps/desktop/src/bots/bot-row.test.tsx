@@ -9,11 +9,13 @@ vi.mock("./ipc", () => ({
   setBotProviderEnabled: vi.fn(),
 }))
 
+import { createAttachment } from "@/components/ai-elements/prompt-attachments"
 import { placesStore } from "@/state/places"
 import { viewStore } from "@/state/view"
 import { togglePinBot, workspaceStore } from "@/state/workspace"
 
 import { BotRow } from "./bot-row"
+import { getBotDraftFiles, setBotDraftFiles } from "./drafts"
 import { deleteBot, listBots, type Bot } from "./ipc"
 import {
   BOT_ACTIVITY_STORAGE_KEY,
@@ -150,6 +152,31 @@ describe("bot activity, seen tracking, and merged bot rows", () => {
     await removeBot("local", 1)
     expect(botActivityStore.get()).toEqual({})
     expect(botSeenStore.get()).toEqual({})
+  })
+
+  it("drops the draft attachments of a deleted agent", async () => {
+    const revoke = vi.spyOn(URL, "revokeObjectURL")
+    const attachment = createAttachment(new File(["png"], "shot.png", { type: "image/png" }))
+    setBotDraftFiles("local", 1, [attachment])
+    await removeBot("local", 1)
+    expect(getBotDraftFiles("local", 1)).toEqual([])
+    expect(revoke).toHaveBeenCalledWith(attachment.url)
+    revoke.mockRestore()
+  })
+
+  it("drops the draft attachments of agents that disappear from the list", async () => {
+    const gone = createAttachment(new File(["png"], "gone.png", { type: "image/png" }))
+    const kept = createAttachment(new File(["png"], "kept.png", { type: "image/png" }))
+    setBotDraftFiles("local", 2, [gone])
+    setBotDraftFiles("local", 1, [kept])
+    setBotDraftFiles("host", 2, [gone])
+    vi.mocked(listBots).mockResolvedValueOnce([{ bot: makeBot(1), replying: false }])
+    await refreshBots("local")
+    expect(getBotDraftFiles("local", 2)).toEqual([])
+    expect(getBotDraftFiles("local", 1)).toEqual([kept])
+    expect(getBotDraftFiles("host", 2)).toEqual([gone])
+    setBotDraftFiles("local", 1, [])
+    setBotDraftFiles("host", 2, [])
   })
 
   it("renders the rolled-up worker state on the bot row", () => {

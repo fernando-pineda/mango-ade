@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest"
 
 vi.mock("./ipc", () => ({
   botHistory: vi.fn(),
@@ -18,10 +18,12 @@ vi.mock("./ipc", () => ({
 
 vi.mock("./model-menu", () => ({ BotModelMenu: () => <span data-model-menu="" /> }))
 
-import { DesktopComposer, QueuedMessages } from "./chat"
-import { EMPTY_CHAT, type BotChatState } from "./chat-store"
-import { setBotDraft } from "./drafts"
-import type { Bot } from "./ipc"
+import { createAttachment } from "@/components/ai-elements/prompt-attachments"
+
+import { DesktopComposer, QueuedMessages, useChatActions } from "./chat"
+import { EMPTY_CHAT, forgetChat, type BotChatState } from "./chat-store"
+import { getBotDraft, getBotDraftFiles, setBotDraft, setBotDraftFiles } from "./drafts"
+import { sendToBot, type Bot } from "./ipc"
 
 const BOT: Bot = {
   id: 1,
@@ -110,5 +112,69 @@ describe("desktop composer queue and steer", () => {
   it("renders the attachment tiles row before the mention field row", () => {
     const html = composer({ ...EMPTY_CHAT, status: "idle" })
     expect(html.indexOf("data-chat-composer")).toBeLessThan(html.indexOf("data-agent-mention-input"))
+  })
+})
+
+describe("desktop composer draft attachments", () => {
+  let revoke: MockInstance<typeof URL.revokeObjectURL>
+
+  beforeEach(() => {
+    revoke = vi.spyOn(URL, "revokeObjectURL")
+    forgetChat("host", 1)
+    setBotDraft("host", 1, "")
+    setBotDraftFiles("host", 1, [])
+    vi.mocked(sendToBot).mockReset()
+  })
+
+  afterEach(() => {
+    revoke.mockRestore()
+  })
+
+  const shot = () => createAttachment(new File(["png"], "shot.png", { type: "image/png" }))
+
+  it("renders the attachments already in the draft as tiles", () => {
+    const attachment = shot()
+    setBotDraftFiles("host", 1, [attachment])
+    const html = composer({ ...EMPTY_CHAT, status: "idle" })
+    expect(html).toContain('data-attachment-kind="image"')
+    expect(html).toContain(attachment.url)
+  })
+
+  it("keeps the draft attachments and text when the message cannot be prepared", async () => {
+    const big = createAttachment(new File([new Uint8Array(13 * 1024 * 1024)], "big.pdf", { type: "application/pdf" }))
+    await useChatActions("host", 1).submit({ text: "Review this", files: [big] })
+    expect(sendToBot).not.toHaveBeenCalled()
+    expect(getBotDraft("host", 1)).toBe("Review this")
+    expect(getBotDraftFiles("host", 1)).toEqual([big])
+    expect(revoke).not.toHaveBeenCalled()
+  })
+
+  it("keeps the draft attachments and text when sending fails", async () => {
+    vi.mocked(sendToBot).mockRejectedValue(new Error("offline"))
+    const attachment = shot()
+    await useChatActions("host", 1).submit({ text: "Look", files: [attachment] })
+    expect(getBotDraft("host", 1)).toBe("Look")
+    expect(getBotDraftFiles("host", 1)).toEqual([attachment])
+    expect(revoke).not.toHaveBeenCalled()
+  })
+
+  it("does not overwrite what was typed while a failed send was in flight", async () => {
+    vi.mocked(sendToBot).mockImplementation(() => {
+      setBotDraft("host", 1, "Next thought")
+      return Promise.reject(new Error("offline"))
+    })
+    const attachment = shot()
+    await useChatActions("host", 1).submit({ text: "Look", files: [attachment] })
+    expect(getBotDraft("host", 1)).toBe("Next thought")
+    expect(getBotDraftFiles("host", 1)).toEqual([attachment])
+  })
+
+  it("releases the preview urls once the message went out", async () => {
+    vi.mocked(sendToBot).mockResolvedValue(undefined)
+    const attachment = shot()
+    await useChatActions("host", 1).submit({ text: "Look", files: [attachment] })
+    expect(sendToBot).toHaveBeenCalledTimes(1)
+    expect(getBotDraftFiles("host", 1)).toEqual([])
+    expect(revoke).toHaveBeenCalledWith(attachment.url)
   })
 })

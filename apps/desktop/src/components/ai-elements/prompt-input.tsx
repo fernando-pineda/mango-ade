@@ -26,12 +26,11 @@ import { cx } from "@/utils/cx"
 
 import {
   attachmentCompressionNoticeStore,
+  createAttachment,
   dismissAttachmentCompressionNotice,
-  extractFilePath,
   formatAttachmentSize,
   isVideoAttachment,
-  normalizedDocumentMime,
-  normalizedVideoMime,
+  revokeAttachmentUrl,
   type PromptInputAttachmentFile,
 } from "./prompt-attachments"
 
@@ -83,29 +82,6 @@ function filterCommands(
     }
   }
   return [...prefixMatches, ...secondaryMatches]
-}
-
-function createAttachment(file: File): PromptInputAttachmentFile {
-  const rawMediaType = file.type || "application/octet-stream"
-  const videoMime = normalizedVideoMime({ mediaType: rawMediaType, name: file.name })
-  const documentMime = normalizedDocumentMime({ mediaType: rawMediaType, name: file.name })
-  const mediaType = videoMime ?? (documentMime === "image/svg+xml" ? documentMime : rawMediaType)
-  const isMedia = mediaType.startsWith("image/") || videoMime !== null
-  const url = isMedia && typeof URL.createObjectURL === "function" ? URL.createObjectURL(file) : ""
-  const id =
-    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-      ? crypto.randomUUID()
-      : `${file.name}-${String(file.size)}-${String(Date.now())}-${String(Math.random())}`
-  const path = extractFilePath(file)
-  return path === undefined
-    ? { id, name: file.name, mediaType, size: file.size, url, file }
-    : { id, name: file.name, mediaType, size: file.size, url, file, path }
-}
-
-function revokeAttachmentUrl(attachment: PromptInputAttachmentFile): void {
-  if (attachment.url.startsWith("blob:") && typeof URL.revokeObjectURL === "function") {
-    URL.revokeObjectURL(attachment.url)
-  }
 }
 
 type PromptInputContextValue = {
@@ -162,6 +138,8 @@ export type PromptInputProps = Omit<ComponentProps<"form">, "onSubmit"> & {
   value?: string
   defaultValue?: string
   onValueChange?: (value: string) => void
+  files?: readonly PromptInputAttachmentFile[]
+  onFilesChange?: (files: readonly PromptInputAttachmentFile[]) => void
   disabled?: boolean
   busy?: boolean
   allowSubmitWhileBusy?: boolean
@@ -179,6 +157,8 @@ export function PromptInput({
   value,
   defaultValue = "",
   onValueChange,
+  files: controlledFiles,
+  onFilesChange,
   disabled = false,
   busy = false,
   allowSubmitWhileBusy = false,
@@ -197,7 +177,9 @@ export function PromptInput({
   const [uncontrolledText, setUncontrolledText] = useState(defaultValue)
   const text = isControlled ? value : uncontrolledText
 
-  const [files, setFiles] = useState<PromptInputAttachmentFile[]>([])
+  const filesControlled = controlledFiles !== undefined
+  const [uncontrolledFiles, setUncontrolledFiles] = useState<readonly PromptInputAttachmentFile[]>([])
+  const files = controlledFiles ?? uncontrolledFiles
   const [isDragging, setIsDragging] = useState(false)
   const [slashDismissed, setSlashDismissed] = useState(false)
   const [activeCommandIndex, setActiveCommandIndex] = useState(0)
@@ -208,7 +190,7 @@ export function PromptInput({
   const historyIndexRef = useRef(-1)
   const draftBackupRef = useRef("")
   const dragDepthRef = useRef(0)
-  const filesRef = useRef<PromptInputAttachmentFile[]>(files)
+  const filesRef = useRef(files)
   const formRef = useRef<HTMLFormElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -218,11 +200,22 @@ export function PromptInput({
     filesRef.current = files
   }, [files])
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    if (filesControlled) return
+    return () => {
       for (const item of filesRef.current) revokeAttachmentUrl(item)
+    }
+  }, [filesControlled])
+
+  const commitFiles = useCallback(
+    (update: (current: readonly PromptInputAttachmentFile[]) => readonly PromptInputAttachmentFile[]) => {
+      const next = update(filesRef.current)
+      if (next === filesRef.current) return
+      filesRef.current = next
+      if (!filesControlled) setUncontrolledFiles(next)
+      onFilesChange?.(next)
     },
-    [],
+    [filesControlled, onFilesChange],
   )
 
   const setText = useCallback(
@@ -243,14 +236,14 @@ export function PromptInput({
       if (disabled) return
       const list = Array.from(incoming)
       if (list.length === 0) return
-      setFiles((current) => {
+      commitFiles((current) => {
         const capacity = maxFiles === undefined ? list.length : Math.max(0, maxFiles - current.length)
         if (capacity === 0) return current
-        const nextItems = list.slice(0, capacity).map(createAttachment)
+        const nextItems = list.slice(0, capacity).map((item) => createAttachment(item))
         return [...current, ...nextItems]
       })
     },
-    [disabled, maxFiles],
+    [commitFiles, disabled, maxFiles],
   )
 
   const restoreFocus = useCallback(() => {
@@ -273,22 +266,19 @@ export function PromptInput({
 
   const removeFile = useCallback(
     (id: string) => {
-      setFiles((current) => {
-        const target = current.find((item) => item.id === id)
-        if (target !== undefined) revokeAttachmentUrl(target)
-        return current.filter((item) => item.id !== id)
-      })
+      const target = filesRef.current.find((item) => item.id === id)
+      if (target === undefined) return
+      revokeAttachmentUrl(target)
+      commitFiles((current) => current.filter((item) => item.id !== id))
       restoreFocus()
     },
-    [restoreFocus],
+    [commitFiles, restoreFocus],
   )
 
   const clearFiles = useCallback(() => {
-    setFiles((current) => {
-      for (const item of current) revokeAttachmentUrl(item)
-      return []
-    })
-  }, [])
+    for (const item of filesRef.current) revokeAttachmentUrl(item)
+    commitFiles(() => [])
+  }, [commitFiles])
 
   const openFileDialog = useCallback(() => {
     if (disabled) return
@@ -325,12 +315,12 @@ export function PromptInput({
     setActiveCommandIndex(0)
     if (!isControlled) setUncontrolledText("")
     onValueChange?.("")
-    setFiles([])
+    commitFiles(() => [])
     restoreFocus()
     void Promise.resolve(onSubmit({ text: trimmed, files: outgoingFiles })).finally(() => {
-      for (const item of outgoingFiles) revokeAttachmentUrl(item)
+      if (!filesControlled) for (const item of outgoingFiles) revokeAttachmentUrl(item)
     })
-  }, [allowSubmitWhileBusy, busy, disabled, files, isControlled, onSubmit, onValueChange, restoreFocus, text])
+  }, [allowSubmitWhileBusy, busy, commitFiles, disabled, files, filesControlled, isControlled, onSubmit, onValueChange, restoreFocus, text])
 
   const selectCommand = useCallback(
     (command: PromptInputCommand) => {

@@ -6,6 +6,7 @@ import { PromptInputMentionField } from "@/bots/agent-mention-input"
 import type { AgentSuggestion } from "@/bots/agent-mentions"
 import type { PlaceId } from "@/lib/ipc"
 import { ComposerAttachmentTiles } from "@/bots/composer-attachments"
+import type { PromptInputAttachmentFile } from "@/components/ai-elements/prompt-attachments"
 import {
   PromptInput,
   PromptInputAttachButton,
@@ -39,6 +40,8 @@ export function MobileComposer({
   placeholder,
   value,
   onValueChange,
+  files,
+  onFilesChange,
   disabled = false,
   busy = false,
   stopDisabled = false,
@@ -60,6 +63,8 @@ export function MobileComposer({
   placeholder: string
   value?: string
   onValueChange?: (value: string) => void
+  files?: readonly PromptInputAttachmentFile[]
+  onFilesChange?: (files: readonly PromptInputAttachmentFile[]) => void
   disabled?: boolean
   busy?: boolean
   stopDisabled?: boolean
@@ -165,6 +170,7 @@ export function MobileComposer({
         busy={busy}
         commands={commands}
         disabled={disabled}
+        files={files}
         initialHistory={initialHistory}
         value={value}
         variant="mobile"
@@ -172,6 +178,7 @@ export function MobileComposer({
           setSheetOpen(false)
           return onSubmit(message)
         }}
+        onFilesChange={onFilesChange}
         onValueChange={onValueChange}
       >
         <PromptInputBody>

@@ -7,7 +7,7 @@ import { botSubtitle, useBotPanels, useBotViewed } from "@/bots/bot-panels"
 import { useAgentSuggestions } from "@/bots/agent-mention-input"
 import { chatAvatarState, ChatTranscript, QueuedMessages, useBotChat, useChatActions } from "@/bots/chat"
 import { isChatBusy } from "@/bots/chat-store"
-import { useBotDraft } from "@/bots/drafts"
+import { useBotDraft, useBotDraftFiles } from "@/bots/drafts"
 import { BotModelMenu } from "@/bots/model-menu"
 import { BotSidebarPanel, BotSidebarSheet, BotSidebarToggle } from "@/bots/bot-sidebar"
 import type { ListedBot, Provider } from "@/bots/ipc"
@@ -43,7 +43,8 @@ function LoadedBotPane({
   const { bot } = listed
   const chat = useBotChat(place, bot.id, listed.replying)
   const draft = useBotDraft(place, bot.id)
-  const { submit, stop, setDraft, unqueue, steerQueued } = useChatActions(place, bot.id)
+  const draftFiles = useBotDraftFiles(place, bot.id)
+  const { submit, stop, setDraft, setFiles, unqueue, steerQueued } = useChatActions(place, bot.id)
   const { handlers, dialogs, screenOpen, covered } = useBotPanels(place, bot)
   const sidebarOpen = botSidebarStore.use((open) => open)
   const galleryOpen = botGalleryStore.use((open) => open) && !sidebarOpen
@@ -95,11 +96,13 @@ function LoadedBotPane({
         above={<QueuedMessages className="mb-2" queue={chat.queue} replying={busy} onRemove={unqueue} onSteer={steerQueued} />}
         busy={busy}
         disabled={offline}
+        files={draftFiles}
         mentions={{ place, suggestions }}
         placeholder={offline ? "Offline — waiting to reconnect" : `Ask ${bot.spec.name}`}
         status={chat.status === "sending" ? "submitted" : busy ? "streaming" : "ready"}
         tools={offline ? null : <BotModelMenu bot={bot.id} busy={busy} place={place} provider={bot.spec.provider} />}
         value={draft}
+        onFilesChange={setFiles}
         onStop={stop}
         onSubmit={submit}
         onValueChange={setDraft}

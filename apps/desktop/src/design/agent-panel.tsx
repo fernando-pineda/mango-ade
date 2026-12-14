@@ -18,7 +18,7 @@ import { BotStatusAvatar } from "@/bots/bot-avatar"
 import { chatAvatarState, ChatTranscript, QueuedMessages, useBotChat, useChatActions } from "@/bots/chat"
 import { isChatBusy, type BotChatState } from "@/bots/chat-store"
 import { ComposerAttachmentTiles } from "@/bots/composer-attachments"
-import { useBotDraft } from "@/bots/drafts"
+import { useBotDraft, useBotDraftFiles } from "@/bots/drafts"
 import type { Bot, ListedBot, Outgoing } from "@/bots/ipc"
 import { botsStore, refreshBots } from "@/bots/store"
 
@@ -81,13 +81,23 @@ function ContextChip() {
 
 function DesignComposer({ place, bot, chat }: { place: PlaceId; bot: Bot; chat: BotChatState }) {
   const draft = useBotDraft(place, bot.id)
-  const { submit, stop, setDraft, unqueue, steerQueued } = useChatActions(place, bot.id, withDesignContext)
+  const draftFiles = useBotDraftFiles(place, bot.id)
+  const { submit, stop, setDraft, setFiles, unqueue, steerQueued } = useChatActions(place, bot.id, withDesignContext)
   const busy = isChatBusy(chat)
   return (
     <div className="shrink-0 px-2 pt-1 pb-2" data-agent-composer="">
       <QueuedMessages className="mb-2" queue={chat.queue} replying={busy} onRemove={unqueue} onSteer={steerQueued} />
       <ContextChip />
-      <PromptInput allowSubmitWhileBusy busy={busy} value={draft} variant="pill" onSubmit={submit} onValueChange={setDraft}>
+      <PromptInput
+        allowSubmitWhileBusy
+        busy={busy}
+        files={draftFiles}
+        value={draft}
+        variant="pill"
+        onFilesChange={setFiles}
+        onSubmit={submit}
+        onValueChange={setDraft}
+      >
         <ComposerAttachmentTiles className="px-3 pt-2 pb-0" />
         <PromptInputBody>
           <PromptInputTextarea aria-label={`Ask ${bot.spec.name} about this design`} className="px-4 pt-3 pb-1" placeholder="Ask to design or change the selection" />
