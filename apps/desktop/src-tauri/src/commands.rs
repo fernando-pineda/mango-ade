@@ -930,13 +930,74 @@ pub async fn bot_history(
 }
 
 #[tauri::command]
-pub async fn bot_attachment(
+pub async fn bot_attachment_range(
     places: State<'_, Places>,
     place: PlaceId,
     bot: u64,
     id: String,
-) -> Result<bots::AttachmentDto, CommandError> {
-    bots::attachment(&places.connector(place)?, bot, id).await
+    offset: u64,
+    length: u64,
+) -> Result<Response, CommandError> {
+    bots::attachment_range(&places.connector(place)?, bot, id, offset, length)
+        .await
+        .map(Response::new)
+}
+
+#[tauri::command]
+pub async fn bot_begin_upload(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+    kind: bots::UploadKindDto,
+    size: u64,
+) -> Result<String, CommandError> {
+    bots::begin_upload(&places.connector(place.clone())?, bot, kind, size)
+        .await
+        .map_err(bots::needs_update(&place, "send large attachments"))
+}
+
+#[tauri::command]
+pub async fn bot_discard_uploads(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+    uploads: Vec<String>,
+) -> Result<(), CommandError> {
+    bots::discard_uploads(&places.connector(place)?, bot, uploads).await
+}
+
+#[tauri::command]
+pub async fn bot_upload_chunk(
+    places: State<'_, Places>,
+    request: Request<'_>,
+) -> Result<(), CommandError> {
+    let InvokeBody::Raw(bytes) = request.body() else {
+        return Err(CommandError::BadInput("body must be raw bytes"));
+    };
+    let header = |name: &'static str| {
+        request
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .ok_or(CommandError::BadInput(name))
+    };
+    let place = PlaceId::parse(header("mango-place")?)
+        .map_err(|_| CommandError::BadInput("mango-place"))?;
+    let bot = header("mango-bot")?
+        .parse()
+        .map_err(|_| CommandError::BadInput("mango-bot must be a number"))?;
+    let offset = header("mango-offset")?
+        .parse()
+        .map_err(|_| CommandError::BadInput("mango-offset must be a number"))?;
+    let upload = header("mango-upload")?.to_owned();
+    bots::upload_chunk(
+        &places.connector(place)?,
+        bot,
+        upload,
+        offset,
+        bytes.clone(),
+    )
+    .await
 }
 
 #[tauri::command]

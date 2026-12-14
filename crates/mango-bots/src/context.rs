@@ -603,6 +603,9 @@ fn message_text(message: &ChatMessage) -> String {
             Part::Text(text) if !text.is_empty() => chunks.push(text.clone()),
             Part::Image {
                 name, mime_type, ..
+            }
+            | Part::StoredImage {
+                name, mime_type, ..
             } => chunks.push(image_label(name.as_deref(), mime_type)),
             Part::Video {
                 name,

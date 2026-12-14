@@ -8,11 +8,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use mango_client::Client;
+use mango_protocol::MAX_FRAME_LENGTH;
 use mango_protocol::apps::{Apps, AppsRequest, AppsResponse};
 use mango_protocol::bots::{
-    Action, Avatar, BotEvent, BotId, BotSpec, Bots, BotsError, BotsRequest, BotsResponse, Login,
-    Outcome, Part, Provider, ProviderStatus, Role, Schedule, SessionOptions, Tone, UiComponent,
-    WorkTaskPriority, WorkTaskStatus,
+    Action, AttachmentKind, Avatar, BotEvent, BotId, BotSpec, Bots, BotsError, BotsRequest,
+    BotsResponse, Login, MAX_TRANSFER_CHUNK_BYTES, Outcome, Part, Provider, ProviderStatus, Role,
+    Schedule, SessionOptions, Tone, UiComponent, WorkTaskPriority, WorkTaskStatus,
 };
 use mango_protocol::session::{Session, SessionId, SessionKey, SessionRequest, SessionResponse};
 use mango_test_support::{Guard, Owner};
@@ -2754,6 +2755,7 @@ async fn image_attachments_deliver_native_blocks_or_workspace_fallback_and_persi
                 mime_type: "image/png".to_owned(),
                 name: Some("clip.png".to_owned()),
                 data: png.clone(),
+                upload: None,
             }],
             videos: Vec::new(),
             files: Vec::new(),
@@ -2786,6 +2788,7 @@ async fn image_attachments_deliver_native_blocks_or_workspace_fallback_and_persi
                 mime_type: "image/png".to_owned(),
                 name: None,
                 data: png.clone(),
+                upload: None,
             }],
             videos: Vec::new(),
             files: Vec::new(),
@@ -2843,6 +2846,7 @@ async fn image_attachments_deliver_native_blocks_or_workspace_fallback_and_persi
                 mime_type: "image/png".to_owned(),
                 name: Some("fallback.png".to_owned()),
                 data: png.clone(),
+                upload: None,
             }],
             videos: Vec::new(),
             files: Vec::new(),
@@ -2890,6 +2894,7 @@ async fn video_attachments_deliver_workspace_files_native_blocks_history_and_cle
                 mime_type: "video/mp4".to_owned(),
                 name: Some("demo.mp4".to_owned()),
                 data: mp4.clone(),
+                upload: None,
             }],
             files: Vec::new(),
         })
@@ -2921,6 +2926,7 @@ async fn video_attachments_deliver_workspace_files_native_blocks_history_and_cle
                 mime_type: "video/webm".to_owned(),
                 name: None,
                 data: b"webm-bytes".to_vec(),
+                upload: None,
             }],
             files: Vec::new(),
         })
@@ -3010,6 +3016,7 @@ async fn video_attachments_deliver_workspace_files_native_blocks_history_and_cle
                 mime_type: "video/webm".to_owned(),
                 name: Some("native.webm".to_owned()),
                 data: b"native-webm".to_vec(),
+                upload: None,
             }],
             files: Vec::new(),
         })
@@ -3043,6 +3050,299 @@ async fn video_attachments_deliver_workspace_files_native_blocks_history_and_cle
         .await,
         BotsResponse::Error(BotsError::NotFound(_))
     ));
+}
+
+async fn upload(host: &Host, bot: BotId, kind: AttachmentKind, data: &[u8]) -> String {
+    let BotsResponse::Upload(upload) = host
+        .request(BotsRequest::BeginUpload {
+            bot,
+            kind,
+            size: data.len() as u64,
+        })
+        .await
+    else {
+        panic!("begin upload failed");
+    };
+    for (index, chunk) in data.chunks(MAX_TRANSFER_CHUNK_BYTES).enumerate() {
+        assert_eq!(
+            host.request(BotsRequest::UploadChunk {
+                bot,
+                upload: upload.clone(),
+                offset: (index * MAX_TRANSFER_CHUNK_BYTES) as u64,
+                data: chunk.to_vec(),
+            })
+            .await,
+            BotsResponse::Accepted
+        );
+    }
+    upload
+}
+
+async fn reply(host: &Host, request: BotsRequest) -> String {
+    let mut client = host.client().await;
+    let (response, mut events) = client.request_stream::<Bots>(request).await.unwrap();
+    assert_eq!(response, BotsResponse::Accepted);
+    let mut seen = Vec::new();
+    while let Some(event) = events.next().await {
+        let event = event.unwrap();
+        let last = matches!(event, BotEvent::Finished | BotEvent::Failed(_));
+        seen.push(event);
+        if last {
+            break;
+        }
+    }
+    said(&seen)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn videos_larger_than_a_frame_upload_and_download_in_chunks_and_stay_off_the_acp_wire() {
+    use mango_protocol::bots::{BotImage, BotVideo, BotsError};
+
+    let providers = format!(
+        "{}\n[[provider]]\nid = \"video-native\"\nlabel = \"Video Native\"\ncommand = \"{}\"\nrestricted = true\n[provider.env]\nFAKE_ACP_VIDEO_CAPABLE = \"1\"\n",
+        fake_provider(),
+        fake_agent().display()
+    );
+    let host = Host::with_providers(&providers);
+    let mut native_spec = spec();
+    native_spec.provider = "video-native".to_owned();
+    let BotsResponse::Bot(native) = host.request(BotsRequest::Create(native_spec)).await else {
+        panic!("create video-native failed");
+    };
+    let bot = native.id;
+    let video = (0..20 * 1024 * 1024 + 3)
+        .map(|index| (index % 251) as u8)
+        .collect::<Vec<_>>();
+    assert!(video.len() > MAX_FRAME_LENGTH);
+
+    let upload_id = upload(&host, bot, AttachmentKind::Video, &video).await;
+    let late = host
+        .request(BotsRequest::UploadChunk {
+            bot,
+            upload: upload_id.clone(),
+            offset: 0,
+            data: vec![1],
+        })
+        .await;
+    assert!(
+        matches!(late, BotsResponse::Error(BotsError::Refused(_))),
+        "{late:?}"
+    );
+
+    let staged = |upload: &str| BotVideo {
+        mime_type: "video/quicktime".to_owned(),
+        name: Some("Screen Recording.mov".to_owned()),
+        data: Vec::new(),
+        upload: Some(upload.to_owned()),
+    };
+    let said = reply(
+        &host,
+        BotsRequest::Send {
+            bot,
+            text: "watch this".to_owned(),
+            images: Vec::new(),
+            videos: vec![staged(&upload_id)],
+            files: Vec::new(),
+        },
+    )
+    .await;
+    assert!(said.starts_with("fallback_files=1 "), "{said}");
+    assert!(!said.contains("videos="), "{said}");
+    assert!(
+        said.contains(&format!("size: {} bytes", video.len())),
+        "{said}"
+    );
+
+    let mut client = host.client().await;
+    let (again, _) = client
+        .request_stream::<Bots>(BotsRequest::Send {
+            bot,
+            text: "again".to_owned(),
+            images: Vec::new(),
+            videos: vec![staged(&upload_id)],
+            files: Vec::new(),
+        })
+        .await
+        .unwrap();
+    assert!(
+        matches!(again, BotsResponse::Error(BotsError::Refused(_))),
+        "{again:?}"
+    );
+
+    let BotsResponse::History { messages, .. } = host.request(BotsRequest::History(bot)).await
+    else {
+        panic!("history failed");
+    };
+    let Some((attachment_id, size)) = messages[0].parts.iter().find_map(|part| match part {
+        Part::Video {
+            attachment_id,
+            size,
+            mime_type,
+            ..
+        } if mime_type == "video/quicktime" => Some((attachment_id.clone(), *size)),
+        _ => None,
+    }) else {
+        panic!("no stored video in {:?}", messages[0].parts);
+    };
+    assert_eq!(size, video.len() as u64);
+
+    let whole = host
+        .request(BotsRequest::Attachment {
+            bot,
+            id: attachment_id.clone(),
+        })
+        .await;
+    assert!(
+        matches!(whole, BotsResponse::Error(BotsError::Refused(_))),
+        "{whole:?}"
+    );
+    let oversized = host
+        .request(BotsRequest::AttachmentRange {
+            bot,
+            id: attachment_id.clone(),
+            offset: 0,
+            length: MAX_TRANSFER_CHUNK_BYTES as u64 + 1,
+        })
+        .await;
+    assert!(
+        matches!(oversized, BotsResponse::Error(BotsError::Refused(_))),
+        "{oversized:?}"
+    );
+    let mut downloaded = Vec::new();
+    while (downloaded.len() as u64) < size {
+        match host
+            .request(BotsRequest::AttachmentRange {
+                bot,
+                id: attachment_id.clone(),
+                offset: downloaded.len() as u64,
+                length: MAX_TRANSFER_CHUNK_BYTES as u64,
+            })
+            .await
+        {
+            BotsResponse::AttachmentRange {
+                mime_type,
+                size: total,
+                data,
+            } => {
+                assert_eq!((mime_type.as_str(), total), ("video/quicktime", size));
+                assert!(!data.is_empty());
+                downloaded.extend(data);
+            }
+            other => panic!("expected AttachmentRange, got {other:?}"),
+        }
+    }
+    assert!(
+        downloaded == video,
+        "the downloaded video differs from the upload"
+    );
+
+    for (kind, limit) in [
+        (AttachmentKind::Image, 25),
+        (AttachmentKind::Video, 256),
+        (AttachmentKind::File, 100),
+    ] {
+        let refused = host
+            .request(BotsRequest::BeginUpload {
+                bot,
+                kind,
+                size: limit * 1024 * 1024 + 1,
+            })
+            .await;
+        assert!(
+            matches!(&refused, BotsResponse::Error(BotsError::Refused(reason)) if reason.ends_with(&format!("exceeds the {limit} MiB limit"))),
+            "{refused:?}"
+        );
+    }
+
+    let abandoned = upload(&host, bot, AttachmentKind::File, b"draft").await;
+    assert_eq!(
+        host.request(BotsRequest::DiscardUploads {
+            bot,
+            uploads: vec![abandoned.clone()],
+        })
+        .await,
+        BotsResponse::Accepted
+    );
+    let after_discard = host
+        .request(BotsRequest::UploadChunk {
+            bot,
+            upload: abandoned,
+            offset: 0,
+            data: b"x".to_vec(),
+        })
+        .await;
+    assert!(
+        matches!(&after_discard, BotsResponse::Error(BotsError::Refused(reason)) if reason.starts_with("that upload expired")),
+        "{after_discard:?}"
+    );
+
+    let png = vec![137, 80, 78, 71, 13, 10, 26, 10];
+    let image_upload = upload(&host, bot, AttachmentKind::Image, &png).await;
+    let wrong_kind = host
+        .client()
+        .await
+        .request_stream::<Bots>(BotsRequest::Send {
+            bot,
+            text: "wrong kind".to_owned(),
+            images: Vec::new(),
+            videos: vec![staged(&image_upload)],
+            files: Vec::new(),
+        })
+        .await
+        .unwrap()
+        .0;
+    assert!(
+        matches!(wrong_kind, BotsResponse::Error(BotsError::Refused(_))),
+        "{wrong_kind:?}"
+    );
+    let said = reply(
+        &host,
+        BotsRequest::Send {
+            bot,
+            text: "look".to_owned(),
+            images: vec![BotImage {
+                mime_type: "image/png".to_owned(),
+                name: Some("shot.png".to_owned()),
+                data: Vec::new(),
+                upload: Some(image_upload),
+            }],
+            videos: Vec::new(),
+            files: Vec::new(),
+        },
+    )
+    .await;
+    assert!(said.starts_with("images=1 mimes=image/png"), "{said}");
+    let BotsResponse::History { messages, .. } = host.request(BotsRequest::History(bot)).await
+    else {
+        panic!("history failed");
+    };
+    let stored = messages
+        .iter()
+        .flat_map(|message| &message.parts)
+        .find_map(|part| match part {
+            Part::StoredImage {
+                attachment_id,
+                size,
+                ..
+            } => Some((attachment_id.clone(), *size)),
+            _ => None,
+        })
+        .expect("the staged image is stored by reference");
+    assert_eq!(stored.1, png.len() as u64);
+    assert_eq!(
+        host.request(BotsRequest::AttachmentRange {
+            bot,
+            id: stored.0,
+            offset: 0,
+            length: 1024,
+        })
+        .await,
+        BotsResponse::AttachmentRange {
+            mime_type: "image/png".to_owned(),
+            size: png.len() as u64,
+            data: png,
+        }
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -3079,16 +3379,19 @@ async fn file_attachments_reach_the_agent_as_resources_or_links_and_persist_in_h
                     mime_type: "application/pdf".to_owned(),
                     name: Some("doc.pdf".to_owned()),
                     data: pdf.clone(),
+                    upload: None,
                 },
                 BotFile {
                     mime_type: "text/markdown".to_owned(),
                     name: Some("notes.md".to_owned()),
                     data: md.clone(),
+                    upload: None,
                 },
                 BotFile {
                     mime_type: "application/zip".to_owned(),
                     name: Some("bundle.zip".to_owned()),
                     data: zip.clone(),
+                    upload: None,
                 },
             ],
         })
@@ -3229,6 +3532,7 @@ async fn file_attachments_reach_the_agent_as_resources_or_links_and_persist_in_h
                 mime_type: "text/markdown".to_owned(),
                 name: Some("notes.md".to_owned()),
                 data: md.clone(),
+                upload: None,
             }],
         })
         .await
@@ -3257,23 +3561,15 @@ async fn file_attachments_reach_the_agent_as_resources_or_links_and_persist_in_h
         "{link_reply}"
     );
 
-    let mut client3 = host.client().await;
-    let (response3, _) = client3
-        .request_stream::<Bots>(BotsRequest::Send {
+    let response3 = host
+        .request(BotsRequest::BeginUpload {
             bot,
-            text: "too big".to_owned(),
-            images: Vec::new(),
-            videos: Vec::new(),
-            files: vec![BotFile {
-                mime_type: "application/pdf".to_owned(),
-                name: None,
-                data: vec![0; 12 * 1024 * 1024 + 1],
-            }],
+            kind: AttachmentKind::File,
+            size: 100 * 1024 * 1024 + 1,
         })
-        .await
-        .unwrap();
+        .await;
     assert!(
-        matches!(response3, BotsResponse::Error(BotsError::Refused(_))),
+        matches!(&response3, BotsResponse::Error(BotsError::Refused(reason)) if reason == "an attached file exceeds the 100 MiB limit"),
         "{response3:?}"
     );
 

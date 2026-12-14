@@ -1305,9 +1305,9 @@ fn attachment_ids(parts: &[Part]) -> Vec<String> {
     parts
         .iter()
         .filter_map(|part| match part {
-            Part::Video { attachment_id, .. } | Part::File { attachment_id, .. } => {
-                Some(attachment_id.clone())
-            }
+            Part::StoredImage { attachment_id, .. }
+            | Part::Video { attachment_id, .. }
+            | Part::File { attachment_id, .. } => Some(attachment_id.clone()),
             _ => None,
         })
         .collect()

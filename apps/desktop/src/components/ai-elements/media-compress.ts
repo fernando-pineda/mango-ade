@@ -152,7 +152,7 @@ type ParsedNativeResponse = {
 
 const FRAME_HEADER_LENGTH_BYTES = 4
 
-function decodeCompressionFrame(raw: unknown): { header: Record<string, unknown>; bytes: Uint8Array } | null {
+export function decodeMediaFrame(raw: unknown): { header: Record<string, unknown>; bytes: Uint8Array } | null {
   if (!(raw instanceof ArrayBuffer) || raw.byteLength < FRAME_HEADER_LENGTH_BYTES) return null
   const headerLength = new DataView(raw).getUint32(0)
   const bytesOffset = FRAME_HEADER_LENGTH_BYTES + headerLength
@@ -167,7 +167,7 @@ function parseNativeCompressionResponse(
   fallbackName: string,
   fallbackMimeType: string,
 ): ParsedNativeResponse | null {
-  const frame = decodeCompressionFrame(raw)
+  const frame = decodeMediaFrame(raw)
   if (frame === null || frame.bytes.byteLength === 0) return null
   const { header, bytes } = frame
   const mimeType = typeof header.mimeType === "string" && header.mimeType.length > 0 ? header.mimeType : fallbackMimeType

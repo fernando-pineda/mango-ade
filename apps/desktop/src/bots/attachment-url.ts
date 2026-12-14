@@ -2,25 +2,15 @@ import { useEffect, useState } from "react"
 
 import type { PlaceId } from "@/lib/ipc"
 
-import { botAttachment, type MediaSource } from "./ipc"
+import { downloadAttachment } from "./attachment-transfer"
+import type { MediaSource } from "./ipc"
 
-type Entry = { refs: number; url: Promise<string> }
+type Entry = { refs: number; url: Promise<string>; controller: AbortController }
 
 const entries = new Map<string, Entry>()
 
 function entryKey(place: PlaceId, bot: number, id: string): string {
   return `${place}:${String(bot)}:${id}`
-}
-
-function base64Bytes(data: string): Uint8Array<ArrayBuffer> {
-  const binary = atob(data)
-  const bytes = new Uint8Array(binary.length)
-  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index)
-  return bytes
-}
-
-export function base64ObjectUrl(mimeType: string, data: string): string {
-  return URL.createObjectURL(new Blob([base64Bytes(data)], { type: mimeType }))
 }
 
 export function acquireAttachmentUrl(place: PlaceId, bot: number, id: string): Promise<string> {
@@ -30,8 +20,9 @@ export function acquireAttachmentUrl(place: PlaceId, bot: number, id: string): P
     existing.refs += 1
     return existing.url
   }
-  const url = botAttachment(place, bot, id).then((attachment) => base64ObjectUrl(attachment.mimeType, attachment.dataBase64))
-  entries.set(key, { refs: 1, url })
+  const controller = new AbortController()
+  const url = downloadAttachment(place, bot, id, controller.signal).then((blob) => URL.createObjectURL(blob))
+  entries.set(key, { refs: 1, url, controller })
   url.catch(() => {
     if (entries.get(key)?.url === url) entries.delete(key)
   })
@@ -45,6 +36,7 @@ export function releaseAttachmentUrl(place: PlaceId, bot: number, id: string): v
   entry.refs -= 1
   if (entry.refs > 0) return
   entries.delete(key)
+  entry.controller.abort()
   entry.url.then(
     (url) => {
       URL.revokeObjectURL(url)

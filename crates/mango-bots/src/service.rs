@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::DirBuilder;
 use std::future::Future;
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
@@ -13,14 +13,14 @@ use base64::engine::general_purpose::STANDARD;
 use chrono::Local;
 use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, SendError, Service, random_hex};
 use mango_protocol::bots::{
-    Action, Avatar, BlockingPrompt, Bot, BotEvent, BotFile, BotId, BotImage, BotSettings, BotSpec,
-    BotVideo, Bots, BotsError, BotsRequest, BotsResponse, BrowserStep, ChatMessage, Computer,
-    CustomComponent, CustomComponentSpec, Feedback, GeneratedImage, GenerationStatus, ImageFormat,
-    ImageGeneration, Key, KeysSent, ListedBot, Login, MAX_SENT_KEYS, MediaKind, MediaSource,
-    Outcome, Part, PeerBot, PromptKind, Provider, ProviderStatus, QueuedMessage, Role, Schedule,
-    ScheduledTask, ScheduledTaskSpec, SessionOptions, TaskRunStatus, UiChartKind, UiComponent,
-    UiMedia, UiNumber, UiPlace, WorkTask, WorkTaskPatch, WorkTaskPriority, WorkTaskSpec,
-    WorkTaskStatus, present,
+    Action, AttachmentKind, Avatar, BlockingPrompt, Bot, BotEvent, BotFile, BotId, BotImage,
+    BotSettings, BotSpec, BotVideo, Bots, BotsError, BotsRequest, BotsResponse, BrowserStep,
+    ChatMessage, Computer, CustomComponent, CustomComponentSpec, Feedback, GeneratedImage,
+    GenerationStatus, ImageFormat, ImageGeneration, Key, KeysSent, ListedBot, Login, MAX_SENT_KEYS,
+    MAX_TRANSFER_CHUNK_BYTES, MediaKind, MediaSource, Outcome, Part, PeerBot, PromptKind, Provider,
+    ProviderStatus, QueuedMessage, Role, Schedule, ScheduledTask, ScheduledTaskSpec,
+    SessionOptions, TaskRunStatus, UiChartKind, UiComponent, UiMedia, UiNumber, UiPlace, WorkTask,
+    WorkTaskPatch, WorkTaskPriority, WorkTaskSpec, WorkTaskStatus, present,
 };
 use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
 use serde::Deserialize;
@@ -59,16 +59,22 @@ const HISTORY: u32 = 100;
 const TURN_EVENT_CAPACITY: usize = 4096;
 const MAX_TEXT_BYTES: usize = 256 * 1024;
 const MAX_IMAGES_PER_MESSAGE: usize = 8;
-const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+const MIB: usize = 1024 * 1024;
+const MAX_IMAGE_BYTES: usize = 25 * MIB;
 const MAX_VIDEOS_PER_MESSAGE: usize = 4;
-const MAX_VIDEO_BYTES: usize = 12 * 1024 * 1024;
+const MAX_VIDEO_BYTES: usize = 256 * MIB;
 const MAX_DOCUMENTS_PER_MESSAGE: usize = 8;
-const MAX_DOCUMENT_BYTES: usize = 12 * 1024 * 1024;
+const MAX_DOCUMENT_BYTES: usize = 100 * MIB;
 const PATH_FALLBACK_SLACK_MS: u64 = 2_000;
 const IMAGE_NOT_RETURNED: &str = "the image did not come back in this reply";
 const MAX_EMBEDDED_TEXT_BYTES: usize = 256 * 1024;
 const MAX_EMBEDDED_TEXT_TOTAL_BYTES: usize = 1024 * 1024;
-const MAX_TOTAL_ATTACHMENT_BYTES: usize = 12 * 1024 * 1024;
+const MAX_TOTAL_ATTACHMENT_BYTES: usize = 512 * MIB;
+const MAX_INLINE_MEDIA_BYTES: u64 = 20 * MIB as u64;
+const MAX_SERVED_ATTACHMENT_BYTES: u64 = 12 * MIB as u64;
+const UPLOADS: &str = "uploads";
+const UPLOAD_TTL: Duration = Duration::from_secs(60 * 60);
+const MAX_PENDING_UPLOADS_PER_BOT: usize = 32;
 const MAX_ATTACHMENT_ID_LEN: usize = 128;
 
 static ATTACHMENT_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -366,6 +372,8 @@ struct Shared<H> {
     runners: Runners,
     reports: broadcast::Sender<BotEvent>,
     next_queued: AtomicU64,
+    uploads: Mutex<HashMap<String, Upload>>,
+    next_upload: AtomicU64,
 }
 
 #[derive(Clone)]
@@ -480,8 +488,9 @@ impl Queued {
             .map(|image| (&image.name, &image.mime_type))
             .chain(
                 input
-                    .videos
+                    .stored_images
                     .iter()
+                    .chain(&input.videos)
                     .chain(&input.files)
                     .map(|item| (&item.name, &item.mime_type)),
             )
@@ -532,20 +541,109 @@ struct PersistedAttachment {
     size: u64,
     attachment_id: String,
     abs_path: PathBuf,
-    data: Vec<u8>,
+}
+
+impl PersistedAttachment {
+    fn measured(&self) -> Measured<'_> {
+        Measured {
+            mime_type: &self.mime_type,
+            size: self.size,
+        }
+    }
+
+    fn read_inline(&self, budget: &mut u64) -> Result<Option<Vec<u8>>, String> {
+        if self.size > *budget {
+            return Ok(None);
+        }
+        let data = std::fs::read(&self.abs_path)
+            .map_err(|error| format!("cannot read {}: {error}", self.abs_path.display()))?;
+        *budget = budget.saturating_sub(data.len() as u64);
+        Ok(Some(data))
+    }
+}
+
+struct Upload {
+    bot: BotId,
+    kind: AttachmentKind,
+    size: u64,
+    written: u64,
+    writing: bool,
+    touched: Instant,
+}
+
+struct Staged {
+    path: PathBuf,
+    size: u64,
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        remove_staged(&self.path);
+    }
+}
+
+enum Body {
+    Inline(Vec<u8>),
+    Staged(Staged),
+}
+
+struct Incoming {
+    mime_type: String,
+    name: Option<String>,
+    body: Body,
+}
+
+impl Incoming {
+    fn measured(&self) -> Measured<'_> {
+        Measured {
+            mime_type: &self.mime_type,
+            size: match &self.body {
+                Body::Inline(data) => data.len() as u64,
+                Body::Staged(staged) => staged.size,
+            },
+        }
+    }
+}
+
+struct Measured<'a> {
+    mime_type: &'a str,
+    size: u64,
+}
+
+#[derive(Default)]
+struct Attached<'a> {
+    images: &'a [BotImage],
+    stored_images: &'a [PersistedAttachment],
+    videos: &'a [PersistedAttachment],
+    files: &'a [PersistedAttachment],
 }
 
 struct MessageInput {
     text: String,
     images: Vec<BotImage>,
+    stored_images: Vec<PersistedAttachment>,
     videos: Vec<PersistedAttachment>,
     files: Vec<PersistedAttachment>,
     steered: bool,
 }
 
 impl MessageInput {
+    fn attached(&self) -> Attached<'_> {
+        Attached {
+            images: &self.images,
+            stored_images: &self.stored_images,
+            videos: &self.videos,
+            files: &self.files,
+        }
+    }
+
     fn discard(&self) {
-        for item in self.videos.iter().chain(&self.files) {
+        for item in self
+            .stored_images
+            .iter()
+            .chain(&self.videos)
+            .chain(&self.files)
+        {
             if let Err(error) = std::fs::remove_file(&item.abs_path) {
                 eprintln!("bots cannot remove {}: {error}", item.abs_path.display());
             }
@@ -653,6 +751,7 @@ impl Turn {
             Part::Text(text) | Part::Reasoning(text) => !text.is_empty(),
             Part::Tool { .. }
             | Part::Image { .. }
+            | Part::StoredImage { .. }
             | Part::Video { .. }
             | Part::File { .. }
             | Part::Ui(_)
@@ -800,7 +899,10 @@ fn parts_to_events(parts: &[Part]) -> Vec<BotEvent> {
             }
             Part::Ui(component) => events.push(BotEvent::Ui(component.clone())),
             Part::Generation(generation) => events.push(BotEvent::Generation(generation.clone())),
-            Part::Image { .. } | Part::Video { .. } | Part::File { .. } => {}
+            Part::Image { .. }
+            | Part::StoredImage { .. }
+            | Part::Video { .. }
+            | Part::File { .. } => {}
         }
     }
     events
@@ -862,6 +964,15 @@ impl<H: Host> BotsService<H> {
             source,
         })?;
         let store = Store::open(&config.state_dir.join(DATABASE))?;
+        let uploads = config.state_dir.join(UPLOADS);
+        if let Err(error) = std::fs::remove_dir_all(&uploads)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            eprintln!(
+                "bots cannot clear abandoned uploads in {}: {error}",
+                uploads.display()
+            );
+        }
         store.fail_unfinished_tasks()?;
         store.fail_unfinished_generations(now_ms())?;
         start_fresh_sessions(&store);
@@ -878,6 +989,8 @@ impl<H: Host> BotsService<H> {
             runners: Runners::default(),
             reports: broadcast::channel(REPORT_BROADCAST_CAPACITY).0,
             next_queued: AtomicU64::new(1),
+            uploads: Mutex::new(HashMap::new()),
+            next_upload: AtomicU64::new(1),
         });
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(run_task_scheduler(Arc::downgrade(&shared), poll_interval));
@@ -1038,6 +1151,34 @@ impl<H: Host> Service for BotsService<H> {
                 .map(BotsResponse::Gallery),
             BotsRequest::RateGeneration { bot, id, feedback } => {
                 shared.rate_generation(bot, id, feedback)
+            }
+            BotsRequest::BeginUpload { bot, kind, size } => shared.begin_upload(bot, kind, size),
+            BotsRequest::DiscardUploads { bot, uploads } => shared.discard_uploads(bot, &uploads),
+            BotsRequest::UploadChunk {
+                bot,
+                upload,
+                offset,
+                data,
+            } => {
+                let shared = shared.clone();
+                tokio::task::spawn_blocking(move || {
+                    shared.upload_chunk(bot, &upload, offset, &data)
+                })
+                .await
+                .unwrap_or_else(|error| Err(BotsError::Storage(error.to_string())))
+            }
+            BotsRequest::AttachmentRange {
+                bot,
+                id,
+                offset,
+                length,
+            } => {
+                let shared = shared.clone();
+                tokio::task::spawn_blocking(move || {
+                    shared.read_attachment_range(bot, &id, offset, length)
+                })
+                .await
+                .unwrap_or_else(|error| Err(BotsError::Storage(error.to_string())))
             }
             BotsRequest::DeleteGeneration { bot, id } => shared.delete_generation(bot, id),
             BotsRequest::Memory(bot) => shared.memory(bot),
@@ -1471,6 +1612,7 @@ impl<H: Host> Shared<H> {
         }
         self.live().bots.remove(&bot);
         lock(&self.choices).remove(&bot);
+        self.drop_uploads(|_, upload| upload.bot == bot);
         self.host.close_display(bot).await;
         let workspace = self.workspace(bot);
         match std::fs::remove_dir_all(&workspace) {
@@ -2084,16 +2226,278 @@ impl<H: Host> Shared<H> {
         videos: Vec<BotVideo>,
         files: Vec<BotFile>,
     ) -> Result<MessageInput, BotsError> {
-        validate_message_input(&text, &images, &videos, &files)?;
-        let videos = self.persist_video_attachments(bot, videos)?;
-        let files = self.persist_file_attachments(bot, files)?;
+        let images = self.incoming(
+            bot,
+            AttachmentKind::Image,
+            images
+                .into_iter()
+                .map(|image| (image.mime_type, image.name, image.data, image.upload)),
+        )?;
+        let videos = self.incoming(
+            bot,
+            AttachmentKind::Video,
+            videos
+                .into_iter()
+                .map(|video| (video.mime_type, video.name, video.data, video.upload)),
+        )?;
+        let files = self.incoming(
+            bot,
+            AttachmentKind::File,
+            files.into_iter().map(|file| {
+                (
+                    sanitize_mime_type(&file.mime_type),
+                    file.name,
+                    file.data,
+                    file.upload,
+                )
+            }),
+        )?;
+        validate_message_input(
+            &text,
+            &images.iter().map(Incoming::measured).collect::<Vec<_>>(),
+            &videos.iter().map(Incoming::measured).collect::<Vec<_>>(),
+            &files.iter().map(Incoming::measured).collect::<Vec<_>>(),
+        )?;
+        let (mut inline, mut staged) = (Vec::new(), Vec::new());
+        for image in images {
+            match image.body {
+                Body::Inline(data) => inline.push(BotImage {
+                    mime_type: image.mime_type,
+                    name: image.name,
+                    data,
+                    upload: None,
+                }),
+                body @ Body::Staged(_) => staged.push(Incoming {
+                    mime_type: image.mime_type,
+                    name: image.name,
+                    body,
+                }),
+            }
+        }
+        let images = inline;
+        let stored_images = self.persist_attachment_items(
+            bot,
+            staged,
+            |mime, _| image_extension(mime).unwrap_or("bin").to_owned(),
+            "image",
+        )?;
+        let videos = self.persist_attachment_items(
+            bot,
+            videos,
+            |mime, _| video_extension(mime).unwrap_or("bin").to_owned(),
+            "video",
+        )?;
+        let files = self.persist_attachment_items(bot, files, attachment_extension, "file")?;
         Ok(MessageInput {
             text,
             images,
+            stored_images,
             videos,
             files,
             steered: false,
         })
+    }
+
+    fn incoming(
+        &self,
+        bot: BotId,
+        kind: AttachmentKind,
+        items: impl Iterator<Item = (String, Option<String>, Vec<u8>, Option<String>)>,
+    ) -> Result<Vec<Incoming>, BotsError> {
+        items
+            .map(|(mime_type, name, data, upload)| {
+                let body = match upload {
+                    None => Body::Inline(data),
+                    Some(_) if !data.is_empty() => {
+                        return Err(BotsError::Refused(
+                            "a staged attachment cannot also carry inline data".to_owned(),
+                        ));
+                    }
+                    Some(upload) => self.claim_upload(bot, kind, &upload)?,
+                };
+                Ok(Incoming {
+                    mime_type,
+                    name,
+                    body,
+                })
+            })
+            .collect()
+    }
+
+    fn uploads_dir(&self) -> PathBuf {
+        self.config.state_dir.join(UPLOADS)
+    }
+
+    fn begin_upload(
+        &self,
+        bot: BotId,
+        kind: AttachmentKind,
+        size: u64,
+    ) -> Result<BotsResponse, BotsError> {
+        self.store.bot(bot)?;
+        let (label, limit) = attachment_limit(kind);
+        if size == 0 {
+            return Err(BotsError::Refused(format!("the attached {label} is empty")));
+        }
+        if size > limit as u64 {
+            return Err(BotsError::Refused(format!(
+                "an attached {label} exceeds the {} MiB limit",
+                limit / MIB
+            )));
+        }
+        let dir = self.uploads_dir();
+        let id = format!(
+            "{}-{}",
+            now_ms(),
+            self.next_upload.fetch_add(1, Ordering::Relaxed)
+        );
+        let admitted = {
+            let mut uploads = lock(&self.uploads);
+            let expired = uploads
+                .iter()
+                .filter(|(_, upload)| upload.touched.elapsed() >= UPLOAD_TTL)
+                .map(|(id, _)| id.clone())
+                .collect::<Vec<_>>();
+            for id in &expired {
+                uploads.remove(id);
+            }
+            let pending = uploads.values().filter(|upload| upload.bot == bot).count();
+            let admitted = pending < MAX_PENDING_UPLOADS_PER_BOT;
+            if admitted {
+                uploads.insert(
+                    id.clone(),
+                    Upload {
+                        bot,
+                        kind,
+                        size,
+                        written: 0,
+                        writing: false,
+                        touched: Instant::now(),
+                    },
+                );
+            }
+            remove_uploads(&dir, &expired);
+            admitted
+        };
+        if !admitted {
+            return Err(BotsError::Refused(
+                "too many attachments are uploading; send or remove some first".to_owned(),
+            ));
+        }
+        let created = private_dir(&dir).and_then(|()| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(dir.join(&id))
+        });
+        if let Err(error) = created {
+            lock(&self.uploads).remove(&id);
+            return Err(storage(error));
+        }
+        Ok(BotsResponse::Upload(id))
+    }
+
+    fn upload_chunk(
+        &self,
+        bot: BotId,
+        id: &str,
+        offset: u64,
+        data: &[u8],
+    ) -> Result<BotsResponse, BotsError> {
+        if data.is_empty() || data.len() > MAX_TRANSFER_CHUNK_BYTES {
+            return Err(BotsError::Refused(format!(
+                "send between 1 byte and {} MiB per upload chunk",
+                MAX_TRANSFER_CHUNK_BYTES / MIB
+            )));
+        }
+        {
+            let mut uploads = lock(&self.uploads);
+            let upload = uploads
+                .get_mut(id)
+                .filter(|upload| upload.bot == bot)
+                .ok_or_else(upload_gone)?;
+            if upload.writing
+                || offset != upload.written
+                || offset.saturating_add(data.len() as u64) > upload.size
+            {
+                return Err(BotsError::Refused(
+                    "the upload chunk does not continue the attachment".to_owned(),
+                ));
+            }
+            upload.writing = true;
+        }
+        let path = self.uploads_dir().join(id);
+        let written = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+            .open(&path)
+            .and_then(|file| file.write_all_at(data, offset));
+        let mut uploads = lock(&self.uploads);
+        if let Err(error) = written {
+            uploads.remove(id);
+            drop(uploads);
+            remove_staged(&path);
+            return Err(storage(error));
+        }
+        let Some(upload) = uploads.get_mut(id) else {
+            drop(uploads);
+            remove_staged(&path);
+            return Err(upload_gone());
+        };
+        upload.written += data.len() as u64;
+        upload.writing = false;
+        upload.touched = Instant::now();
+        Ok(BotsResponse::Accepted)
+    }
+
+    fn discard_uploads(&self, bot: BotId, ids: &[String]) -> Result<BotsResponse, BotsError> {
+        self.store.bot(bot)?;
+        self.drop_uploads(|id, upload| upload.bot == bot && ids.contains(id));
+        Ok(BotsResponse::Accepted)
+    }
+
+    fn drop_uploads(&self, doomed: impl Fn(&String, &Upload) -> bool) {
+        let dropped = {
+            let mut uploads = lock(&self.uploads);
+            let dropped = uploads
+                .iter()
+                .filter(|(id, upload)| doomed(id, upload))
+                .map(|(id, _)| id.clone())
+                .collect::<Vec<_>>();
+            for id in &dropped {
+                uploads.remove(id);
+            }
+            dropped
+        };
+        remove_uploads(&self.uploads_dir(), &dropped);
+    }
+
+    fn claim_upload(&self, bot: BotId, kind: AttachmentKind, id: &str) -> Result<Body, BotsError> {
+        let upload = {
+            let mut uploads = lock(&self.uploads);
+            let pending = uploads
+                .get(id)
+                .filter(|upload| upload.bot == bot && upload.kind == kind)
+                .ok_or_else(upload_gone)?;
+            if pending.writing {
+                return Err(BotsError::Refused(
+                    "the attachment is still uploading".to_owned(),
+                ));
+            }
+            uploads.remove(id).ok_or_else(upload_gone)?
+        };
+        let path = self.uploads_dir().join(id);
+        if upload.written != upload.size {
+            remove_staged(&path);
+            return Err(BotsError::Refused(
+                "the attachment did not finish uploading".to_owned(),
+            ));
+        }
+        Ok(Body::Staged(Staged {
+            path,
+            size: upload.size,
+        }))
     }
 
     fn send(
@@ -2159,8 +2563,7 @@ impl<H: Host> Shared<H> {
         text: String,
     ) -> Result<MessageInput, BotsError> {
         let mut images = Vec::new();
-        let (mut video_ids, mut videos) = (Vec::new(), Vec::new());
-        let (mut file_ids, mut files) = (Vec::new(), Vec::new());
+        let (mut stored_images, mut videos, mut files) = (Vec::new(), Vec::new(), Vec::new());
         for part in parts {
             match part {
                 Part::Image {
@@ -2171,33 +2574,26 @@ impl<H: Host> Shared<H> {
                     mime_type: mime_type.clone(),
                     name: name.clone(),
                     data: data.clone(),
+                    upload: None,
                 }),
+                Part::StoredImage {
+                    mime_type,
+                    name,
+                    attachment_id,
+                    ..
+                } => stored_images.push(self.stored(bot, mime_type, name, attachment_id)?),
                 Part::Video {
                     mime_type,
                     name,
                     attachment_id,
                     ..
-                } => {
-                    video_ids.push(attachment_id.as_str());
-                    videos.push(BotVideo {
-                        mime_type: mime_type.clone(),
-                        name: name.clone(),
-                        data: self.attachment_bytes(bot, attachment_id)?,
-                    });
-                }
+                } => videos.push(self.stored(bot, mime_type, name, attachment_id)?),
                 Part::File {
                     mime_type,
                     name,
                     attachment_id,
                     ..
-                } => {
-                    file_ids.push(attachment_id.as_str());
-                    files.push(BotFile {
-                        mime_type: mime_type.clone(),
-                        name: name.clone(),
-                        data: self.attachment_bytes(bot, attachment_id)?,
-                    });
-                }
+                } => files.push(self.stored(bot, mime_type, name, attachment_id)?),
                 Part::Text(_)
                 | Part::Reasoning(_)
                 | Part::Tool { .. }
@@ -2205,32 +2601,50 @@ impl<H: Host> Shared<H> {
                 | Part::Generation(_) => {}
             }
         }
-        validate_message_input(&text, &images, &videos, &files)?;
-        let dir = self.workspace(bot).join("attachments");
-        let stored = |id: &str, mime_type: String, name: Option<String>, data: Vec<u8>| {
-            PersistedAttachment {
-                mime_type,
-                name,
-                size: data.len() as u64,
-                attachment_id: id.to_owned(),
-                abs_path: dir.join(id),
-                data,
-            }
-        };
+        let inline = images
+            .iter()
+            .map(|image| Measured {
+                mime_type: &image.mime_type,
+                size: image.data.len() as u64,
+            })
+            .chain(stored_images.iter().map(PersistedAttachment::measured))
+            .collect::<Vec<_>>();
+        validate_message_input(
+            &text,
+            &inline,
+            &videos
+                .iter()
+                .map(PersistedAttachment::measured)
+                .collect::<Vec<_>>(),
+            &files
+                .iter()
+                .map(PersistedAttachment::measured)
+                .collect::<Vec<_>>(),
+        )?;
         Ok(MessageInput {
             text,
             images,
-            videos: video_ids
-                .into_iter()
-                .zip(videos)
-                .map(|(id, video)| stored(id, video.mime_type, video.name, video.data))
-                .collect(),
-            files: file_ids
-                .into_iter()
-                .zip(files)
-                .map(|(id, file)| stored(id, file.mime_type, file.name, file.data))
-                .collect(),
+            stored_images,
+            videos,
+            files,
             steered: false,
+        })
+    }
+
+    fn stored(
+        &self,
+        bot: BotId,
+        mime_type: &str,
+        name: &Option<String>,
+        attachment_id: &str,
+    ) -> Result<PersistedAttachment, BotsError> {
+        let (_, size) = self.open_attachment(bot, attachment_id)?;
+        Ok(PersistedAttachment {
+            mime_type: mime_type.to_owned(),
+            name: name.clone(),
+            size,
+            attachment_id: attachment_id.to_owned(),
+            abs_path: self.workspace(bot).join("attachments").join(attachment_id),
         })
     }
 
@@ -2439,19 +2853,55 @@ impl<H: Host> Shared<H> {
     fn read_attachment(&self, bot: BotId, id: &str) -> Result<BotsResponse, BotsError> {
         self.store.bot(bot)?;
         let data = self.attachment_bytes(bot, id)?;
-        let mime_type = std::path::Path::new(id)
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .and_then(attachment_mime_from_extension)
-            .unwrap_or("application/octet-stream");
         Ok(BotsResponse::Attachment {
-            mime_type: mime_type.to_owned(),
+            mime_type: attachment_mime(id).to_owned(),
             name: Some(id.to_owned()),
             data,
         })
     }
 
+    fn read_attachment_range(
+        &self,
+        bot: BotId,
+        id: &str,
+        offset: u64,
+        length: u64,
+    ) -> Result<BotsResponse, BotsError> {
+        self.store.bot(bot)?;
+        if length == 0 || length > MAX_TRANSFER_CHUNK_BYTES as u64 {
+            return Err(BotsError::Refused(format!(
+                "read between 1 byte and {} MiB per attachment range",
+                MAX_TRANSFER_CHUNK_BYTES / MIB
+            )));
+        }
+        let (file, size) = self.open_attachment(bot, id)?;
+        if offset > size {
+            return Err(BotsError::Refused(
+                "the range starts past the end of the attachment".to_owned(),
+            ));
+        }
+        let mut data = vec![0; length.min(size - offset) as usize];
+        file.read_exact_at(&mut data, offset).map_err(storage)?;
+        Ok(BotsResponse::AttachmentRange {
+            mime_type: attachment_mime(id).to_owned(),
+            size,
+            data,
+        })
+    }
+
     fn attachment_bytes(&self, bot: BotId, id: &str) -> Result<Vec<u8>, BotsError> {
+        let (file, size) = self.open_attachment(bot, id)?;
+        if size > MAX_SERVED_ATTACHMENT_BYTES {
+            return Err(BotsError::Refused(
+                "attachment exceeds size limit; read it in ranges".to_owned(),
+            ));
+        }
+        let mut data = Vec::new();
+        io::Read::read_to_end(&mut { file }, &mut data).map_err(storage)?;
+        Ok(data)
+    }
+
+    fn open_attachment(&self, bot: BotId, id: &str) -> Result<(std::fs::File, u64), BotsError> {
         if !is_valid_attachment_id(id) {
             return Err(BotsError::Refused("invalid attachment id".to_owned()));
         }
@@ -2473,14 +2923,7 @@ impl<H: Host> Shared<H> {
         if !metadata.is_file() {
             return Err(BotsError::Refused("attachment not found".to_owned()));
         }
-        if metadata.len() > MAX_DOCUMENT_BYTES as u64 {
-            return Err(BotsError::Refused(
-                "attachment exceeds size limit".to_owned(),
-            ));
-        }
-        let mut data = Vec::new();
-        io::Read::read_to_end(&mut { file }, &mut data).map_err(storage)?;
-        Ok(data)
+        Ok((file, metadata.len()))
     }
 
     fn subscribe(&self, bot: BotId, events: EventSink<Bots>) -> Result<BotsResponse, BotsError> {
@@ -2516,6 +2959,12 @@ impl<H: Host> Shared<H> {
                         data: image.data.clone(),
                     })
                     .collect();
+                user_parts.extend(message.stored_images.iter().map(|image| Part::StoredImage {
+                    mime_type: image.mime_type.clone(),
+                    name: image.name.clone(),
+                    size: image.size,
+                    attachment_id: image.attachment_id.clone(),
+                }));
                 user_parts.extend(message.videos.iter().map(|video| Part::Video {
                     mime_type: video.mime_type.clone(),
                     name: video.name.clone(),
@@ -3007,25 +3456,19 @@ impl<H: Host> Shared<H> {
         }
         drop(choosing);
         self.publish_options(&running);
-        let (body, images, videos, files) = match input {
+        let (body, attached) = match input {
             TurnInput::Owner(message) if message.steered => (
                 context::with_reports(unseen, &context::steered(&message.text)),
-                message.images.as_slice(),
-                message.videos.as_slice(),
-                message.files.as_slice(),
+                message.attached(),
             ),
             TurnInput::Owner(message) => (
                 context::with_reports(unseen, &message.text),
-                message.images.as_slice(),
-                message.videos.as_slice(),
-                message.files.as_slice(),
+                message.attached(),
             ),
-            TurnInput::Reports => (context::report_prompt(unseen), &[][..], &[][..], &[][..]),
+            TurnInput::Reports => (context::report_prompt(unseen), Attached::default()),
             TurnInput::Task(task) => (
                 context::task_prompt(unseen, &task.spec.name, &task.spec.prompt),
-                &[][..],
-                &[][..],
-                &[][..],
+                Attached::default(),
             ),
         };
         let body = context::with_turn_reminder(&body);
@@ -3062,14 +3505,13 @@ impl<H: Host> Shared<H> {
                 || context::woke_from_compaction(&prior_recent);
             context::first_prompt(Some(&system), wake_up, &memory, &prior_recent, &body)
         };
-        let blocks =
-            match self.prompt_blocks(bot.id, running.caps, prompt_text, images, videos, files) {
-                Ok(blocks) => blocks,
-                Err(error) => {
-                    self.live().keys.remove(&running.key);
-                    return Err(ReplyError::Fatal(error));
-                }
-            };
+        let blocks = match self.prompt_blocks(bot.id, running.caps, prompt_text, &attached) {
+            Ok(blocks) => blocks,
+            Err(error) => {
+                self.live().keys.remove(&running.key);
+                return Err(ReplyError::Fatal(error));
+            }
+        };
         let priming = !running.primed;
         running.primed = true;
         let result = self.prompt(&mut running, blocks, turn).await;
@@ -3107,24 +3549,52 @@ impl<H: Host> Shared<H> {
         bot: BotId,
         caps: PromptCaps,
         prompt_text: String,
-        images: &[BotImage],
-        videos: &[PersistedAttachment],
-        files: &[PersistedAttachment],
+        attached: &Attached<'_>,
     ) -> Result<Vec<Value>, String> {
         let mut notes = Vec::new();
-        if !caps.image && !images.is_empty() {
-            let paths = self.write_workspace_attachments(bot, images)?;
+        let mut media = Vec::new();
+        let mut image_paths = Vec::new();
+        let mut inline_budget = MAX_INLINE_MEDIA_BYTES;
+        if caps.image {
+            for image in attached.images {
+                inline_budget = inline_budget.saturating_sub(image.data.len() as u64);
+                media.push(json!({
+                    "type": "image",
+                    "data": STANDARD.encode(&image.data),
+                    "mimeType": image.mime_type,
+                }));
+            }
+        } else {
+            image_paths.extend(self.write_workspace_attachments(bot, attached.images)?);
+        }
+        for image in attached.stored_images {
+            let inline = if caps.image {
+                image.read_inline(&mut inline_budget)?
+            } else {
+                None
+            };
+            match inline {
+                Some(data) => media.push(json!({
+                    "type": "image",
+                    "data": STANDARD.encode(&data),
+                    "mimeType": image.mime_type,
+                })),
+                None => image_paths.push(image.abs_path.display().to_string()),
+            }
+        }
+        if !image_paths.is_empty() {
             notes.push(format!(
                 "Attached image files in your workspace (read these files directly):\n{}",
-                paths
+                image_paths
                     .iter()
                     .map(|path| format!("- {path}"))
                     .collect::<Vec<_>>()
                     .join("\n")
             ));
         }
-        if !videos.is_empty() {
-            let lines = videos
+        if !attached.videos.is_empty() {
+            let lines = attached
+                .videos
                 .iter()
                 .map(|video| {
                     let display_name = video
@@ -3146,8 +3616,20 @@ impl<H: Host> Shared<H> {
                 "Attached video files in your workspace (read or inspect these files directly, e.g. with ffprobe/ffmpeg):\n{lines}"
             ));
         }
+        if caps.video {
+            for video in attached.videos {
+                if let Some(data) = video.read_inline(&mut inline_budget)? {
+                    media.push(json!({
+                        "type": "video",
+                        "data": STANDARD.encode(&data),
+                        "mimeType": video.mime_type,
+                    }));
+                }
+            }
+        }
 
-        let (file_blocks, file_notes) = file_content_blocks(files, caps.embedded);
+        let (file_blocks, file_notes) =
+            file_content_blocks(attached.files, caps.embedded, &mut inline_budget)?;
         if !file_notes.is_empty() {
             notes.push(format!(
                 "Attached files in your workspace (read these files directly):\n{}",
@@ -3164,69 +3646,18 @@ impl<H: Host> Shared<H> {
         };
 
         let mut blocks = Vec::new();
-        let has_native_media =
-            (caps.image && !images.is_empty()) || (caps.video && !videos.is_empty());
-        if !combined_text.is_empty() || (!has_native_media && file_blocks.is_empty()) {
+        if !combined_text.is_empty() || (media.is_empty() && file_blocks.is_empty()) {
             blocks.push(json!({ "type": "text", "text": combined_text }));
         }
-        if caps.image {
-            for image in images {
-                blocks.push(json!({
-                    "type": "image",
-                    "data": STANDARD.encode(&image.data),
-                    "mimeType": image.mime_type,
-                }));
-            }
-        }
-        if caps.video {
-            for video in videos {
-                blocks.push(json!({
-                    "type": "video",
-                    "data": STANDARD.encode(&video.data),
-                    "mimeType": video.mime_type,
-                }));
-            }
-        }
+        blocks.extend(media);
         blocks.extend(file_blocks);
         Ok(blocks)
-    }
-
-    fn persist_video_attachments(
-        &self,
-        bot: BotId,
-        videos: Vec<BotVideo>,
-    ) -> Result<Vec<PersistedAttachment>, BotsError> {
-        self.persist_attachment_items(
-            bot,
-            videos
-                .into_iter()
-                .map(|video| (video.mime_type, video.name, video.data))
-                .collect(),
-            |mime, _| video_extension(mime).unwrap_or("bin").to_owned(),
-            "video",
-        )
-    }
-
-    fn persist_file_attachments(
-        &self,
-        bot: BotId,
-        files: Vec<BotFile>,
-    ) -> Result<Vec<PersistedAttachment>, BotsError> {
-        self.persist_attachment_items(
-            bot,
-            files
-                .into_iter()
-                .map(|file| (sanitize_mime_type(&file.mime_type), file.name, file.data))
-                .collect(),
-            attachment_extension,
-            "file",
-        )
     }
 
     fn persist_attachment_items(
         &self,
         bot: BotId,
-        items: Vec<(String, Option<String>, Vec<u8>)>,
+        items: Vec<Incoming>,
         ext_of: impl Fn(&str, Option<&str>) -> String,
         default_stem: &'static str,
     ) -> Result<Vec<PersistedAttachment>, BotsError> {
@@ -3237,21 +3668,24 @@ impl<H: Host> Shared<H> {
         private_dir(&dir).map_err(storage)?;
         let stamp = now_ms();
         let mut persisted = Vec::with_capacity(items.len());
-        for (mime_type, name, data) in items {
-            let ext = ext_of(&mime_type, name.as_deref());
+        for item in items {
+            let ext = ext_of(&item.mime_type, item.name.as_deref());
             let seq = ATTACHMENT_SEQ.fetch_add(1, Ordering::Relaxed);
             let filename =
-                safe_attachment_filename(stamp, seq, name.as_deref(), &ext, default_stem);
+                safe_attachment_filename(stamp, seq, item.name.as_deref(), &ext, default_stem);
             let abs_path = dir.join(&filename);
-            std::fs::write(&abs_path, &data).map_err(storage)?;
-            let size = data.len() as u64;
+            let size = item.measured().size;
+            match &item.body {
+                Body::Inline(data) => std::fs::write(&abs_path, data),
+                Body::Staged(staged) => std::fs::rename(&staged.path, &abs_path),
+            }
+            .map_err(storage)?;
             persisted.push(PersistedAttachment {
-                mime_type,
-                name,
+                mime_type: item.mime_type,
+                name: item.name,
                 size,
                 attachment_id: filename,
                 abs_path,
-                data,
             });
         }
         Ok(persisted)
@@ -3719,13 +4153,13 @@ impl<H: Host> Shared<H> {
             if payloads.is_empty() {
                 paths
                     .iter()
-                    .map(|path| store_image(&dir, generation::read_image(path, MAX_DOCUMENT_BYTES)))
+                    .map(|path| store_image(&dir, generation::read_image(path, MAX_IMAGE_BYTES)))
                     .collect::<Vec<_>>()
             } else {
                 payloads
                     .iter()
                     .map(|payload| {
-                        store_image(&dir, generation::decode_image(payload, MAX_DOCUMENT_BYTES))
+                        store_image(&dir, generation::decode_image(payload, MAX_IMAGE_BYTES))
                     })
                     .collect()
             }
@@ -3885,7 +4319,7 @@ impl<H: Host> Shared<H> {
                     if u64::try_from(modified.as_millis()).unwrap_or(u64::MAX) < since {
                         return None;
                     }
-                    let image = generation::read_image(path, MAX_DOCUMENT_BYTES).ok()?;
+                    let image = generation::read_image(path, MAX_IMAGE_BYTES).ok()?;
                     if used.contains(&image.digest()) {
                         return None;
                     }
@@ -4561,7 +4995,7 @@ impl<H: Host> Shared<H> {
                 let dir = self.workspace(bot).join("attachments");
                 let path = PathBuf::from(path);
                 let stored = tokio::task::spawn_blocking(move || {
-                    store_image(&dir, generation::read_image(&path, MAX_DOCUMENT_BYTES))
+                    store_image(&dir, generation::read_image(&path, MAX_IMAGE_BYTES))
                 })
                 .await
                 .map_err(|error| error.to_string())??;
@@ -5550,10 +5984,11 @@ fn file_uri(path: &Path) -> String {
 fn file_content_blocks(
     files: &[PersistedAttachment],
     supports_embedded: bool,
-) -> (Vec<Value>, Vec<String>) {
+    inline_budget: &mut u64,
+) -> Result<(Vec<Value>, Vec<String>), String> {
     let mut blocks = Vec::new();
     let mut notes = Vec::new();
-    let mut text_budget = MAX_EMBEDDED_TEXT_TOTAL_BYTES;
+    let mut text_budget = MAX_EMBEDDED_TEXT_TOTAL_BYTES as u64;
     for file in files {
         let display_name = context::sanitize_display_name(
             file.name
@@ -5571,41 +6006,33 @@ fn file_content_blocks(
             file.abs_path.display()
         ));
         let text_kind = is_text_payload(&file.mime_type, file.name.as_deref());
-        let text_payload = text_kind
-            && file.data.len() <= MAX_EMBEDDED_TEXT_BYTES
-            && file.data.len() <= text_budget
-            && std::str::from_utf8(&file.data).is_ok();
-        if supports_embedded && text_payload {
-            text_budget = text_budget.saturating_sub(file.data.len());
-            let text = std::str::from_utf8(&file.data).unwrap_or_default();
-            blocks.push(json!({
-                "type": "resource",
-                "resource": {
-                    "uri": uri,
-                    "mimeType": file.mime_type,
-                    "text": text,
-                },
-            }));
-        } else if supports_embedded && !text_kind {
-            blocks.push(json!({
-                "type": "resource",
-                "resource": {
-                    "uri": uri,
-                    "mimeType": file.mime_type,
-                    "blob": STANDARD.encode(&file.data),
-                },
-            }));
+        let embedded = if !supports_embedded {
+            None
+        } else if text_kind {
+            let mut limit = (MAX_EMBEDDED_TEXT_BYTES as u64).min(text_budget);
+            file.read_inline(&mut limit)?
+                .and_then(|data| String::from_utf8(data).ok())
+                .map(|text| {
+                    text_budget = text_budget.saturating_sub(text.len() as u64);
+                    json!({ "uri": uri, "mimeType": file.mime_type, "text": text })
+                })
         } else {
-            blocks.push(json!({
+            file.read_inline(inline_budget)?.map(|data| {
+                json!({ "uri": uri, "mimeType": file.mime_type, "blob": STANDARD.encode(&data) })
+            })
+        };
+        blocks.push(match embedded {
+            Some(resource) => json!({ "type": "resource", "resource": resource }),
+            None => json!({
                 "type": "resource_link",
                 "uri": uri,
                 "name": display_name,
                 "mimeType": file.mime_type,
                 "size": file.size,
-            }));
-        }
+            }),
+        });
     }
-    (blocks, notes)
+    Ok((blocks, notes))
 }
 
 fn is_valid_attachment_id(id: &str) -> bool {
@@ -5650,9 +6077,9 @@ fn safe_attachment_filename(
 
 fn validate_message_input(
     text: &str,
-    images: &[BotImage],
-    videos: &[BotVideo],
-    files: &[BotFile],
+    images: &[Measured<'_>],
+    videos: &[Measured<'_>],
+    files: &[Measured<'_>],
 ) -> Result<(), BotsError> {
     if text.len() > MAX_TEXT_BYTES {
         return Err(BotsError::Refused("the message is too long".to_owned()));
@@ -5660,83 +6087,93 @@ fn validate_message_input(
     if text.trim().is_empty() && images.is_empty() && videos.is_empty() && files.is_empty() {
         return Err(BotsError::Refused("the message is empty".to_owned()));
     }
-    if images.len() > MAX_IMAGES_PER_MESSAGE {
-        return Err(BotsError::Refused(format!(
-            "attach at most {MAX_IMAGES_PER_MESSAGE} images per message"
-        )));
-    }
-    if videos.len() > MAX_VIDEOS_PER_MESSAGE {
-        return Err(BotsError::Refused(format!(
-            "attach at most {MAX_VIDEOS_PER_MESSAGE} videos per message"
-        )));
-    }
-    if files.len() > MAX_DOCUMENTS_PER_MESSAGE {
-        return Err(BotsError::Refused(format!(
-            "attach at most {MAX_DOCUMENTS_PER_MESSAGE} files per message"
-        )));
-    }
-    let mut total = 0usize;
-    for image in images {
-        if image_extension(&image.mime_type).is_none() {
+    for (items, kind, most) in [
+        (images, AttachmentKind::Image, MAX_IMAGES_PER_MESSAGE),
+        (videos, AttachmentKind::Video, MAX_VIDEOS_PER_MESSAGE),
+        (files, AttachmentKind::File, MAX_DOCUMENTS_PER_MESSAGE),
+    ] {
+        if items.len() > most {
             return Err(BotsError::Refused(format!(
-                "unsupported image type {}",
-                image.mime_type
+                "attach at most {most} {}s per message",
+                attachment_limit(kind).0
             )));
         }
-        if image.data.is_empty() {
-            return Err(BotsError::Refused("the attached image is empty".to_owned()));
-        }
-        if image.data.len() > MAX_IMAGE_BYTES {
-            return Err(BotsError::Refused(
-                "an attached image exceeds the 8 MiB limit".to_owned(),
-            ));
-        }
-        total = total.saturating_add(image.data.len());
-        if total > MAX_TOTAL_ATTACHMENT_BYTES {
-            return Err(BotsError::Refused(
-                "the attached files exceed the 12 MiB message limit".to_owned(),
-            ));
-        }
     }
-    for video in videos {
-        if video_extension(&video.mime_type).is_none() {
-            return Err(BotsError::Refused(format!(
-                "unsupported video type {}",
-                video.mime_type
-            )));
-        }
-        if video.data.is_empty() {
-            return Err(BotsError::Refused("the attached video is empty".to_owned()));
-        }
-        if video.data.len() > MAX_VIDEO_BYTES {
-            return Err(BotsError::Refused(
-                "an attached video exceeds the 12 MiB limit".to_owned(),
-            ));
-        }
-        total = total.saturating_add(video.data.len());
-        if total > MAX_TOTAL_ATTACHMENT_BYTES {
-            return Err(BotsError::Refused(
-                "the attached files exceed the 12 MiB message limit".to_owned(),
-            ));
-        }
-    }
-    for file in files {
-        if file.data.is_empty() {
-            return Err(BotsError::Refused("the attached file is empty".to_owned()));
-        }
-        if file.data.len() > MAX_DOCUMENT_BYTES {
-            return Err(BotsError::Refused(
-                "an attached file exceeds the 12 MiB limit".to_owned(),
-            ));
-        }
-        total = total.saturating_add(file.data.len());
-        if total > MAX_TOTAL_ATTACHMENT_BYTES {
-            return Err(BotsError::Refused(
-                "the attached files exceed the 12 MiB message limit".to_owned(),
-            ));
+    let mut total = 0u64;
+    for (items, kind) in [
+        (images, AttachmentKind::Image),
+        (videos, AttachmentKind::Video),
+        (files, AttachmentKind::File),
+    ] {
+        let (label, limit) = attachment_limit(kind);
+        for item in items {
+            let supported = match kind {
+                AttachmentKind::Image => image_extension(item.mime_type).is_some(),
+                AttachmentKind::Video => video_extension(item.mime_type).is_some(),
+                AttachmentKind::File => true,
+            };
+            if !supported {
+                return Err(BotsError::Refused(format!(
+                    "unsupported {label} type {}",
+                    item.mime_type
+                )));
+            }
+            if item.size == 0 {
+                return Err(BotsError::Refused(format!("the attached {label} is empty")));
+            }
+            if item.size > limit as u64 {
+                return Err(BotsError::Refused(format!(
+                    "an attached {label} exceeds the {} MiB limit",
+                    limit / MIB
+                )));
+            }
+            total = total.saturating_add(item.size);
+            if total > MAX_TOTAL_ATTACHMENT_BYTES as u64 {
+                return Err(BotsError::Refused(format!(
+                    "the attached files exceed the {} MiB message limit",
+                    MAX_TOTAL_ATTACHMENT_BYTES / MIB
+                )));
+            }
         }
     }
     Ok(())
+}
+
+fn attachment_limit(kind: AttachmentKind) -> (&'static str, usize) {
+    match kind {
+        AttachmentKind::Image => ("image", MAX_IMAGE_BYTES),
+        AttachmentKind::Video => ("video", MAX_VIDEO_BYTES),
+        AttachmentKind::File => ("file", MAX_DOCUMENT_BYTES),
+    }
+}
+
+fn attachment_mime(id: &str) -> &'static str {
+    std::path::Path::new(id)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .and_then(attachment_mime_from_extension)
+        .unwrap_or("application/octet-stream")
+}
+
+fn upload_gone() -> BotsError {
+    BotsError::Refused("that upload expired or was already sent; attach the file again".to_owned())
+}
+
+fn remove_staged(path: &Path) {
+    if let Err(error) = std::fs::remove_file(path)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        eprintln!(
+            "bots cannot remove staged upload {}: {error}",
+            path.display()
+        );
+    }
+}
+
+fn remove_uploads(dir: &Path, ids: &[String]) {
+    for id in ids {
+        remove_staged(&dir.join(id));
+    }
 }
 
 fn not_offered(choice: &Choice) -> BotsError {
@@ -6199,48 +6636,32 @@ mod tests {
         );
     }
 
+    fn sized(mime_type: &str, size: usize) -> Measured<'_> {
+        Measured {
+            mime_type,
+            size: size as u64,
+        }
+    }
+
     #[test]
     fn validate_message_input_enforces_mime_count_and_size_limits() {
-        use mango_protocol::bots::{BotImage, BotVideo};
-
-        let ok = BotImage {
-            mime_type: "image/png".to_owned(),
-            name: Some("a.png".to_owned()),
-            data: vec![1, 2, 3],
-        };
-        assert!(validate_message_input("", std::slice::from_ref(&ok), &[], &[]).is_ok());
+        let ok = sized("image/png", 3);
+        assert!(validate_message_input("", &[sized("image/png", 3)], &[], &[]).is_ok());
         assert!(validate_message_input("   ", &[], &[], &[]).is_err());
-
-        let bad_mime = BotImage {
-            mime_type: "image/svg+xml".to_owned(),
-            name: None,
-            data: vec![1, 2, 3],
-        };
-        assert!(validate_message_input("hi", &[bad_mime], &[], &[]).is_err());
-
-        let empty_bytes = BotImage {
-            mime_type: "image/png".to_owned(),
-            name: None,
-            data: Vec::new(),
-        };
-        assert!(validate_message_input("hi", &[empty_bytes], &[], &[]).is_err());
-
-        let too_many = vec![ok.clone(); MAX_IMAGES_PER_MESSAGE + 1];
+        assert!(validate_message_input("hi", &[sized("image/svg+xml", 3)], &[], &[]).is_err());
+        assert!(validate_message_input("hi", &[sized("image/png", 0)], &[], &[]).is_err());
+        let too_many = (0..=MAX_IMAGES_PER_MESSAGE)
+            .map(|_| sized(ok.mime_type, 3))
+            .collect::<Vec<_>>();
         assert!(validate_message_input("hi", &too_many, &[], &[]).is_err());
+        assert!(
+            validate_message_input("hi", &[sized("image/jpeg", MAX_IMAGE_BYTES)], &[], &[]).is_ok()
+        );
+        assert!(
+            validate_message_input("hi", &[sized("image/jpeg", MAX_IMAGE_BYTES + 1)], &[], &[])
+                .is_err()
+        );
 
-        let oversized = BotImage {
-            mime_type: "image/jpeg".to_owned(),
-            name: None,
-            data: vec![0; MAX_IMAGE_BYTES + 1],
-        };
-        assert!(validate_message_input("hi", &[oversized], &[], &[]).is_err());
-
-        let ok_video = BotVideo {
-            mime_type: "video/mp4".to_owned(),
-            name: Some("clip.mp4".to_owned()),
-            data: vec![0, 0, 0, 24, b'f', b't', b'y', b'p'],
-        };
-        assert!(validate_message_input("", &[], std::slice::from_ref(&ok_video), &[]).is_ok());
         for mime in [
             "video/mp4",
             "video/webm",
@@ -6248,49 +6669,47 @@ mod tests {
             "video/x-matroska",
             "video/ogg",
         ] {
-            let v = BotVideo {
-                mime_type: mime.to_owned(),
-                name: None,
-                data: vec![1, 2, 3],
-            };
-            assert!(validate_message_input("", &[], &[v], &[]).is_ok(), "{mime}");
+            assert!(
+                validate_message_input("", &[], &[sized(mime, 3)], &[]).is_ok(),
+                "{mime}"
+            );
         }
-
-        let bad_video_mime = BotVideo {
-            mime_type: "video/x-msvideo".to_owned(),
-            name: Some("clip.avi".to_owned()),
-            data: vec![1, 2, 3],
-        };
-        assert!(validate_message_input("hi", &[], &[bad_video_mime], &[]).is_err());
-
-        let empty_video = BotVideo {
-            mime_type: "video/mp4".to_owned(),
-            name: None,
-            data: Vec::new(),
-        };
-        assert!(validate_message_input("hi", &[], &[empty_video], &[]).is_err());
-
-        let too_many_videos = vec![ok_video.clone(); MAX_VIDEOS_PER_MESSAGE + 1];
+        assert!(validate_message_input("hi", &[], &[sized("video/x-msvideo", 3)], &[]).is_err());
+        assert!(validate_message_input("hi", &[], &[sized("video/mp4", 0)], &[]).is_err());
+        let too_many_videos = (0..=MAX_VIDEOS_PER_MESSAGE)
+            .map(|_| sized("video/mp4", 8))
+            .collect::<Vec<_>>();
         assert!(validate_message_input("hi", &[], &too_many_videos, &[]).is_err());
+        assert!(
+            validate_message_input("hi", &[], &[sized("video/webm", MAX_VIDEO_BYTES)], &[]).is_ok()
+        );
+        assert!(
+            validate_message_input("hi", &[], &[sized("video/webm", MAX_VIDEO_BYTES + 1)], &[])
+                .is_err()
+        );
 
-        let oversized_video = BotVideo {
-            mime_type: "video/webm".to_owned(),
-            name: None,
-            data: vec![0; MAX_VIDEO_BYTES + 1],
-        };
-        assert!(validate_message_input("hi", &[], &[oversized_video], &[]).is_err());
-
-        let combined_img = BotImage {
-            mime_type: "image/png".to_owned(),
-            name: None,
-            data: vec![0; 7 * 1024 * 1024],
-        };
-        let combined_vid = BotVideo {
-            mime_type: "video/mp4".to_owned(),
-            name: None,
-            data: vec![0; 6 * 1024 * 1024],
-        };
-        assert!(validate_message_input("hi", &[combined_img], &[combined_vid], &[]).is_err());
+        let big = sized("video/mp4", 200 * MIB);
+        let pair = [sized("video/mp4", 200 * MIB), sized("video/mp4", 100 * MIB)];
+        assert!(validate_message_input("hi", &[], &pair, &[]).is_ok());
+        assert!(
+            validate_message_input(
+                "hi",
+                &[sized("image/png", 13 * MIB)],
+                &[big],
+                &[sized("application/pdf", 100 * MIB)]
+            )
+            .is_ok()
+        );
+        let refused = validate_message_input(
+            "hi",
+            &[sized("image/png", 13 * MIB)],
+            &[sized("video/mp4", 200 * MIB), sized("video/mp4", 200 * MIB)],
+            &[sized("application/pdf", 100 * MIB)],
+        );
+        assert!(
+            matches!(&refused, Err(BotsError::Refused(reason)) if reason == "the attached files exceed the 512 MiB message limit"),
+            "{refused:?}"
+        );
 
         assert!(is_valid_attachment_id("1700000000000-0-clip.mp4"));
         assert!(!is_valid_attachment_id("../secret.mp4"));
@@ -6301,72 +6720,78 @@ mod tests {
 
     #[test]
     fn validate_message_input_enforces_file_limits() {
-        use mango_protocol::bots::BotFile;
-
-        let ok = BotFile {
-            mime_type: "application/pdf".to_owned(),
-            name: Some("doc.pdf".to_owned()),
-            data: vec![37, 80, 68, 70],
-        };
-        assert!(validate_message_input("", &[], &[], std::slice::from_ref(&ok)).is_ok());
-        assert!(validate_message_input("   ", &[], &[], &[]).is_err());
-
-        let empty = BotFile {
-            mime_type: "text/plain".to_owned(),
-            name: None,
-            data: Vec::new(),
-        };
-        assert!(validate_message_input("hi", &[], &[], &[empty]).is_err());
-
-        let too_many = vec![ok.clone(); MAX_DOCUMENTS_PER_MESSAGE + 1];
+        assert!(validate_message_input("", &[], &[], &[sized("application/pdf", 4)]).is_ok());
+        assert!(validate_message_input("hi", &[], &[], &[sized("text/plain", 0)]).is_err());
+        let too_many = (0..=MAX_DOCUMENTS_PER_MESSAGE)
+            .map(|_| sized("application/pdf", 4))
+            .collect::<Vec<_>>();
         assert!(validate_message_input("hi", &[], &[], &too_many).is_err());
-
-        let oversized = BotFile {
-            mime_type: "application/zip".to_owned(),
-            name: Some("big.zip".to_owned()),
-            data: vec![0; MAX_DOCUMENT_BYTES + 1],
-        };
-        assert!(validate_message_input("hi", &[], &[], &[oversized]).is_err());
-
-        let img = BotImage {
-            mime_type: "image/png".to_owned(),
-            name: None,
-            data: vec![0; 7 * 1024 * 1024],
-        };
-        let doc = BotFile {
-            mime_type: "application/pdf".to_owned(),
-            name: None,
-            data: vec![0; 6 * 1024 * 1024],
-        };
-        assert!(validate_message_input("hi", &[img], &[], &[doc]).is_err());
+        assert!(
+            validate_message_input(
+                "hi",
+                &[],
+                &[],
+                &[sized("application/zip", MAX_DOCUMENT_BYTES)]
+            )
+            .is_ok()
+        );
+        let refused = validate_message_input(
+            "hi",
+            &[],
+            &[],
+            &[sized("application/zip", MAX_DOCUMENT_BYTES + 1)],
+        );
+        assert!(
+            matches!(&refused, Err(BotsError::Refused(reason)) if reason == "an attached file exceeds the 100 MiB limit"),
+            "{refused:?}"
+        );
+        assert_eq!(
+            (
+                MAX_IMAGE_BYTES,
+                MAX_VIDEO_BYTES,
+                MAX_DOCUMENT_BYTES,
+                MAX_TOTAL_ATTACHMENT_BYTES
+            ),
+            (25 * MIB, 256 * MIB, 100 * MIB, 512 * MIB)
+        );
     }
 
     fn persisted_file(mime: &str, name: Option<&str>, data: Vec<u8>) -> PersistedAttachment {
         let ext = attachment_extension(mime, name);
-        let attachment_id = safe_attachment_filename(1, 0, name, &ext, "file");
-        let abs_path = PathBuf::from("/tmp/ws/attachments").join(&attachment_id);
+        let seq = ATTACHMENT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let attachment_id = safe_attachment_filename(1, seq, name, &ext, "file");
+        let dir = std::env::temp_dir().join(format!("mango-bots-files-{}", std::process::id()));
+        private_dir(&dir).unwrap();
+        let abs_path = dir.join(&attachment_id);
+        std::fs::write(&abs_path, &data).unwrap();
         PersistedAttachment {
             mime_type: mime.to_owned(),
             name: name.map(str::to_owned),
             size: data.len() as u64,
             attachment_id,
             abs_path,
-            data,
         }
+    }
+
+    fn sparse_file(name: &str, size: u64) -> PersistedAttachment {
+        let file = persisted_file("application/pdf", Some(name), Vec::new());
+        std::fs::File::options()
+            .write(true)
+            .open(&file.abs_path)
+            .unwrap()
+            .set_len(size)
+            .unwrap();
+        PersistedAttachment { size, ..file }
     }
 
     #[test]
     fn svg_files_pass_validation_and_are_embedded_as_text() {
-        use mango_protocol::bots::BotFile;
-
         let markup = b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec();
         for name in [Some("logo.svg".to_owned()), None] {
-            let file = BotFile {
-                mime_type: "image/svg+xml".to_owned(),
-                name: name.clone(),
-                data: markup.clone(),
-            };
-            assert!(validate_message_input("", &[], &[], &[file]).is_ok());
+            assert!(
+                validate_message_input("", &[], &[], &[sized("image/svg+xml", markup.len())])
+                    .is_ok()
+            );
             assert_eq!(
                 attachment_extension("image/svg+xml", name.as_deref()),
                 "svg"
@@ -6375,7 +6800,8 @@ mod tests {
 
             let persisted = persisted_file("image/svg+xml", name.as_deref(), markup.clone());
             assert!(persisted.attachment_id.ends_with(".svg"));
-            let (blocks, _) = file_content_blocks(&[persisted], true);
+            let (blocks, _) =
+                file_content_blocks(&[persisted], true, &mut { MAX_INLINE_MEDIA_BYTES }).unwrap();
             assert_eq!(blocks[0]["type"], "resource");
             assert_eq!(
                 blocks[0]["resource"]["text"],
@@ -6392,7 +6818,8 @@ mod tests {
         let zip = persisted_file("application/zip", Some("a.zip"), vec![80, 75, 3, 4]);
         let files = vec![text.clone(), pdf.clone(), zip.clone()];
 
-        let (blocks, notes) = file_content_blocks(&files, true);
+        let (blocks, notes) =
+            file_content_blocks(&files, true, &mut { MAX_INLINE_MEDIA_BYTES }).unwrap();
         assert_eq!(blocks.len(), 3);
         assert_eq!(notes.len(), 3);
         assert_eq!(blocks[0]["type"], "resource");
@@ -6402,7 +6829,7 @@ mod tests {
             blocks[0]["resource"]["uri"]
                 .as_str()
                 .unwrap()
-                .starts_with("file:///tmp/ws/attachments/")
+                .starts_with(&file_uri(text.abs_path.parent().unwrap()))
         );
         assert_eq!(blocks[1]["type"], "resource");
         assert_eq!(blocks[1]["resource"]["mimeType"], "application/pdf");
@@ -6415,9 +6842,10 @@ mod tests {
         assert!(notes[0].contains("name: notes.md"));
         assert!(notes[0].contains("mime: text/markdown"));
         assert!(notes[0].contains("size: 8 bytes"));
-        assert!(notes[0].contains("path: /tmp/ws/attachments/"));
+        assert!(notes[0].contains(&format!("path: {}", text.abs_path.display())));
 
-        let (blocks, notes) = file_content_blocks(&files, false);
+        let (blocks, notes) =
+            file_content_blocks(&files, false, &mut { MAX_INLINE_MEDIA_BYTES }).unwrap();
         assert_eq!(blocks.len(), 3);
         for block in &blocks {
             assert_eq!(block["type"], "resource_link");
@@ -6431,11 +6859,34 @@ mod tests {
             Some("big.txt"),
             vec![b'a'; MAX_EMBEDDED_TEXT_BYTES + 1],
         );
-        let (blocks, _) = file_content_blocks(&[big_text], true);
+        let (blocks, _) =
+            file_content_blocks(&[big_text], true, &mut { MAX_INLINE_MEDIA_BYTES }).unwrap();
         assert_eq!(blocks[0]["type"], "resource_link");
 
+        let huge = sparse_file("huge.pdf", MAX_INLINE_MEDIA_BYTES + 1);
+        let (blocks, notes) = file_content_blocks(std::slice::from_ref(&huge), true, &mut {
+            MAX_INLINE_MEDIA_BYTES
+        })
+        .unwrap();
+        assert_eq!(blocks[0]["type"], "resource_link");
+        assert_eq!(blocks[0]["size"], MAX_INLINE_MEDIA_BYTES + 1);
+        assert!(notes[0].contains(&format!("path: {}", huge.abs_path.display())));
+        std::fs::remove_file(&huge.abs_path).unwrap();
+
+        let twelve = 12 * MIB as u64;
+        let pair = [sparse_file("a.pdf", twelve), sparse_file("b.pdf", twelve)];
+        let mut budget = MAX_INLINE_MEDIA_BYTES;
+        let (blocks, _) = file_content_blocks(&pair, true, &mut budget).unwrap();
+        assert_eq!(blocks[0]["type"], "resource");
+        assert_eq!(blocks[1]["type"], "resource_link");
+        assert_eq!(budget, MAX_INLINE_MEDIA_BYTES - twelve);
+        for file in &pair {
+            std::fs::remove_file(&file.abs_path).unwrap();
+        }
+
         let invalid_utf8 = persisted_file("text/plain", Some("bad.txt"), vec![0xff, 0xfe, 0x00]);
-        let (blocks, _) = file_content_blocks(&[invalid_utf8], true);
+        let (blocks, _) =
+            file_content_blocks(&[invalid_utf8], true, &mut { MAX_INLINE_MEDIA_BYTES }).unwrap();
         assert_eq!(blocks[0]["type"], "resource_link");
 
         let many: Vec<PersistedAttachment> = (0..5)
@@ -6447,7 +6898,8 @@ mod tests {
                 )
             })
             .collect();
-        let (blocks, _) = file_content_blocks(&many, true);
+        let (blocks, _) =
+            file_content_blocks(&many, true, &mut { MAX_INLINE_MEDIA_BYTES }).unwrap();
         let embedded = blocks.iter().filter(|b| b["type"] == "resource").count();
         let linked = blocks
             .iter()

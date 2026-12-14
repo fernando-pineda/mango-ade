@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({
   questionnaire: vi.fn(),
 }))
 
-vi.mock("./ipc", () => ({ botAttachment: vi.fn() }))
+vi.mock("./ipc", () => ({ botAttachmentRange: vi.fn() }))
 vi.mock("./chat-store", async () => {
   const { createStore } = await import("@/lib/store")
   return {

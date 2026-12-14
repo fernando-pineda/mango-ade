@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it, vi } from "vitest"
 
-vi.mock("./ipc", () => ({ botAttachment: vi.fn() }))
+vi.mock("./ipc", () => ({ botAttachmentRange: vi.fn() }))
 vi.mock("@/lib/ipc", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/ipc")>()), openUrl: vi.fn() }))
 
 import { peerAgentsStore } from "./agent-mention-input"

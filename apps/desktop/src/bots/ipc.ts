@@ -2,6 +2,7 @@ import { Channel, invoke } from "@tauri-apps/api/core"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import * as v from "valibot"
 
+import type { AttachmentKind } from "@/components/ai-elements/prompt-attachments"
 import { placeIdSchema, type PlaceId } from "@/lib/ipc"
 
 const avatarSchema = v.object({ shape: v.string(), color: v.string(), eyes: v.optional(v.nullable(v.string())) })
@@ -229,7 +230,14 @@ const partSchema = v.variant("type", [
   v.object({ type: v.literal("text"), text: v.string() }),
   v.object({ type: v.literal("reasoning"), text: v.string() }),
   v.object({ type: v.literal("tool"), call: v.number(), action: actionSchema, outcome: v.nullable(outcomeSchema) }),
-  v.object({ type: v.literal("image"), mimeType: v.string(), name: v.optional(v.string()), data: v.string() }),
+  v.object({
+    type: v.literal("image"),
+    mimeType: v.string(),
+    name: v.optional(v.string()),
+    data: v.string(),
+    attachmentId: v.optional(v.string()),
+    size: v.optional(v.number()),
+  }),
   v.object({
     type: v.literal("video"),
     mimeType: v.string(),
@@ -267,8 +275,6 @@ const historySchema = v.object({
   replying: v.nullable(v.array(partSchema)),
   queue: v.array(queuedSchema),
 })
-
-const attachmentSchema = v.object({ mimeType: v.string(), dataBase64: v.string() })
 
 const settingsSchema = v.object({ generativeUiEnabled: v.boolean() })
 
@@ -328,7 +334,6 @@ export type PartDto = v.InferOutput<typeof partSchema>
 export type MessageDto = v.InferOutput<typeof messageSchema>
 export type QueuedDto = v.InferOutput<typeof queuedSchema>
 export type HistoryDto = v.InferOutput<typeof historySchema>
-export type AttachmentDto = v.InferOutput<typeof attachmentSchema>
 export type BotSettings = v.InferOutput<typeof settingsSchema>
 export type PropKind = v.InferOutput<typeof propKindSchema>
 export type ComponentProp = v.InferOutput<typeof componentPropSchema>
@@ -336,7 +341,7 @@ export type CustomComponentSpec = v.InferOutput<typeof customComponentSpecSchema
 export type CustomComponent = v.InferOutput<typeof customComponentSchema>
 export type BotReport = v.InferOutput<typeof reportSchema>
 export type BotLiveEvent = v.InferOutput<typeof liveSchema>
-export type MediaInput = { mimeType: string; name?: string; dataBase64: string }
+export type MediaInput = { mimeType: string; name?: string } & ({ dataBase64: string } | { upload: string; size: number })
 export type Outgoing = { text: string; images: MediaInput[]; videos: MediaInput[]; files: MediaInput[] }
 
 export async function listBots(place: PlaceId): Promise<ListedBot[]> {
@@ -437,8 +442,22 @@ export async function clearBot(place: PlaceId, bot: number): Promise<void> {
   await invoke("clear_bot", { place, bot })
 }
 
-export async function botAttachment(place: PlaceId, bot: number, id: string): Promise<AttachmentDto> {
-  return v.parse(attachmentSchema, await invoke("bot_attachment", { place, bot, id }))
+export async function botBeginUpload(place: PlaceId, bot: number, kind: AttachmentKind, size: number): Promise<string> {
+  return v.parse(v.string(), await invoke("bot_begin_upload", { place, bot, kind, size }))
+}
+
+export async function botDiscardUploads(place: PlaceId, bot: number, uploads: string[]): Promise<void> {
+  await invoke("bot_discard_uploads", { place, bot, uploads })
+}
+
+export async function botUploadChunk(place: PlaceId, bot: number, upload: string, offset: number, chunk: Uint8Array): Promise<void> {
+  await invoke("bot_upload_chunk", chunk, {
+    headers: { "mango-place": place, "mango-bot": String(bot), "mango-upload": upload, "mango-offset": String(offset) },
+  })
+}
+
+export async function botAttachmentRange(place: PlaceId, bot: number, id: string, offset: number, length: number): Promise<unknown> {
+  return invoke("bot_attachment_range", { place, bot, id, offset, length })
 }
 
 export async function botGallery(place: PlaceId, bot: number): Promise<GenerationDto[]> {
