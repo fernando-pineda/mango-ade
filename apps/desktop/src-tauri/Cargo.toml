@@ -43,6 +43,7 @@ tauri-plugin-notification = "2.8.1"
 tauri-plugin-opener = "2.7.3"
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "rt-multi-thread", "sync", "time"] }
+tokio-util.workspace = true
 toml = { workspace = true, features = ["display"] }
 toml_edit.workspace = true
 
@@ -54,6 +55,7 @@ objc2-user-notifications = { version = "0.3.2", default-features = false, featur
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 arboard = "3.7.0"
+mango-computer-use.workspace = true
 mango-media.workspace = true
 notify = "9.0.0"
 reqwest.workspace = true

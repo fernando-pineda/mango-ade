@@ -11,6 +11,7 @@ mod host;
 mod input;
 mod keep_alive;
 mod links;
+mod live_control;
 #[cfg(not(target_os = "ios"))]
 mod local_daemon;
 mod media;
@@ -143,6 +144,8 @@ pub fn run() -> Result<(), tauri::Error> {
             app.manage(KeepAlive::default());
             app.manage(apps::AppWatchers::default());
             app.manage(apps::AppFrames::default());
+            #[cfg(desktop)]
+            app.manage(live_control::LiveControl::default());
             notifications::install(app.handle());
             tauri::async_runtime::spawn(open_file::forget_opened(open_file::opened_dir(
                 app.handle(),
@@ -306,6 +309,27 @@ pub fn run() -> Result<(), tauri::Error> {
             apps::apps_unwatch,
             apps::app_frame_open,
             apps::app_frame_close,
+            live_control::live_control_status,
+            live_control::live_control_save_settings,
+            live_control::live_control_permissions,
+            live_control::live_control_request_permission,
+            live_control::live_control_open_permission_settings,
+            live_control::live_control_test_cerebras,
+            live_control::live_control_start,
+            live_control::live_control_steer,
+            live_control::live_control_set_mode,
+            live_control::live_control_pause,
+            live_control::live_control_resume,
+            live_control::live_control_stop,
+            live_control::live_control_confirm,
+            live_control::live_control_dismiss_annotation,
+            live_control::live_control_voice_start,
+            live_control::live_control_voice_stop,
+            live_control::live_control_voice_transcript,
+            live_control::live_control_voice_models,
+            live_control::live_control_download_voice_model,
+            live_control::live_control_open_hud,
+            live_control::live_control_close_hud,
         ])
         .run(tauri::generate_context!())
 }

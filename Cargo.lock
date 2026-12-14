@@ -2750,6 +2750,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "mango-computer-use"
+version = "2.6.1"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "futures-util",
+ "image",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "mango-daemon"
 version = "2.6.1"
 dependencies = [
@@ -2793,6 +2810,7 @@ dependencies = [
  "getrandom 0.4.3",
  "mango-bus",
  "mango-client",
+ "mango-computer-use",
  "mango-daemon",
  "mango-design",
  "mango-display",
@@ -2826,6 +2844,7 @@ dependencies = [
  "tauri-plugin-opener",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
  "toml",
  "toml_edit",
 ]

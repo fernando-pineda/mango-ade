@@ -226,6 +226,7 @@ struct ConfigFile {
     local: Option<LocalSection>,
     skill: Option<SkillSection>,
     mods: Option<Table>,
+    live_control: Option<Table>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -431,6 +432,25 @@ pub fn skill_folders() -> Result<Vec<String>, ConfigError> {
 
 pub fn mod_configs() -> Result<Table, ConfigError> {
     read().map(|file| file.mods.unwrap_or_default())
+}
+
+pub fn live_control() -> Result<Table, ConfigError> {
+    read().map(|file| file.live_control.unwrap_or_default())
+}
+
+pub fn save_live_control(values: &Table) -> Result<(), ConfigError> {
+    let path = config_path()?;
+    let parsed = values
+        .to_string()
+        .parse::<DocumentMut>()
+        .map_err(|source| ConfigError::Edit {
+            path: path.clone(),
+            source,
+        })?;
+    edit(&path, |root| {
+        root.insert("live_control", Item::Table(parsed.as_table().clone()));
+        Ok(())
+    })
 }
 
 pub struct SavedHost {
