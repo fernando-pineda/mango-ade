@@ -203,6 +203,7 @@ fn under_limit_video_and_image_pass_through_untouched() {
 
 #[test]
 fn oversized_video_over_12mb_compresses_cleanly_and_extracts_review() {
+    const LIMIT: usize = 12 * 1024 * 1024;
     if !has_ffmpeg_stack() {
         eprintln!("skipping video compression test: ffmpeg/ffprobe not installed");
         return;
@@ -213,20 +214,19 @@ fn oversized_video_over_12mb_compresses_cleanly_and_extracts_review() {
 
     let source_len = fs::metadata(&source_path).expect("stat source").len() as usize;
     assert!(
-        source_len > DEFAULT_MAX_VIDEO_BYTES,
+        source_len > LIMIT,
         "expected generated test video > 12 MiB, got {source_len} bytes"
     );
 
-    let compressed =
-        compress_video_file(&source_path, DEFAULT_MAX_VIDEO_BYTES).expect("compress >12MB video");
+    let compressed = compress_video_file(&source_path, LIMIT).expect("compress >12MB video");
     assert!(compressed.compressed);
     assert_eq!(compressed.original_bytes, source_len);
     assert_eq!(compressed.compressed_bytes, compressed.bytes.len());
     assert!(
-        compressed.compressed_bytes <= DEFAULT_MAX_VIDEO_BYTES,
+        compressed.compressed_bytes <= LIMIT,
         "compressed size {} exceeded limit {}",
         compressed.compressed_bytes,
-        DEFAULT_MAX_VIDEO_BYTES
+        LIMIT
     );
     assert_eq!(compressed.mime_type, "video/mp4");
     assert_eq!(compressed.name.as_deref(), Some("oversized.mp4"));
