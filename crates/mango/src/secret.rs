@@ -20,6 +20,11 @@ pub enum SecretCommand {
     Fill {
         name: String,
     },
+    #[command(visible_alias = "delete")]
+    Rm {
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
     Run {
         #[arg(long = "env", value_name = "VAR=NAME", value_parser = parse_binding, required = true)]
         bindings: Vec<Binding>,
@@ -52,6 +57,7 @@ pub async fn run(command: SecretCommand) -> Result<(), CommandError> {
     match command {
         SecretCommand::Ls { json } => print_list(json).await,
         SecretCommand::Fill { name } => fill(name).await,
+        SecretCommand::Rm { names } => remove_all(names).await,
         SecretCommand::Run { bindings, command } => run_with(bindings, command).await,
     }
 }
@@ -72,6 +78,17 @@ pub async fn list() -> Result<Vec<EntrySummary>, CommandError> {
         VaultResponse::Entries(entries) => Ok(entries),
         _ => Err(CommandError::UnexpectedReply),
     }
+}
+
+async fn remove_all(names: Vec<String>) -> Result<(), CommandError> {
+    let mut client = connect().await?;
+    for name in names {
+        match vault_request(&mut client, VaultRequest::Delete { name }).await? {
+            VaultResponse::Deleted => {}
+            _ => return Err(CommandError::UnexpectedReply),
+        }
+    }
+    Ok(())
 }
 
 async fn print_list(json: bool) -> Result<(), CommandError> {
