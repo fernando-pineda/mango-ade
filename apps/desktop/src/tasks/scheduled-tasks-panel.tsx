@@ -2,7 +2,6 @@ import { RiAddLine, RiDeleteBinLine, RiPencilLine, RiPlayLine } from "@remixicon
 import { useState } from "react"
 
 import { BotAvatar } from "@/bots/bot-avatar"
-import type { ListedBot } from "@/bots/ipc"
 import {
   botDeleteTask,
   botRunTask,
@@ -17,25 +16,21 @@ import { TaskForm, TaskStatus } from "@/bots/tasks-dialog"
 import { Button } from "@/components/base/buttons/button"
 import { Select, SelectItem } from "@/components/base/select/select"
 import { Switch } from "@/components/base/switch/switch"
-import type { PlaceId } from "@/lib/ipc"
 import { cx } from "@/utils/cx"
 
+import { scheduledOwner, sortScheduled, type BotKey, type PlacedAgent, type PlacedScheduled } from "./board"
+import { PlaceTag } from "./place-tag"
 import { dropScheduled, replaceScheduled } from "./scheduled"
 
-type Editing = { kind: "none" } | { kind: "new"; bot: number | null } | { kind: "edit"; task: ScheduledTask }
+type Editing = { kind: "none" } | { kind: "new"; agent: BotKey | null } | { kind: "edit"; entry: PlacedScheduled }
 
 export function scheduleLine(task: ScheduledTask): string {
   const when = task.nextRunMs === null ? `Last ${formatRunTimestamp(task.lastRunMs)}` : `Next ${formatRunTimestamp(task.nextRunMs)}`
   return `${formatSchedule(task.schedule)} · ${when}`
 }
 
-export function sortScheduled(tasks: readonly ScheduledTask[], bots: readonly ListedBot[]): ScheduledTask[] {
-  const order = new Map(bots.map((listed, index) => [listed.bot.id, index]))
-  return [...tasks].sort((a, b) => (order.get(a.botId) ?? 0) - (order.get(b.botId) ?? 0) || a.id - b.id)
-}
-
 export function ScheduledTaskRow({
-  task,
+  entry,
   owner,
   busy,
   compact = false,
@@ -44,8 +39,8 @@ export function ScheduledTaskRow({
   onEdit,
   onDelete,
 }: {
-  task: ScheduledTask
-  owner: ListedBot | null
+  entry: PlacedScheduled
+  owner: PlacedAgent | null
   busy: boolean
   compact?: boolean
   onToggle: (enabled: boolean) => void
@@ -53,6 +48,7 @@ export function ScheduledTaskRow({
   onEdit: () => void
   onDelete: () => void
 }) {
+  const { task } = entry
   return (
     <li
       className={cx(
@@ -62,11 +58,14 @@ export function ScheduledTaskRow({
       data-scheduled-task={task.id}
     >
       <div className="flex min-w-0 flex-1 items-center gap-3">
-        {owner === null ? null : <BotAvatar avatar={owner.bot.spec.avatar} size={28} still />}
+        {owner === null ? null : <BotAvatar avatar={owner.listed.bot.spec.avatar} size={28} still />}
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="truncate text-body-2-medium text-text-primary">{task.name}</span>
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="min-w-0 flex-1 truncate text-body-2-medium text-text-primary">{task.name}</span>
+            <PlaceTag label={entry.placeLabel} />
+          </div>
           <span className="truncate text-caption-1-regular text-text-secondary">
-            {owner?.bot.spec.name ?? "Agent"} · {scheduleLine(task)}
+            {owner?.listed.bot.spec.name ?? "Agent"} · {scheduleLine(task)}
           </span>
         </div>
         <TaskStatus status={task.lastStatus} />
@@ -99,30 +98,28 @@ export function ScheduledTaskRow({
 }
 
 export function ScheduledTasksPanel({
-  place,
-  bots,
+  agents,
   tasks,
   error,
   compact = false,
 }: {
-  place: PlaceId
-  bots: readonly ListedBot[]
-  tasks: readonly ScheduledTask[]
+  agents: readonly PlacedAgent[]
+  tasks: readonly PlacedScheduled[]
   error: string | null
   compact?: boolean
 }) {
   const [editing, setEditing] = useState<Editing>({ kind: "none" })
-  const [busy, setBusy] = useState<ReadonlySet<number>>(() => new Set())
+  const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set())
   const [actionError, setActionError] = useState<string | null>(null)
-  const sorted = sortScheduled(tasks, bots)
+  const sorted = sortScheduled(tasks, agents)
 
-  const act = <T,>(task: ScheduledTask, verb: string, work: Promise<T>, done: (result: T) => void) => {
-    setBusy((previous) => new Set(previous).add(task.id))
+  const act = <T,>({ key, task }: PlacedScheduled, verb: string, work: Promise<T>, done: (result: T) => void) => {
+    setBusy((previous) => new Set(previous).add(key))
     setActionError(null)
     const release = () => {
       setBusy((previous) => {
         const next = new Set(previous)
-        next.delete(task.id)
+        next.delete(key)
         return next
       })
     }
@@ -141,7 +138,13 @@ export function ScheduledTasksPanel({
   const closeForm = () => {
     setEditing({ kind: "none" })
   }
-  const formBot = editing.kind === "edit" ? editing.task.botId : editing.kind === "new" ? editing.bot : null
+  const formAgent = editing.kind === "new" ? (agents.find((agent) => agent.key === editing.agent) ?? null) : null
+  const form =
+    editing.kind === "edit"
+      ? { key: editing.entry.key, place: editing.entry.place, botId: editing.entry.task.botId }
+      : formAgent === null
+        ? null
+        : { key: `new-${formAgent.key}`, place: formAgent.place, botId: formAgent.listed.bot.id }
 
   return (
     <section aria-label="Scheduled tasks" className="flex min-h-0 flex-col gap-3" data-scheduled-panel="">
@@ -151,12 +154,12 @@ export function ScheduledTasksPanel({
         {editing.kind === "none" ? (
           <Button
             className="ms-auto"
-            disabled={bots.length === 0}
+            disabled={agents.length === 0}
             leadingIcon={RiAddLine}
             size="xs"
             variant="secondary"
             onClick={() => {
-              setEditing({ kind: "new", bot: bots[0]?.bot.id ?? null })
+              setEditing({ kind: "new", agent: agents[0]?.key ?? null })
             }}
           >
             New scheduled task
@@ -174,30 +177,31 @@ export function ScheduledTasksPanel({
             <Select
               label="Agent"
               size="sm"
-              value={editing.bot === null ? null : String(editing.bot)}
+              value={editing.agent}
               onChange={(next) => {
-                if (typeof next === "string") setEditing({ kind: "new", bot: Number(next) })
+                if (typeof next === "string") setEditing({ kind: "new", agent: next })
               }}
             >
-              {bots.map((listed) => (
-                <SelectItem key={listed.bot.id} id={String(listed.bot.id)} textValue={listed.bot.spec.name}>
+              {agents.map((agent) => (
+                <SelectItem key={agent.key} id={agent.key} textValue={`${agent.listed.bot.spec.name} ${agent.placeLabel}`}>
                   <span className="flex min-w-0 items-center gap-2">
-                    <BotAvatar avatar={listed.bot.spec.avatar} size={18} still />
-                    <span className="truncate">{listed.bot.spec.name}</span>
+                    <BotAvatar avatar={agent.listed.bot.spec.avatar} size={18} still />
+                    <span className="min-w-0 flex-1 truncate">{agent.listed.bot.spec.name}</span>
+                    <PlaceTag label={agent.placeLabel} />
                   </span>
                 </SelectItem>
               ))}
             </Select>
           ) : null}
-          {formBot === null ? null : (
+          {form === null ? null : (
             <TaskForm
-              key={editing.kind === "edit" ? editing.task.id : `new-${String(formBot)}`}
-              botId={formBot}
-              place={place}
-              task={editing.kind === "edit" ? editing.task : undefined}
+              key={form.key}
+              botId={form.botId}
+              place={form.place}
+              task={editing.kind === "edit" ? editing.entry.task : undefined}
               onCancel={closeForm}
               onSaved={(saved) => {
-                replaceScheduled(place, saved)
+                replaceScheduled(form.place, saved)
                 closeForm()
               }}
             />
@@ -206,37 +210,40 @@ export function ScheduledTasksPanel({
       )}
       {sorted.length === 0 ? (
         <p className="rounded-2xl border border-dashed border-separator-border px-3 py-6 text-center text-body-2-regular text-text-secondary">
-          {bots.length === 0 ? "Create an agent to schedule prompts." : "No scheduled tasks yet. Agents run a scheduled prompt on a cron, an interval or on demand."}
+          {agents.length === 0 ? "Create an agent to schedule prompts." : "No scheduled tasks yet. Agents run a scheduled prompt on a cron, an interval or on demand."}
         </p>
       ) : (
         <ul className={cx("grid gap-2", compact ? "grid-cols-1" : "grid-cols-1 xl:grid-cols-2")}>
-          {sorted.map((task) => (
-            <ScheduledTaskRow
-              key={task.id}
-              busy={busy.has(task.id)}
-              compact={compact}
-              owner={bots.find((listed) => listed.bot.id === task.botId) ?? null}
-              task={task}
-              onDelete={() => {
-                act(task, "delete", botDeleteTask(place, task.botId, task.id), () => {
-                  dropScheduled(place, task.id)
-                })
-              }}
-              onEdit={() => {
-                setEditing({ kind: "edit", task })
-              }}
-              onRun={() => {
-                act(task, "run", botRunTask(place, task.botId, task.id), (updated) => {
-                  replaceScheduled(place, updated)
-                })
-              }}
-              onToggle={(enabled) => {
-                act(task, "update", botUpdateTask(place, task.botId, task.id, { ...taskSpec(task), enabled }), (updated) => {
-                  replaceScheduled(place, updated)
-                })
-              }}
-            />
-          ))}
+          {sorted.map((entry) => {
+            const { place, task } = entry
+            return (
+              <ScheduledTaskRow
+                key={entry.key}
+                busy={busy.has(entry.key)}
+                compact={compact}
+                entry={entry}
+                owner={scheduledOwner(entry, agents)}
+                onDelete={() => {
+                  act(entry, "delete", botDeleteTask(place, task.botId, task.id), () => {
+                    dropScheduled(place, task.id)
+                  })
+                }}
+                onEdit={() => {
+                  setEditing({ kind: "edit", entry })
+                }}
+                onRun={() => {
+                  act(entry, "run", botRunTask(place, task.botId, task.id), (updated) => {
+                    replaceScheduled(place, updated)
+                  })
+                }}
+                onToggle={(enabled) => {
+                  act(entry, "update", botUpdateTask(place, task.botId, task.id, { ...taskSpec(task), enabled }), (updated) => {
+                    replaceScheduled(place, updated)
+                  })
+                }}
+              />
+            )
+          })}
         </ul>
       )}
     </section>

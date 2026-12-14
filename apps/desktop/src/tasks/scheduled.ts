@@ -56,17 +56,19 @@ export function dropScheduled(place: PlaceId, task: number) {
   update(place, (previous) => ({ ...previous, tasks: previous.tasks.filter((existing) => existing.id !== task) }))
 }
 
-export function useScheduledRefresh(place: PlaceId | null, bots: readonly number[], active: boolean) {
-  const botsKey = bots.join(",")
+export type ScheduledTarget = { place: PlaceId; bots: readonly number[] }
+
+export function useScheduledRefresh(targets: readonly ScheduledTarget[], active: boolean) {
+  const targetsKey = JSON.stringify(targets)
   useEffect(() => {
-    if (place === null || !active) return
-    const ids = botsKey === "" ? [] : botsKey.split(",").map(Number)
-    void refreshScheduled(place, ids)
-    const timer = setInterval(() => {
-      void refreshScheduled(place, ids)
-    }, SCHEDULED_INTERVAL_MS)
+    if (!active) return
+    const refresh = () => {
+      for (const { place, bots } of JSON.parse(targetsKey) as ScheduledTarget[]) void refreshScheduled(place, bots)
+    }
+    refresh()
+    const timer = setInterval(refresh, SCHEDULED_INTERVAL_MS)
     return () => {
       clearInterval(timer)
     }
-  }, [place, botsKey, active])
+  }, [targetsKey, active])
 }

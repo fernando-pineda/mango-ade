@@ -18,15 +18,15 @@ export function nextPage(page: Page): Page {
   return { key: page.key, count: page.count + PAGE_SIZE }
 }
 
-export function pagedCount(items: readonly { id: number }[], page: Page, pinned?: number): number {
-  return Math.max(page.count, items.findIndex((item) => item.id === pinned) + 1)
+export function pagedCount(items: readonly { key: string }[], page: Page, pinned?: string): number {
+  return Math.max(page.count, items.findIndex((item) => item.key === pinned) + 1)
 }
 
 export function pageWindow<T>(items: readonly T[], page: Page): { shown: T[]; next: T | undefined } {
   return { shown: items.slice(0, page.count), next: items.at(page.count) }
 }
 
-export function usePagedList<T extends { id: number }>(items: readonly T[], key: string, pinned?: number) {
+export function usePagedList<T extends { key: string }>(items: readonly T[], key: string, pinned?: string) {
   const [stored, setStored] = useState(() => firstPage(key))
   const reset = pageFor(stored, key)
   if (reset !== stored) setStored(reset)

@@ -1,15 +1,11 @@
 import { RiGroupLine, RiTimerLine } from "@remixicon/react"
 
 import { BotAvatar } from "@/bots/bot-avatar"
-import type { ListedBot } from "@/bots/ipc"
-import type { ScheduledTask } from "@/bots/scheduled-tasks"
-import { PlaceSwitch } from "@/components/place-switch"
-import type { PlaceId, PlaceSnapshot } from "@/lib/ipc"
-import { isConnected } from "@/lib/place-status"
 import { cx } from "@/utils/cx"
 
-import type { AgentFilter } from "./board"
-import { scheduleLine, sortScheduled } from "./scheduled-tasks-panel"
+import { scheduledOwner, sortScheduled, type AgentFilter, type BotKey, type PlacedAgent, type PlacedScheduled } from "./board"
+import { PlaceTag } from "./place-tag"
+import { scheduleLine } from "./scheduled-tasks-panel"
 import { taskFilterStore } from "./store"
 
 function FilterRow({
@@ -18,10 +14,12 @@ function FilterRow({
   count,
   icon,
   filter,
+  placeLabel,
   onPick,
 }: {
   selected: boolean
   label: string
+  placeLabel?: string
   count: number
   icon: React.ReactNode
   filter: AgentFilter
@@ -34,7 +32,7 @@ function FilterRow({
         "flex h-8 w-full min-w-0 items-center gap-2 rounded-xl px-2 text-start text-body-2-regular transition-colors",
         selected ? "bg-background-tertiary-default text-text-primary" : "text-text-secondary hover:bg-background-secondary-hover hover:text-text-primary",
       )}
-      data-task-filter={String(filter)}
+      data-task-filter={filter}
       type="button"
       onClick={() => {
         taskFilterStore.set({ ...taskFilterStore.get(), agent: filter })
@@ -43,45 +41,30 @@ function FilterRow({
     >
       {icon}
       <span className="min-w-0 flex-1 truncate">{label}</span>
+      {placeLabel === undefined ? null : <PlaceTag label={placeLabel} />}
       <span className="shrink-0 text-caption-1-regular text-text-tertiary tabular-nums">{count}</span>
     </button>
   )
 }
 
 export function TasksSidebar({
-  places,
-  place,
-  bots,
+  agents,
   counts,
   agent,
   scheduled,
   onPick,
   onShowScheduled,
 }: {
-  places: readonly PlaceSnapshot[]
-  place: PlaceId | null
-  bots: readonly ListedBot[]
-  counts: ReadonlyMap<number | null, number>
+  agents: readonly PlacedAgent[]
+  counts: ReadonlyMap<BotKey | null, number>
   agent: AgentFilter
-  scheduled: readonly ScheduledTask[]
+  scheduled: readonly PlacedScheduled[]
   onPick?: () => void
   onShowScheduled: () => void
 }) {
-  const connected = places.filter(isConnected)
   const total = [...counts.values()].reduce((sum, count) => sum + count, 0)
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-[7px] pb-2" data-tasks-sidebar="">
-      {connected.length > 1 ? (
-        <div className="px-1 pt-1">
-          <PlaceSwitch
-            places={connected}
-            value={place ?? undefined}
-            onValueChange={(next) => {
-              taskFilterStore.set({ ...taskFilterStore.get(), place: next, agent: "all" })
-            }}
-          />
-        </div>
-      ) : null}
       <div className="flex flex-col gap-0.5" role="group" aria-label="Filter by agent">
         <p className="px-2 pb-1 text-caption-1-medium text-text-secondary">Agents</p>
         <FilterRow
@@ -92,14 +75,15 @@ export function TasksSidebar({
           selected={agent === "all"}
           onPick={onPick}
         />
-        {bots.map((listed) => (
+        {agents.map((entry) => (
           <FilterRow
-            key={listed.bot.id}
-            count={counts.get(listed.bot.id) ?? 0}
-            filter={listed.bot.id}
-            icon={<BotAvatar avatar={listed.bot.spec.avatar} size={20} still />}
-            label={listed.bot.spec.name}
-            selected={agent === listed.bot.id}
+            key={entry.key}
+            count={counts.get(entry.key) ?? 0}
+            filter={entry.key}
+            icon={<BotAvatar avatar={entry.listed.bot.spec.avatar} size={20} still />}
+            label={entry.listed.bot.spec.name}
+            placeLabel={entry.placeLabel}
+            selected={agent === entry.key}
             onPick={onPick}
           />
         ))}
@@ -127,23 +111,25 @@ export function TasksSidebar({
         {scheduled.length === 0 ? (
           <p className="px-2 text-caption-1-regular text-text-tertiary">No scheduled tasks.</p>
         ) : (
-          sortScheduled(scheduled, bots).map((task) => {
-            const owner = bots.find((listed) => listed.bot.id === task.botId)
+          sortScheduled(scheduled, agents).map((entry) => {
+            const { task } = entry
+            const owner = scheduledOwner(entry, agents)
             return (
               <button
-                key={task.id}
+                key={entry.key}
                 className="flex min-h-10 w-full min-w-0 items-center gap-2 rounded-xl px-2 py-1 text-start transition-colors hover:bg-background-secondary-hover"
                 data-scheduled-summary-task={task.id}
                 type="button"
                 onClick={onShowScheduled}
               >
-                {owner === undefined ? null : <BotAvatar avatar={owner.bot.spec.avatar} size={18} still />}
+                {owner === null ? null : <BotAvatar avatar={owner.listed.bot.spec.avatar} size={18} still />}
                 <span className="flex min-w-0 flex-1 flex-col">
                   <span className={cx("truncate text-body-2-regular", task.enabled ? "text-text-primary" : "text-text-tertiary")}>
                     {task.name}
                   </span>
                   <span className="truncate text-caption-2-regular text-text-tertiary">{scheduleLine(task)}</span>
                 </span>
+                <PlaceTag label={entry.placeLabel} />
               </button>
             )
           })
