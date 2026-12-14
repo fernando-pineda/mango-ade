@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => new Promise(() => {})) }))
 
-import { ModelSettingsPanel } from "@/components/application/ai-chat/ai-chat-menus"
+import { filterModels, ModelSettingsPanel } from "@/components/application/ai-chat/ai-chat-menus"
 
 import type { SessionOptions } from "./ipc"
 import { BotModelMenu } from "./model-menu"
@@ -83,5 +83,45 @@ describe("ModelSettingsPanel", () => {
     const html = panel({ ...OPTIONS, models: [], model: null })
     expect(html).not.toContain("Models")
     expect(html).toContain("data-effort-section")
+  })
+})
+
+const MANY: SessionOptions["models"] = [
+  { id: "cloud-a/global.vendor.large-5", name: "Cloud A / Global Vendor Large 5", description: null },
+  { id: "cloud-a/eu.vendor.small-5", name: "Cloud A / EU Vendor Small 5", description: "Fast replies" },
+  { id: "hub/free-model", name: "Hub / Free Model", description: null },
+]
+
+describe("filterModels", () => {
+  it("returns every model for an empty or blank query", () => {
+    expect(filterModels(MANY, "")).toEqual(MANY)
+    expect(filterModels(MANY, "   ")).toEqual(MANY)
+  })
+
+  it("matches case-insensitively on the name, the id and the description", () => {
+    expect(filterModels(MANY, "HUB").map((option) => option.id)).toEqual(["hub/free-model"])
+    expect(filterModels(MANY, "eu.vendor").map((option) => option.id)).toEqual(["cloud-a/eu.vendor.small-5"])
+    expect(filterModels(MANY, "fast").map((option) => option.id)).toEqual(["cloud-a/eu.vendor.small-5"])
+  })
+
+  it("requires every token to match, in any order", () => {
+    expect(filterModels(MANY, "small cloud").map((option) => option.id)).toEqual(["cloud-a/eu.vendor.small-5"])
+    expect(filterModels(MANY, "large hub")).toEqual([])
+  })
+})
+
+describe("ModelSettingsPanel search", () => {
+  it("offers a search box above a list that hides its scrollbar", () => {
+    const html = panel({ ...OPTIONS, models: MANY })
+    expect(html).toContain('aria-label="Search models"')
+    expect(html).toContain('placeholder="Search models..."')
+    expect(html).toContain("[scrollbar-width:none]")
+    expect(html).toContain("[&amp;::-webkit-scrollbar]:hidden")
+    expect(html).not.toContain("data-model-empty")
+    expect(html).not.toContain("Clear search")
+  })
+
+  it("does not render the search box when the agent offers no models", () => {
+    expect(panel({ ...OPTIONS, models: [], model: null })).not.toContain("Search models")
   })
 })

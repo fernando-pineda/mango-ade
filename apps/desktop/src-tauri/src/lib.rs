@@ -142,7 +142,10 @@ pub fn run() -> Result<(), tauri::Error> {
             app.manage(Attachments::default());
             app.manage(Viewers::default());
             app.manage(design::Watches::default());
-            app.manage(KeepAlive::default());
+            let keep_alive = KeepAlive::default();
+            let stale = keep_alive.clone();
+            tauri::async_runtime::spawn_blocking(move || stale.restore_stale_keep_awake());
+            app.manage(keep_alive);
             app.manage(apps::AppWatchers::default());
             app.manage(apps::AppFrames::default());
             app.manage(widgets::WidgetWatchers::default());
@@ -219,6 +222,8 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::vault_copy,
             commands::zoom,
             commands::zoom_level,
+            commands::keep_awake_status,
+            commands::keep_awake_set,
             commands::settings,
             commands::local_daemon_issue,
             commands::notification_permission_status,
@@ -323,11 +328,16 @@ pub fn run() -> Result<(), tauri::Error> {
             widgets::widget_take_link,
         ])
         .build(tauri::generate_context!())?
-        .run(|_app, _event| {
+        .run(|app, event| {
             #[cfg(target_os = "ios")]
-            if let tauri::RunEvent::Opened { urls } = &_event {
+            if let tauri::RunEvent::Opened { urls } = &event {
                 let urls: Vec<String> = urls.iter().map(ToString::to_string).collect();
-                widgets::opened(_app, &_app.state::<widgets::PendingLink>(), &urls);
+                widgets::opened(app, &app.state::<widgets::PendingLink>(), &urls);
+            }
+            if let tauri::RunEvent::Exit = event
+                && let Some(keep_alive) = app.try_state::<KeepAlive>()
+            {
+                keep_alive.shutdown_manual_keep_awake();
             }
         });
     Ok(())

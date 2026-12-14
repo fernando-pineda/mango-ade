@@ -29,28 +29,27 @@ export function MobileTasksView({
   const tab = mobileTasksTabStore.use((current) => current)
   const sessions = placesStore.use((state) => state.sessions)
   const board = useTaskBoard(places, true)
-  const { place } = board
+  const { newPlace } = board
   const pills: { id: MobileTasksTab; label: string; count: number }[] = [
     ...COLUMNS.map((column) => ({ id: column.status, label: column.label, count: board.columns[column.status].length })),
     { id: "scheduled", label: "Scheduled", count: board.scheduled.length },
   ]
   const cards = tab === "scheduled" ? [] : board.columns[tab]
-  const { shown, next, count, loadMore } = usePagedList(cards, `${tab}:${boardKey(place, board.filter)}`)
+  const { shown, next, count, loadMore } = usePagedList(cards, `${tab}:${boardKey(board.filter)}`)
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background-full" data-mobile-tasks="">
       <MobileHeader
-        subtitle={board.snapshot?.label ?? null}
         title="Tasks"
         trailing={
-          place === null || tab === "scheduled" ? null : (
+          newPlace === null || tab === "scheduled" ? null : (
             <button
               aria-label="New task"
               className="flex size-9 items-center justify-center rounded-xl text-text-primary transition-colors active:bg-background-tertiary-default"
               data-mobile-new-task=""
               type="button"
               onClick={() => {
-                openTaskEditor(place, null, tab)
+                openTaskEditor(newPlace, null, tab)
               }}
             >
               <RiAddLine size={20} />
@@ -85,10 +84,10 @@ export function MobileTasksView({
         })}
       </div>
       <div className="mobile-scroll no-scrollbar min-h-0 flex-1 touch-pan-y overflow-y-auto px-3 pb-6" data-paged-scroll="">
-        {place === null ? (
+        {newPlace === null ? (
           <p className="px-1 py-6 text-center text-body-2-regular text-text-secondary">Connect a machine to see its Tasks board.</p>
         ) : tab === "scheduled" ? (
-          <ScheduledTasksPanel compact bots={board.bots} error={board.scheduledError} place={place} tasks={board.scheduled} />
+          <ScheduledTasksPanel compact agents={board.agents} error={board.scheduledError} tasks={board.scheduled} />
         ) : (
           <div className="flex flex-col gap-2">
             {board.actionError === null && board.error === null ? null : (
@@ -99,17 +98,17 @@ export function MobileTasksView({
             {cards.length === 0 ? (
               <p className="px-1 py-10 text-center text-body-2-regular text-text-tertiary">No tasks in this column.</p>
             ) : (
-              shown.map((task) => (
+              shown.map((entry) => (
                 <TaskCard
-                  key={task.id}
-                  owner={ownerOf(task, board.bots)}
-                  task={task}
-                  worker={liveWorker(place, task, sessions)}
+                  key={entry.key}
+                  entry={entry}
+                  owner={ownerOf(entry, board.agents)?.listed ?? null}
+                  worker={liveWorker(entry.place, entry.task, sessions)}
                   onMove={(status) => {
-                    void moveTask(place, task.id, status, moveIndex(board.tasks, task.id, status, null))
+                    void moveTask(entry.place, entry.task.id, status, moveIndex(board.tasks, entry, status, null))
                   }}
                   onOpen={(opened) => {
-                    openTaskEditor(place, opened)
+                    openTaskEditor(opened.place, opened.task)
                   }}
                   onOpenWorker={onSelectSession}
                 />

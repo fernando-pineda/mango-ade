@@ -188,6 +188,9 @@ mango secret run --env NPM_TOKEN=npm-publish -- pnpm publish
 # Type a vault password directly into the focused field on the session's display
 mango secret fill staging-admin
 
+# Delete vault entries (owner and bots only; worker sessions are refused)
+mango secret rm old-token other-token
+
 # Check daemon, session environment, display stack, vault, and host health
 mango doctor
 mango doctor --json
