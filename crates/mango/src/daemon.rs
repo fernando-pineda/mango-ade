@@ -17,7 +17,9 @@ use mango_daemon::{
 use mango_design::DesignService;
 use mango_files::FilesService;
 use mango_host::{HostService, RunPath};
+use mango_protocol::apps::{Apps, AppsRequest, AppsResponse};
 use mango_protocol::session::{AgentState, SessionId, SessionKey, TimelineEvent};
+use mango_protocol::widgets::WidgetsEvent;
 use mango_push::{AgentNotification, PushService};
 use mango_session::{HolderCommand, Lifecycle, SessionConfig, SessionService, SessionServiceError};
 use mango_transport::{
@@ -25,7 +27,8 @@ use mango_transport::{
     UnixError, default_config_path, default_socket_path, default_state_root, prepare_private_dir,
 };
 use mango_vault::VaultService;
-use tokio::sync::mpsc;
+use mango_widgets::{Fetched, Resolver, WidgetsService};
+use tokio::sync::{broadcast, mpsc};
 
 use crate::bot_host::BotHost;
 use crate::directory::SessionTree;
@@ -72,6 +75,8 @@ pub enum DaemonCommandError {
     Push(#[from] mango_push::OpenError),
     #[error(transparent)]
     Apps(#[from] mango_apps::OpenError),
+    #[error(transparent)]
+    Widgets(#[from] mango_widgets::OpenError),
     #[error(transparent)]
     Registry(#[from] DuplicateFamily),
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -122,6 +127,14 @@ pub async fn run(args: DaemonArgs) -> Result<DaemonOutcome, DaemonCommandError> 
         browser_opened_events,
     ));
     let push = PushService::open(&root.join("push"), &config_file)?;
+    let widgets = WidgetsService::open_with(
+        &root.join("widgets"),
+        DaemonResolver {
+            socket: socket.clone(),
+            vault_dir: vault_dir.clone(),
+        },
+    )?;
+    tokio::spawn(reload_widgets(widgets.subscribe(), push.clone()));
     let services = Services::new()
         .with(BusService::open(
             &root.join("bus"),
@@ -135,7 +148,8 @@ pub async fn run(args: DaemonArgs) -> Result<DaemonOutcome, DaemonCommandError> 
             &root.join("apps"),
             LoginEnv(sessions.clone()),
         )?)?
-        .with(DesignService::open(&root.join("design")))?;
+        .with(DesignService::open(&root.join("design")))?
+        .with(widgets)?;
     let (services, displays) = if args.local && !cfg!(target_os = "macos") {
         let services = services.with(VaultService::new(vault_dir.clone(), NoDisplay, timeline))?;
         (services, Displays::none())
@@ -224,6 +238,60 @@ struct LoginEnv(SessionService);
 impl BackendEnv for LoginEnv {
     fn env(&self) -> std::pin::Pin<Box<dyn Future<Output = Vec<(String, String)>> + Send + '_>> {
         Box::pin(self.0.login_env())
+    }
+}
+
+struct DaemonResolver {
+    socket: PathBuf,
+    vault_dir: PathBuf,
+}
+
+impl Resolver for DaemonResolver {
+    fn app_backend<'a>(&'a self, slug: &'a str, method: &'a str, params: String) -> Fetched<'a> {
+        Box::pin(async move {
+            let mut client = mango_client::Client::connect_unix(&self.socket)
+                .await
+                .map_err(|error| error.to_string())?;
+            match client
+                .request::<Apps>(AppsRequest::BackendCall {
+                    slug: slug.to_owned(),
+                    method: method.to_owned(),
+                    params,
+                })
+                .await
+                .map_err(|error| error.to_string())?
+            {
+                AppsResponse::BackendResult(result) => Ok(result),
+                AppsResponse::Error(error) => Err(error.to_string()),
+                other => Err(format!("unexpected answer {other:?}")),
+            }
+        })
+    }
+
+    fn secret<'a>(&'a self, name: &'a str) -> Fetched<'a> {
+        Box::pin(async move {
+            mango_vault::read_password(&self.vault_dir, name)
+                .await
+                .map_err(|error| error.to_string())?
+                .map(|password| password.expose().to_owned())
+                .ok_or_else(|| format!("no vault entry named {name:?}"))
+        })
+    }
+}
+
+async fn reload_widgets(mut events: broadcast::Receiver<WidgetsEvent>, push: PushService) {
+    loop {
+        let slug = match events.recv().await {
+            Ok(
+                WidgetsEvent::Created(widget)
+                | WidgetsEvent::Updated(widget)
+                | WidgetsEvent::DataChanged(widget),
+            ) => widget.slug,
+            Ok(WidgetsEvent::Deleted { slug }) => slug,
+            Ok(WidgetsEvent::Resync) | Err(broadcast::error::RecvError::Lagged(_)) => String::new(),
+            Err(broadcast::error::RecvError::Closed) => break,
+        };
+        push.notify_widget_reload(&slug);
     }
 }
 

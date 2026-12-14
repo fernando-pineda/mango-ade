@@ -11,6 +11,7 @@ use mango_protocol::bots::{
     UiWeatherDay, UiWeatherHour, present,
 };
 use mango_protocol::session::SessionId;
+use mango_protocol::widgets::WidgetSize;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -222,7 +223,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "render_ui",
-            description: "Show the owner a Generative UI card in the chat, rendered with the app's design system. One card per call, by kind: image (a screenshot or evidence picture), carousel (several images or videos), video, metrics (stat cards), table, chart (area: trends over labels; bar: per-label comparison, a second series draws as a line; ranked: one series as a sorted breakdown), progress (multi-step task status), callout (a status notice), weather (a forecast card), places_map (places on a map), questionnaire (questions the owner answers in the card; their answers come back as a chat message) or custom (a saved custom component by slug, with data for its props). Media src and place photos are absolute local file paths on this machine or http(s) URLs; local files are copied into the chat so the owner sees them on every device.",
+            description: "Show the owner a Generative UI card in the chat, rendered with the app's design system. One card per call, by kind: image (a screenshot or evidence picture), carousel (several images or videos), video, metrics (stat cards), table, chart (area: trends over labels; bar: per-label comparison, a second series draws as a line; ranked: one series as a sorted breakdown), progress (multi-step task status), callout (a status notice), weather (a forecast card), places_map (places on a map), questionnaire (questions the owner answers in the card; their answers come back as a chat message), custom (a saved custom component by slug, with data for its props) or widget (a live preview of a Mango Home Screen widget by slug, with an optional size, plus the hint to add it on the Home Screen). Media src and place photos are absolute local file paths on this machine or http(s) URLs; local files are copied into the chat so the owner sees them on every device.",
             input_schema: || {
                 let media = json!({
                     "type": "object",
@@ -323,7 +324,7 @@ pub fn tools() -> Vec<Tool> {
                 });
                 object(
                     json!({
-                        "kind": { "type": "string", "enum": ["image", "carousel", "video", "metrics", "table", "chart", "progress", "callout", "weather", "places_map", "questionnaire", "custom"] },
+                        "kind": { "type": "string", "enum": ["image", "carousel", "video", "metrics", "table", "chart", "progress", "callout", "weather", "places_map", "questionnaire", "custom", "widget"] },
                         "title": { "type": "string", "description": "Optional heading (required for callout)." },
                         "src": { "type": "string", "minLength": 1, "description": "image and video: absolute local file path or http(s) URL." },
                         "alt": { "type": "string", "description": "image and video: short description of the media." },
@@ -359,12 +360,22 @@ pub fn tools() -> Vec<Tool> {
                         "questions": questions,
                         "component": { "type": "string", "minLength": 1, "description": "custom: the slug of a saved custom component (ui_component_list)." },
                         "data": { "type": "object", "description": "custom: values for the component's props." },
+                        "slug": { "type": "string", "minLength": 1, "description": "widget: the slug of a Mango widget (widget_list)." },
+                        "size": { "type": "string", "enum": ["small", "medium", "large"], "description": "widget: preview size, default the widget's first supported size." },
                     }),
                     &["kind"],
                 )
             },
             annotations: WRITES,
-            call: |arguments| act_with(arguments, render_ui),
+            call: |arguments| {
+                Box::pin(respond(arguments, |input: RenderUi| async move {
+                    let mut action = render_ui(input)?;
+                    if let Action::RenderUi(UiComponent::Widget { slug, title, .. }) = &mut action {
+                        *title = super::widget_tools::title(slug).await?;
+                    }
+                    act(action).await
+                }))
+            },
         },
         Tool {
             name: "ui_component_list",
@@ -1020,6 +1031,7 @@ pub fn tools() -> Vec<Tool> {
         },
     ];
     tools.extend(super::app_tools::tools());
+    tools.extend(super::widget_tools::tools());
     tools.extend(super::design_tools::tools());
     tools
 }
@@ -1335,6 +1347,10 @@ enum RenderUi {
         component: String,
         data: Option<Map<String, Value>>,
     },
+    Widget {
+        slug: String,
+        size: Option<WidgetSize>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1589,6 +1605,11 @@ fn render_ui(input: RenderUi) -> Result<Action, CommandError> {
             format: 0,
             template: String::new(),
             data: Value::Object(data.unwrap_or_default()).to_string(),
+        },
+        RenderUi::Widget { slug, size } => UiComponent::Widget {
+            slug,
+            title: String::new(),
+            size,
         },
     }))
 }
@@ -2483,6 +2504,14 @@ mod tests {
                 format: 0,
                 template: String::new(),
                 data: r#"{"service":"api"}"#.to_owned(),
+            }
+        );
+        assert_eq!(
+            parse(json!({ "kind": "widget", "slug": "pickleball", "size": "small" })),
+            UiComponent::Widget {
+                slug: "pickleball".to_owned(),
+                title: String::new(),
+                size: Some(WidgetSize::Small),
             }
         );
         assert_eq!(

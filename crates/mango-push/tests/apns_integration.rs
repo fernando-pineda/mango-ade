@@ -695,6 +695,65 @@ async fn notify_agent_dispatches_non_blocking_in_background() {
     let _ = task.await;
 }
 
+#[tokio::test]
+async fn widget_reloads_are_silent_background_pushes() {
+    let dir = TempDir::new("widget-reload");
+    let mock = MockApnsServer::start().await;
+    let (key_path, _) = write_test_p8(dir.path());
+    let service = PushService::open_with_apns(
+        &dir.path().join("push"),
+        Some(ApnsConfig {
+            key_path,
+            key_id: "WIDGETKEY1".to_owned(),
+            team_id: "TEAM456789".to_owned(),
+            topic: DEFAULT_TOPIC.to_owned(),
+            endpoint: Some(mock.endpoint()),
+        }),
+    )
+    .unwrap();
+    let (mut client, stop, task) = start_daemon(dir.path(), service.clone()).await;
+    client
+        .request::<Push>(PushRequest::RegisterDevice {
+            token: "fedcba98".repeat(8),
+            environment: PushEnvironment::Production,
+            device_name: None,
+        })
+        .await
+        .unwrap();
+
+    service.notify_widget_reload("scoreboard");
+    service.notify_widget_reload("signups");
+
+    let mut received = Vec::new();
+    for _ in 0..100 {
+        received = mock.take_requests();
+        if !received.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(received.len(), 1);
+    let request = &received[0];
+    assert_eq!(
+        request.headers.get("apns-push-type").map(String::as_str),
+        Some("background")
+    );
+    assert_eq!(
+        request.headers.get("apns-priority").map(String::as_str),
+        Some("5")
+    );
+    assert_eq!(
+        request.body["aps"],
+        serde_json::json!({ "content-available": 1 })
+    );
+    assert_eq!(request.body["mango_widget_reload"], true);
+    assert_eq!(request.body["widget_slug"], "scoreboard");
+    assert!(request.body["aps"].get("alert").is_none());
+
+    let _ = stop.send(());
+    let _ = task.await;
+}
+
 fn test_avatar() -> Avatar {
     Avatar {
         shape: "heart".to_owned(),

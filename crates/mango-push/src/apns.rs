@@ -5,11 +5,10 @@ use std::time::Duration;
 use mango_protocol::push::PushEnvironment;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, StatusCode};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::config::ApnsConfig;
 use crate::jwt::{JwtError, JwtSigner};
-use crate::payload::ApnsPayload;
 use crate::store::RegisteredDevice;
 
 const PRODUCTION_ENDPOINT: &str = "https://api.push.apple.com";
@@ -32,6 +31,21 @@ pub enum ApnsInitError {
     InvalidTopic(String),
     #[error("cannot build APNs HTTP client: {0}")]
     Http(#[from] reqwest::Error),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PushType {
+    Alert,
+    Background,
+}
+
+impl PushType {
+    pub(crate) const fn headers(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Alert => ("alert", "10"),
+            Self::Background => ("background", "5"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,7 +109,8 @@ impl ApnsClient {
     pub(crate) async fn send(
         &self,
         device: &RegisteredDevice,
-        payload: &ApnsPayload,
+        payload: &impl Serialize,
+        push_type: PushType,
     ) -> SendOutcome {
         let token = match self.signer.token() {
             Ok(token) => token,
@@ -109,13 +124,14 @@ impl ApnsClient {
         let mut headers = HeaderMap::new();
         headers.insert(AUTHORIZATION, auth);
         headers.insert(HeaderName::from_static("apns-topic"), self.topic.clone());
+        let (kind, priority) = push_type.headers();
         headers.insert(
             HeaderName::from_static("apns-push-type"),
-            HeaderValue::from_static("alert"),
+            HeaderValue::from_static(kind),
         );
         headers.insert(
             HeaderName::from_static("apns-priority"),
-            HeaderValue::from_static("10"),
+            HeaderValue::from_static(priority),
         );
 
         let response = match self
@@ -184,6 +200,12 @@ mod tests {
         );
         std::fs::write(&path, pem).unwrap();
         path
+    }
+
+    #[test]
+    fn background_pushes_use_the_background_type_and_low_priority() {
+        assert_eq!(PushType::Alert.headers(), ("alert", "10"));
+        assert_eq!(PushType::Background.headers(), ("background", "5"));
     }
 
     #[test]

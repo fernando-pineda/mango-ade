@@ -32,9 +32,9 @@ export function TasksView() {
   const active = viewStore.use((current) => current === "tasks")
   const board = useTaskBoard(places, active)
   const scheduledOpen = scheduledOpenStore.use((current) => current)
-  const { place } = board
+  const { newPlace } = board
 
-  if (place === null) {
+  if (newPlace === null) {
     return (
       <EmptyState
         description="Connect a machine to see its Tasks board."
@@ -47,10 +47,7 @@ export function TasksView() {
   return (
     <div className="flex h-full min-h-0 flex-col" data-tasks-view="">
       <header className="flex h-14 shrink-0 items-center gap-3 border-b border-separator-border px-4">
-        <div className="flex min-w-0 items-baseline gap-2">
-          <h1 className="text-headline-semibold text-text-primary">Tasks</h1>
-          <span className="truncate text-caption-1-regular text-text-tertiary">{board.snapshot?.label}</span>
-        </div>
+        <h1 className="text-headline-semibold text-text-primary">Tasks</h1>
         <Input
           aria-label="Search tasks"
           className="ms-auto w-56"
@@ -78,7 +75,7 @@ export function TasksView() {
           leadingIcon={RiAddLine}
           size="small"
           onClick={() => {
-            openTaskEditor(place, null)
+            openTaskEditor(newPlace, null)
           }}
         >
           New task
@@ -91,25 +88,24 @@ export function TasksView() {
       )}
       <div className="no-scrollbar flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
         <KanbanBoard
-          bots={board.bots}
+          agents={board.agents}
           columns={board.columns}
           filter={board.filter}
-          place={place}
           sessions={sessions}
           tasks={board.tasks}
           onAddTask={(status) => {
-            openTaskEditor(place, null, status)
+            openTaskEditor(newPlace, null, status)
           }}
-          onMoveTask={(task, status, index) => {
-            void moveTask(place, task, status, index)
+          onMoveTask={(entry, status, index) => {
+            void moveTask(entry.place, entry.task.id, status, index)
           }}
-          onOpenTask={(task) => {
-            openTaskEditor(place, task)
+          onOpenTask={(entry) => {
+            openTaskEditor(entry.place, entry.task)
           }}
           onOpenWorker={openWorker}
         />
         <div className={cx(!scheduledOpen && "hidden")} id={SCHEDULED_SECTION}>
-          <ScheduledTasksPanel bots={board.bots} error={board.scheduledError} place={place} tasks={board.scheduled} />
+          <ScheduledTasksPanel agents={board.agents} error={board.scheduledError} tasks={board.scheduled} />
         </div>
       </div>
     </div>

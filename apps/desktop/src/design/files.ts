@@ -8,11 +8,3 @@ export function downloadBlob(name: string, blob: Blob) {
     URL.revokeObjectURL(url)
   }, 1000)
 }
-
-export function downloadText(name: string, text: string, type: string) {
-  downloadBlob(name, new Blob([text], { type }))
-}
-
-export function slug(name: string): string {
-  return name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "design"
-}

@@ -4,6 +4,7 @@ mod bot_tools;
 mod computer;
 mod design_tools;
 mod tools;
+mod widget_tools;
 
 use std::collections::HashMap;
 use std::io;

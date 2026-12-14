@@ -16,6 +16,7 @@ use mango_protocol::bots::{
     Schedule, SessionOptions, Tone, UiComponent, WorkTaskPriority, WorkTaskStatus,
 };
 use mango_protocol::session::{Session, SessionId, SessionKey, SessionRequest, SessionResponse};
+use mango_protocol::widgets::{WidgetSize, Widgets, WidgetsRequest, WidgetsResponse};
 use mango_test_support::{Guard, Owner};
 
 const MANGO: &str = env!("CARGO_BIN_EXE_mango");
@@ -1000,6 +1001,84 @@ async fn a_bot_builds_and_updates_a_mango_app_with_its_tools() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_bot_builds_a_home_screen_widget_and_shows_it_in_chat() {
+    let host = Host::start();
+    let bot = create(&host).await;
+    let created = said(
+        &host
+            .turn(
+                bot,
+                r#"tool widget_create {"slug":"pickleball","spec":{"title":"Pickleball","supported_sizes":["small"],"state":{"home":4},"layout":{"type":"vstack","children":[{"type":"text","content":"{{state.home}}"},{"type":"button","label":"+1","action":{"type":"increment","path":"home"}}]}}}"#,
+            )
+            .await,
+    );
+    assert!(
+        created.contains(r#"render_ui with kind widget and slug pickleball"#),
+        "{created}"
+    );
+    let refused = said(
+        &host
+            .turn(
+                bot,
+                r#"tool widget_update {"slug":"pickleball","patch":{"url":"javascript:alert(1)"}}"#,
+            )
+            .await,
+    );
+    assert!(refused.contains("invalid url"), "{refused}");
+    let data = said(
+        &host
+            .turn(
+                bot,
+                r#"tool widget_set_data {"slug":"pickleball","data":{"court":2}}"#,
+            )
+            .await,
+    );
+    assert!(data.contains(r#"\"revision\":2"#), "{data}");
+    host.turn(
+        bot,
+        r#"tool render_ui {"kind":"widget","slug":"pickleball","size":"small"}"#,
+    )
+    .await;
+    let BotsResponse::History { messages, .. } = host.request(BotsRequest::History(bot)).await
+    else {
+        panic!("expected history");
+    };
+    let shown = messages
+        .iter()
+        .flat_map(|message| &message.parts)
+        .find_map(|part| match part {
+            Part::Ui(UiComponent::Widget { slug, title, size }) => {
+                Some((slug.clone(), title.clone(), *size))
+            }
+            _ => None,
+        });
+    assert_eq!(
+        shown,
+        Some((
+            "pickleball".to_owned(),
+            "Pickleball".to_owned(),
+            Some(WidgetSize::Small)
+        ))
+    );
+    let missing = said(
+        &host
+            .turn(bot, r#"tool render_ui {"kind":"widget","slug":"nope"}"#)
+            .await,
+    );
+    assert!(missing.contains("no widget named"), "{missing}");
+    let mut client = host.client().await;
+    let WidgetsResponse::Widgets(widgets) = client
+        .request::<Widgets>(WidgetsRequest::List)
+        .await
+        .unwrap()
+    else {
+        panic!("expected widgets");
+    };
+    assert_eq!(widgets.len(), 1);
+    assert_eq!(widgets[0].created_by_bot, Some(bot));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_bot_saves_and_renders_a_custom_ui_component_with_its_tools() {
     let host = Host::start();
     let bot = create(&host).await;
@@ -1051,7 +1130,7 @@ async fn bot_tools_are_a_closed_set_and_act_only_on_own_reporting_workers() {
     let bot = create(&host).await;
     assert_eq!(
         said(&host.turn(bot, "list-tools").await),
-        "agents,create_agent,prompt_agent,read_agent,wait_agent,close_agent,rename_agent,agent_prompt,send_keys,render_ui,ui_component_list,ui_component_get,ui_component_save,ui_component_delete,publish_image,remember,forget,browser_open,browser_snapshot,browser_act,browser_flow,browser_fetch,browser_network,browser_page_tools,screenshot,web_search,web_fetch,computer,bots,message_bot,knowledge_for,knowledge_search,knowledge_get,knowledge_save,schedule_list,schedule_create,schedule_update,schedule_delete,schedule_run,task_list,task_create,task_update,task_delete,app_list,app_get,app_create,app_update,app_backend_call,app_backend_restart,app_delete,design_list_projects,design_get_project,design_create_project,design_update_project,design_list_pages,design_get_page,design_create_page,design_update_page,design_delete_page,design_mutate_nodes,design_list_library,design_save_component,design_list_assets,design_add_asset,design_list_versions,design_create_version,design_restore_version,design_repo_status"
+        "agents,create_agent,prompt_agent,read_agent,wait_agent,close_agent,rename_agent,agent_prompt,send_keys,render_ui,ui_component_list,ui_component_get,ui_component_save,ui_component_delete,publish_image,remember,forget,browser_open,browser_snapshot,browser_act,browser_flow,browser_fetch,browser_network,browser_page_tools,screenshot,web_search,web_fetch,computer,bots,message_bot,knowledge_for,knowledge_search,knowledge_get,knowledge_save,schedule_list,schedule_create,schedule_update,schedule_delete,schedule_run,task_list,task_create,task_update,task_delete,app_list,app_get,app_create,app_update,app_backend_call,app_backend_restart,app_delete,widget_list,widget_get,widget_create,widget_update,widget_set_data,widget_delete,design_list_journeys,design_get_journey,design_create_journey,design_update_journey,design_delete_journey,design_list_comments,design_reply_comment,design_resolve_comment"
     );
 
     let agent = host.reporting_worker(bot).await;

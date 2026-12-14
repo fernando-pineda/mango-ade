@@ -1,9 +1,10 @@
-import { RiComputerLine, RiKey2Line, RiSettings3Line } from "@remixicon/react"
+import { RiComputerLine, RiCupFill, RiCupLine, RiKey2Line, RiSettings3Line } from "@remixicon/react"
 import type { ReactNode } from "react"
 
 import { MenuPopover, MenuPopoverContent, MenuPopoverTrigger } from "@/components/base/menu-popover/menu-popover"
 import type { PlaceSnapshot } from "@/lib/ipc"
 import { machinesDot } from "@/lib/place-status"
+import type { KeepAwake } from "@/state/keep-awake"
 import { viewStore, type View } from "@/state/view"
 import { cx } from "@/utils/cx"
 
@@ -53,20 +54,61 @@ function MachinesButton({ places, machines, side, touch }: { places: readonly Pl
   )
 }
 
+function keepAwakeTitle({ active, issue }: KeepAwake): string {
+  if (issue?.kind === "cancelled") return "Keep awake (authorization cancelled)"
+  if (issue?.kind === "failed") return `Keep awake (${issue.message})`
+  return active ? "Keep awake (on)" : "Keep awake (off)"
+}
+
+function KeepAwakeButton({ state, onToggle }: { state: KeepAwake; onToggle: () => void }) {
+  const Icon = state.active ? RiCupFill : RiCupLine
+  return (
+    <button
+      aria-busy={state.pending || undefined}
+      aria-label="Keep awake"
+      aria-pressed={state.active}
+      className={cx(buttonClass(state.active, false), "disabled:cursor-progress disabled:opacity-60")}
+      data-keep-awake={state.active ? "on" : "off"}
+      disabled={state.pending}
+      title={keepAwakeTitle(state)}
+      type="button"
+      onClick={onToggle}
+    >
+      <span className="relative flex">
+        <Icon size={18} />
+        {state.active || state.issue ? (
+          <span
+            className={cx(
+              "absolute -top-0.5 -right-1 size-2 rounded-full ring-2 ring-background-secondary-default",
+              state.issue ? "bg-red-500" : "bg-emerald-400",
+            )}
+            data-keep-awake-dot=""
+          />
+        ) : null}
+      </span>
+    </button>
+  )
+}
+
 export function SidebarFooterNav({
   places,
   machines,
   touch = false,
+  keepAwake,
   onSelect,
+  onToggleKeepAwake,
 }: {
   places: readonly PlaceSnapshot[]
   machines: ReactNode
   touch?: boolean
+  keepAwake?: KeepAwake
   onSelect: (view: FooterView) => void
+  onToggleKeepAwake?: () => void
 }) {
   const view = viewStore.use((current) => current)
+  const showKeepAwake = !touch && keepAwake?.supported === true && onToggleKeepAwake !== undefined
   return (
-    <div className="grid grid-cols-3 gap-1" data-footer-nav="">
+    <div className={cx("grid gap-1", showKeepAwake ? "grid-cols-4" : "grid-cols-3")} data-footer-nav="">
       {FOOTER_VIEWS.map(({ id, label, icon: Icon }) => {
         const active = view === id
         return (
@@ -89,6 +131,7 @@ export function SidebarFooterNav({
         )
       })}
       <MachinesButton machines={machines} places={places} side={touch ? "top" : "right"} touch={touch} />
+      {showKeepAwake ? <KeepAwakeButton state={keepAwake} onToggle={onToggleKeepAwake} /> : null}
     </div>
   )
 }

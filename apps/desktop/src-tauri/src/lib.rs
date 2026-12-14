@@ -29,6 +29,7 @@ mod tests;
 mod timeline;
 mod vault;
 mod watch;
+mod widgets;
 mod zoom;
 
 use std::sync::Arc;
@@ -68,8 +69,11 @@ pub fn run() -> Result<(), tauri::Error> {
                 }
             },
         )
-        .register_uri_scheme_protocol(design::SCHEME, |context, request| {
-            design::serve(context.app_handle(), &request)
+        .register_asynchronous_uri_scheme_protocol(design::SCHEME, |context, request, responder| {
+            let app = context.app_handle().clone();
+            tauri::async_runtime::spawn(async move {
+                responder.respond(design::serve(&app, request).await);
+            });
         })
         .register_asynchronous_uri_scheme_protocol(apps::SCHEME, |context, request, responder| {
             let app = context.app_handle().clone();
@@ -79,6 +83,7 @@ pub fn run() -> Result<(), tauri::Error> {
         })
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_mango_push::init())
+        .plugin(tauri_plugin_mango_widgets::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_mango_open::init())
         .plugin(tauri_plugin_mango_media::init())
@@ -141,9 +146,14 @@ pub fn run() -> Result<(), tauri::Error> {
             app.manage(Attachments::default());
             app.manage(Viewers::default());
             app.manage(design::Watches::default());
-            app.manage(KeepAlive::default());
+            let keep_alive = KeepAlive::default();
+            let stale = keep_alive.clone();
+            tauri::async_runtime::spawn_blocking(move || stale.restore_stale_keep_awake());
+            app.manage(keep_alive);
             app.manage(apps::AppWatchers::default());
             app.manage(apps::AppFrames::default());
+            app.manage(widgets::WidgetWatchers::default());
+            app.manage(widgets::PendingLink::default());
             #[cfg(desktop)]
             app.manage(live_control::LiveControl::default());
             notifications::install(app.handle());
@@ -207,7 +217,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::paste_files,
             commands::design_request,
             commands::design_watch,
-            design::design_figma_fetch,
+            design::design_export_frames_png,
             commands::design_unwatch,
             commands::vault_entries,
             commands::vault_reveal,
@@ -218,6 +228,8 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::vault_copy,
             commands::zoom,
             commands::zoom_level,
+            commands::keep_awake_status,
+            commands::keep_awake_set,
             commands::settings,
             commands::local_daemon_issue,
             commands::notification_permission_status,
@@ -309,6 +321,17 @@ pub fn run() -> Result<(), tauri::Error> {
             apps::apps_unwatch,
             apps::app_frame_open,
             apps::app_frame_close,
+            widgets::widgets_list,
+            widgets::widget_get,
+            widgets::widget_create,
+            widgets::widget_update,
+            widgets::widget_set_data,
+            widgets::widget_apply_action,
+            widgets::widget_refresh,
+            widgets::widget_delete,
+            widgets::widgets_watch,
+            widgets::widgets_unwatch,
+            widgets::widget_take_link,
             live_control::live_control_status,
             live_control::live_control_save_settings,
             live_control::live_control_permissions,
@@ -333,5 +356,18 @@ pub fn run() -> Result<(), tauri::Error> {
             live_control::live_control_toggle_hud,
             live_control::live_control_close_hud,
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())?
+        .run(|app, event| {
+            #[cfg(target_os = "ios")]
+            if let tauri::RunEvent::Opened { urls } = &event {
+                let urls: Vec<String> = urls.iter().map(ToString::to_string).collect();
+                widgets::opened(app, &app.state::<widgets::PendingLink>(), &urls);
+            }
+            if let tauri::RunEvent::Exit = event
+                && let Some(keep_alive) = app.try_state::<KeepAlive>()
+            {
+                keep_alive.shutdown_manual_keep_awake();
+            }
+        });
+    Ok(())
 }
