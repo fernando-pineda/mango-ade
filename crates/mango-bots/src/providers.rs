@@ -628,6 +628,10 @@ mod tests {
         assert_eq!(commands[3], ("opencode", &["acp".to_owned()][..]));
         assert_eq!(bundled[1].login, ["codex", "login"]);
         assert_eq!(bundled[3].login, ["opencode", "auth", "login"]);
+        assert_eq!(
+            bundled[3].install.as_deref(),
+            Some("curl -fsSL https://opencode.ai/v2/install | bash")
+        );
         let images: Vec<bool> = bundled
             .iter()
             .map(|provider| provider.image_generation)
