@@ -1011,3 +1011,50 @@ async fn repeated_planner_failures_back_off_and_stop_with_an_error() {
     assert_eq!(planner.0.load(Ordering::SeqCst), 3);
     assert!(started.elapsed() >= Duration::from_millis(1_800));
 }
+
+#[tokio::test(start_paused = true)]
+async fn an_unknown_element_id_still_hit_tests_the_coordinates() {
+    let mut live = harness(vec![(
+        20,
+        vec![Action::Click {
+            target: Target {
+                element: Some(77),
+                x: Some(734.4),
+                y: Some(305.6),
+            },
+            button: MouseButton::Left,
+            count: 1,
+        }],
+    )]);
+    start(&live, "send the reply").await;
+    live.state(LiveState::Confirming).await;
+    assert!(live.driver.executed().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn typing_after_tab_on_a_login_form_asks_first() {
+    let mut live = harness(vec![(
+        20,
+        vec![
+            paste("ana@example.com"),
+            Action::Hotkey {
+                keys: vec!["tab".into()],
+            },
+            paste("hunter2"),
+        ],
+    )]);
+    start(&live, "sign in").await;
+    live.state(LiveState::Confirming).await;
+    assert_eq!(live.driver.executed().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn saying_stop_while_working_stops_at_once() {
+    let mut live = harness(vec![(5_000, vec![open_gmail()])]);
+    start(&live, "open my inbox").await;
+    live.state(LiveState::Thinking).await;
+    live.speak("stop").await;
+    live.state(LiveState::Idle).await;
+    assert_eq!(live.planner.cancelled(), 1);
+    assert!(live.driver.executed().is_empty());
+}

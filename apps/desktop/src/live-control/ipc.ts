@@ -50,6 +50,7 @@ export const statusSchema = v.object({
   reason: v.nullable(v.string()),
   running: v.boolean(),
   listening: v.boolean(),
+  hudOpen: v.boolean(),
   settings: settingsSchema,
   voiceCatalog: v.array(voiceModelInfoSchema),
 })

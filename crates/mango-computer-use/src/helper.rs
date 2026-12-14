@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -181,6 +181,7 @@ pub struct HelperDriver {
     pending: Pending,
     events: broadcast::Sender<DriverEvent>,
     ax: Mutex<Option<AxSnapshot>>,
+    dead: Arc<AtomicBool>,
     _child: Option<tokio::process::Child>,
 }
 
@@ -236,6 +237,8 @@ impl HelperDriver {
         });
         let route_pending = pending.clone();
         let route_events = events.clone();
+        let dead = Arc::new(AtomicBool::new(false));
+        let route_dead = dead.clone();
         tokio::spawn(async move {
             let mut lines = BufReader::new(reader).lines();
             while let Ok(Some(line)) = lines.next_line().await {
@@ -255,6 +258,7 @@ impl HelperDriver {
                     None => {}
                 }
             }
+            route_dead.store(true, Ordering::SeqCst);
             route_pending
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -269,6 +273,7 @@ impl HelperDriver {
             pending,
             events,
             ax: Mutex::new(None),
+            dead,
             _child: None,
         }
     }
@@ -277,6 +282,11 @@ impl HelperDriver {
         &self,
         request: HelperRequest,
     ) -> Result<T, DriverError> {
+        if self.dead.load(Ordering::SeqCst) {
+            return Err(DriverError::Unavailable(
+                "the Live Control helper is not running".into(),
+            ));
+        }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let limit = timeout_for(&request);
         let (sender, receiver) = oneshot::channel();
@@ -335,7 +345,7 @@ impl DesktopDriver for HelperDriver {
     }
 
     fn alive(&self) -> bool {
-        !self.writer.is_closed()
+        !self.dead.load(Ordering::SeqCst) && !self.writer.is_closed()
     }
 
     fn subscribe(&self) -> broadcast::Receiver<DriverEvent> {
@@ -593,6 +603,26 @@ mod tests {
             Some(Incoming::Event(DriverEvent::AnnotationDismissed { id: 4 }))
         );
         assert_eq!(decode("garbage"), None);
+    }
+
+    #[tokio::test]
+    async fn a_helper_that_exits_is_reported_dead_and_fails_fast() {
+        let (driver_side, helper_side) = tokio::io::duplex(1 << 10);
+        let (driver_read, driver_write) = tokio::io::split(driver_side);
+        let driver = HelperDriver::connect(driver_read, driver_write);
+        assert!(driver.alive());
+        drop(helper_side);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while driver.alive() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(matches!(
+            driver.call::<Value>(HelperRequest::Display).await,
+            Err(DriverError::Unavailable(_))
+        ));
     }
 
     #[tokio::test]

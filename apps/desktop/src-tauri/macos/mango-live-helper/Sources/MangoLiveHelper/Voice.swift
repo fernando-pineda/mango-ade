@@ -23,7 +23,7 @@ final class Voice {
     private var inflight: Task<Void, Never>?
     private var generation = 0
     private var finalSent = false
-    private var lastText = ""
+    private var partials: [Int: String] = [:]
     private var lastSynthesis = Date.distantPast
     private var apple: AppleUtterance?
     private var parakeet: AsrManager?
@@ -215,7 +215,7 @@ final class Voice {
                 speaking = true
                 generation += 1
                 finalSent = false
-                lastText = ""
+                partials = partials.filter { $0.key >= generation - 1 }
                 samples.removeAll()
                 if selected == "apple_on_device" {
                     apple = AppleUtterance(locale: locale)
@@ -272,12 +272,13 @@ final class Voice {
             }
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             if final {
-                let result = failed || trimmed.isEmpty ? self.lastText : trimmed
+                let result = failed || trimmed.isEmpty ? self.partials[utterance] ?? "" : trimmed
+                self.partials[utterance] = nil
                 if !result.isEmpty {
                     Wire.shared.event("speech", ["kind": "final", "text": result])
                 }
             } else if utterance == self.generation, !self.finalSent, !failed, !trimmed.isEmpty {
-                self.lastText = trimmed
+                self.partials[utterance] = trimmed
                 Wire.shared.event("speech", ["kind": "partial", "text": trimmed])
             }
         }
@@ -358,6 +359,7 @@ final class AnalyzerSession {
     private var format: AVAudioFormat?
     private var analyzer: SpeechAnalyzer?
     private var pending: [AVAudioPCMBuffer] = []
+    private var unusable = false
 
     init(locale: Locale, emit: @escaping (String, Bool) -> Void) {
         let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream()
@@ -373,6 +375,11 @@ final class AnalyzerSession {
             self.format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber])
             let queued = self.pending
             self.pending.removeAll()
+            guard self.format != nil else {
+                self.unusable = true
+                Wire.shared.event("error", ["message": "SpeechAnalyzer has no audio format for \(locale.identifier)"])
+                return
+            }
             queued.forEach { self.append($0) }
             Task {
                 var finalized = ""
@@ -400,7 +407,9 @@ final class AnalyzerSession {
     }
 
     func append(_ buffer: AVAudioPCMBuffer) {
+        if unusable { return }
         guard let format else {
+            guard pending.count < 250 else { return }
             if let copy = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength) {
                 copy.frameLength = buffer.frameLength
                 let channels = Int(buffer.format.channelCount)

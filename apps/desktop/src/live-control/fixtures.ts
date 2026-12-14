@@ -29,6 +29,7 @@ export const STATUS: LiveStatus = {
   reason: null,
   running: true,
   listening: false,
+  hudOpen: false,
   settings: SETTINGS,
   voiceCatalog: [
     { engine: "apple_on_device", label: "Apple On-Device", detail: "Built in.", sizeMb: 0, download: false },

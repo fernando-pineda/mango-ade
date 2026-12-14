@@ -159,6 +159,7 @@ mod desktop {
         pub reason: Option<String>,
         pub running: bool,
         pub listening: bool,
+        pub hud_open: bool,
         pub settings: LiveControlSettings,
         pub voice_catalog: &'static [VoiceModelInfo],
     }
@@ -348,6 +349,7 @@ mod desktop {
                 let inner = self.inner.lock().await;
                 if let (Some(engine), Some(known)) = (&inner.engine, &inner.engine_settings)
                     && *known == settings
+                    && inner.driver.as_ref().is_some_and(|driver| driver.alive())
                 {
                     return Ok(engine.sender());
                 }
@@ -396,6 +398,7 @@ mod desktop {
 
     #[tauri::command]
     pub async fn live_control_status(
+        app: AppHandle,
         live: State<'_, LiveControl>,
     ) -> Result<StatusDto, CommandError> {
         let settings = load_settings();
@@ -428,6 +431,7 @@ mod desktop {
             reason,
             running: inner.engine.is_some(),
             listening: inner.listening,
+            hud_open: app.get_webview_window(HUD_LABEL).is_some(),
             settings,
             voice_catalog: CATALOG,
         })
@@ -439,20 +443,18 @@ mod desktop {
         settings: LiveControlSettings,
     ) -> Result<LiveControlSettings, CommandError> {
         settings.validate()?;
-        let before = load_settings();
-        let table = toml::Table::try_from(&settings).map_err(refused)?;
-        config::save_live_control(&table).map_err(refused)?;
-        let saved = load_settings();
         let driver = live.inner.lock().await.driver.clone();
-        if saved.hotkey != before.hotkey
+        if settings.hotkey != load_settings().hotkey
             && let Some(driver) = driver
         {
-            driver
-                .register_hotkey(saved.hotkey_keys())
-                .await
-                .map_err(refused)?;
+            match driver.register_hotkey(settings.hotkey_keys()).await {
+                Ok(()) | Err(DriverError::Unsupported(_)) => {}
+                Err(error) => return Err(refused(error)),
+            }
         }
-        Ok(saved)
+        let table = toml::Table::try_from(&settings).map_err(refused)?;
+        config::save_live_control(&table).map_err(refused)?;
+        Ok(load_settings())
     }
 
     #[tauri::command]

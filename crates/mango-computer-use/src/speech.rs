@@ -232,6 +232,7 @@ pub struct IncrementalDispatcher {
     pending_since: Option<Duration>,
     active: bool,
     stopped: bool,
+    engaged: bool,
 }
 
 impl IncrementalDispatcher {
@@ -244,7 +245,12 @@ impl IncrementalDispatcher {
             pending_since: None,
             active: false,
             stopped: false,
+            engaged: false,
         }
+    }
+
+    pub fn set_engaged(&mut self, engaged: bool) {
+        self.engaged = engaged;
     }
 
     pub fn deadline(&self) -> Option<Duration> {
@@ -296,7 +302,9 @@ impl IncrementalDispatcher {
         let correction = self.correction(true);
         let goal = self.goal();
         let stopped = self.stopped;
+        let engaged = self.engaged;
         *self = Self::new(self.stability);
+        self.engaged = engaged;
         match correction {
             Some(Decision::Stop) => Decision::Stop,
             _ if stopped => Decision::Stop,
@@ -341,9 +349,12 @@ impl IncrementalDispatcher {
                     .is_some_and(|next| VERBS.contains(&next.word.as_str()));
                 let standalone = token.followed_by_break()
                     && (finalized || !token.text[token.end..].trim().is_empty());
-                let next_is_deictic = words
-                    .get(index + 1)
-                    .is_some_and(|next| DEICTIC.contains(&next.word.as_str()));
+                let next_is_deictic = words.get(index + 1).is_some_and(|next| {
+                    DEICTIC.contains(&next.word.as_str())
+                        && next.followed_by_break()
+                        && (finalized || !next.text[next.end..].trim().is_empty())
+                });
+                let interrupts_work = kind == Marker::Stop && self.engaged && index == 0;
                 let after_break = token.preceded_by_break() && token.followed_by_break();
                 let clause = match kind {
                     Marker::Redirect => next_is_verb,
@@ -351,6 +362,7 @@ impl IncrementalDispatcher {
                     _ if needs_break => standalone || next_is_marker,
                     _ => {
                         standalone
+                            || interrupts_work
                             || after_break
                             || next_is_marker
                             || next_is_deictic
@@ -502,10 +514,19 @@ mod tests {
         assert_eq!(speech.on_partial("cancel", ms(0)), None);
         assert_eq!(speech.on_partial("cancel.", ms(40)), Some(Decision::Stop));
         let mut speech = dispatcher();
+        assert_eq!(speech.on_partial("cancela eso", ms(0)), None);
         assert_eq!(
-            speech.on_partial("cancela eso", ms(0)),
+            speech.on_partial("cancela eso.", ms(40)),
             Some(Decision::Stop)
         );
+        let mut speech = dispatcher();
+        assert_eq!(speech.on_partial("cancel that order", ms(0)), None);
+        let mut speech = dispatcher();
+        speech.set_engaged(true);
+        assert_eq!(speech.on_partial("stop", ms(0)), Some(Decision::Stop));
+        let mut speech = dispatcher();
+        speech.set_engaged(true);
+        assert_eq!(speech.on_partial("busca el stop de autobuses", ms(0)), None);
         let mut speech = dispatcher();
         assert_eq!(speech.on_partial("cancel my 3pm meeting", ms(0)), None);
         assert_eq!(

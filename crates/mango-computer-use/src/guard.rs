@@ -75,12 +75,14 @@ pub enum Verdict {
     Confirm { reason: String },
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct GuardContext<'a> {
     pub mode: Mode,
     pub finalized: bool,
     pub confirm_sensitive: bool,
     pub element: Option<&'a AxElement>,
+    pub focus_unknown: bool,
+    pub secure_on_screen: bool,
 }
 
 pub fn check(action: &Action, context: GuardContext<'_>) -> Verdict {
@@ -97,7 +99,8 @@ pub fn check(action: &Action, context: GuardContext<'_>) -> Verdict {
         };
     }
     if context.confirm_sensitive
-        && let Some(reason) = sensitive(action, context.element)
+        && let Some(reason) =
+            sensitive(action, context.element).or_else(|| uncertain(action, context))
     {
         return if context.finalized {
             Verdict::Confirm { reason }
@@ -173,6 +176,25 @@ pub fn sensitive(action: &Action, element: Option<&AxElement>) -> Option<String>
     }
 }
 
+fn uncertain(action: &Action, context: GuardContext<'_>) -> Option<String> {
+    if !context.focus_unknown {
+        return None;
+    }
+    match action {
+        Action::Type { .. } if context.secure_on_screen => {
+            Some("Typing while a password field is on screen".to_owned())
+        }
+        Action::Hotkey { keys }
+            if keys
+                .iter()
+                .any(|key| matches!(canonical_key(key).as_str(), "enter" | "return")) =>
+        {
+            Some("Pressing Enter without knowing which field has focus".to_owned())
+        }
+        _ => None,
+    }
+}
+
 fn sensitive_label(label: &str) -> Option<String> {
     let lower = label.to_lowercase();
     lower
@@ -230,6 +252,7 @@ mod tests {
             finalized,
             confirm_sensitive: true,
             element,
+            ..GuardContext::default()
         }
     }
 

@@ -335,6 +335,7 @@ impl Runner {
         mut events: broadcast::Receiver<DriverEvent>,
     ) {
         loop {
+            self.dispatcher.set_engaged(self.goal.is_some());
             if self.turn.is_none() && self.ready() {
                 self.launch(None);
             }
@@ -886,7 +887,8 @@ impl TurnContext {
         self.state(LiveState::Acting);
         let exec = Instant::now();
         let mut acted = false;
-        let mut focus: Option<u32> = None;
+        let mut focus: Option<Option<u32>> = None;
+        let secure_on_screen = snapshot.elements.iter().any(|element| element.secure);
         for (index, action) in actions.iter().enumerate() {
             if self.cancel.is_cancelled() {
                 skip(&mut telemetry, &actions[index..], "cancelled");
@@ -900,6 +902,8 @@ impl TurnContext {
                     finalized: self.goal.finalized,
                     confirm_sensitive: self.config.confirm_sensitive && !(approved && index == 0),
                     element,
+                    focus_unknown: focus == Some(None),
+                    secure_on_screen,
                 },
             );
             match verdict {
@@ -944,9 +948,16 @@ impl TurnContext {
                         }
                         Ok(Performed::Input) => {
                             acted = true;
-                            if matches!(action, Action::Click { .. } | Action::Type { .. }) {
-                                focus = element.map(|element| element.id);
-                            }
+                            focus = match action {
+                                Action::Click { .. } | Action::Type { .. } => {
+                                    Some(element.map(|element| element.id))
+                                }
+                                Action::Hotkey { .. }
+                                | Action::OpenApp { .. }
+                                | Action::OpenUrl { .. }
+                                | Action::Menu { .. } => Some(None),
+                                _ => focus,
+                            };
                             telemetry.actions.push(record(action, "executed"));
                             result.history.push(describe(action));
                         }
@@ -1179,18 +1190,19 @@ fn guarded_element<'a>(
     action: &Action,
     snapshot: &'a AxSnapshot,
     mapper: &Mapper,
-    focus: Option<u32>,
+    focus: Option<Option<u32>>,
 ) -> Option<&'a AxElement> {
-    if let Some(id) = action.target_element() {
-        return snapshot.element(id);
+    if let Some(element) = action.target_element().and_then(|id| snapshot.element(id)) {
+        return Some(element);
     }
     match action {
         Action::Click { target, .. } | Action::Move { target } => {
             point(target, snapshot, mapper).and_then(|at| snapshot.hit(at))
         }
-        Action::Type { .. } | Action::Hotkey { .. } => focus
-            .and_then(|id| snapshot.element(id))
-            .or_else(|| snapshot.focused()),
+        Action::Type { .. } | Action::Hotkey { .. } => match focus {
+            None => snapshot.focused(),
+            Some(id) => id.and_then(|id| snapshot.element(id)),
+        },
         _ => None,
     }
 }

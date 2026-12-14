@@ -8,6 +8,10 @@
     "externalBin": [
       "binaries/mango",
       "binaries/mango-live-helper"
-    ]
+    ],
+    "macOS": {
+      "infoPlist": "macos/Info.plist",
+      "entitlements": "macos/Entitlements.plist"
+    }
   }
 }

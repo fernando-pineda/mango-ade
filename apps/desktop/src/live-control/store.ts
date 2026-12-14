@@ -169,7 +169,7 @@ export function receive(event: LiveEvent) {
 
 export async function refreshLive(): Promise<void> {
   const status = await liveStatus()
-  patch({ status, mode: liveStore.get().goal === null ? status.settings.mode : liveStore.get().mode })
+  patch({ status, hudOpen: status.hudOpen, mode: liveStore.get().goal === null ? status.settings.mode : liveStore.get().mode })
   if (!status.available) return
   const [permissions, voice] = await Promise.all([livePermissions(), voiceModels()])
   patch({ permissions, voice })

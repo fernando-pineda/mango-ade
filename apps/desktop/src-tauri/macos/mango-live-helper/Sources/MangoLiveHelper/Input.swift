@@ -131,6 +131,8 @@ final class Input {
         if let reference, let id = reference.int("id"), id > ocrBase {
             guard let node = accessibility.node(id: id) else { throw HelperFailure.stale(id) }
             try await click(at: CGPoint(x: node.rect.midX, y: node.rect.midY), button: "left", count: 1)
+            try await Task.sleep(nanoseconds: 80_000_000)
+            secure = accessibility.focusedIsSecure()
         } else if let reference, let id = reference.int("id") {
             let element = try accessibility.element(id: id)
             secure = accessibility.node(id: id)?.secure ?? false
