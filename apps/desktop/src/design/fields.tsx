@@ -8,7 +8,7 @@ import { designStore } from "./store"
 import { tokenNames, type TokenCategory } from "./tokens"
 
 export const INPUT = "h-7 w-full min-w-0 rounded-md bg-background-tertiary-default px-2 text-body-2-regular text-text-primary tabular-nums outline-none focus:ring-2 focus:ring-border-focus-ring disabled:opacity-50"
-export const LABEL = "text-caption-2-medium text-text-tertiary"
+export const LABEL = "text-caption-2-medium text-text-secondary"
 const HEX = /^#[0-9a-f]{6}$/i
 
 export function Section({ title, children, action }: { title: string; children: ReactNode; action?: ReactNode }) {
@@ -71,6 +71,7 @@ export function TextField({ label, value, onCommit, multiline = false, mono = fa
   }
   const shared = {
     "aria-label": label,
+    title: draft ?? value,
     value: draft ?? value,
     onBlur: commitDraft,
     onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {

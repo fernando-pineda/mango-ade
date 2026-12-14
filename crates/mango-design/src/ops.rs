@@ -12,7 +12,7 @@ pub const MAX_NODES: usize = 4000;
 pub const MAX_DEPTH: usize = 32;
 pub const MAX_NAME: usize = 128;
 pub const MAX_TEXT: usize = 20_000;
-pub const MAX_CODE: usize = 100_000;
+pub const MAX_CODE: usize = 262_144;
 pub const MAX_SHADER: usize = 16_384;
 pub const MAX_VECTOR_PATHS: usize = 64;
 pub const MAX_VECTOR_POINTS: usize = 4000;
@@ -321,7 +321,7 @@ fn validate_node(node: &Node) -> Result<(), DesignError> {
     if let Some(code) = &node.code
         && code.source.len() > MAX_CODE
     {
-        return Err(invalid(node, "code is larger than 100000 bytes"));
+        return Err(invalid(node, "code is larger than 262144 bytes"));
     }
     Ok(())
 }
@@ -943,6 +943,22 @@ pub(crate) mod tests {
             node: Box::new(mixed),
             index: None,
         }]);
+    }
+
+    #[test]
+    fn code_layers_hold_full_screens_up_to_256_kib() {
+        let mut node = frame("c", 0.0);
+        node.kind = NodeKind::Code;
+        node.frame = None;
+        node.code = Some(crate::document::CodeProps {
+            language: crate::document::CodeLanguage::Html,
+            source: "a".repeat(MAX_CODE),
+        });
+        assert!(validate(std::slice::from_ref(&node)).is_ok());
+        if let Some(code) = node.code.as_mut() {
+            code.source.push('a');
+        }
+        assert!(validate(&[node]).is_err());
     }
 
     #[test]

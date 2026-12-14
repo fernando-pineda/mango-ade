@@ -7,7 +7,9 @@ use mango_design::{Design, DesignEvent, DesignRequest, DesignResponse, ProjectId
 use mango_protocol::{Family, RequestError};
 use serde::Serialize;
 use tauri::async_runtime::JoinHandle;
+use tauri::http::{Request, Response, StatusCode, Uri, header};
 use tauri::ipc::Channel;
+use tauri::{AppHandle, Runtime};
 
 use crate::place::{CommandError, Connector};
 
@@ -208,6 +210,90 @@ pub async fn design_figma_fetch(
     Ok(text)
 }
 
+pub const SCHEME: &str = "mangodesign";
+const FRAME_SHELL: &str = include_str!("../../src/design/frame-shell.html");
+const LIBRARIES: &str =
+    "https://cdn.jsdelivr.net https://unpkg.com https://esm.sh https://cdnjs.cloudflare.com";
+const RUNTIME_ASSETS: [&str; 2] = ["index.global-", "lucide.min-"];
+
+pub fn serve<R: Runtime>(app: &AppHandle<R>, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+    let dev = if cfg!(debug_assertions) {
+        app.config()
+            .build
+            .dev_url
+            .as_ref()
+            .map(|url| url.origin().ascii_serialization())
+    } else {
+        None
+    };
+    route(request.uri(), dev.as_deref(), |path| {
+        app.asset_resolver()
+            .get(path.to_owned())
+            .map(|asset| (asset.bytes, asset.mime_type))
+    })
+}
+
+fn route(
+    uri: &Uri,
+    dev: Option<&str>,
+    resolve: impl FnOnce(&str) -> Option<(Vec<u8>, String)>,
+) -> Response<Vec<u8>> {
+    let (Some(scheme), Some(host)) = (uri.scheme_str(), uri.host()) else {
+        return status(StatusCode::BAD_REQUEST);
+    };
+    let origin = format!("{scheme}://{host}");
+    let path = uri.path();
+    if path == "/frame" {
+        return respond(
+            FRAME_SHELL.as_bytes().to_vec(),
+            "text/html; charset=utf-8",
+            "no-store",
+            &frame_policy(&origin, dev),
+        );
+    }
+    let runtime = path.strip_prefix("/assets/").is_some_and(|name| {
+        !name.contains(['/', '\\', '%'])
+            && name.ends_with(".js")
+            && RUNTIME_ASSETS.iter().any(|prefix| name.starts_with(prefix))
+    });
+    if !runtime {
+        return status(StatusCode::NOT_FOUND);
+    }
+    match resolve(path) {
+        Some((bytes, mime_type)) => respond(
+            bytes,
+            &mime_type,
+            "public, max-age=31536000, immutable",
+            &frame_policy(&origin, dev),
+        ),
+        None => status(StatusCode::NOT_FOUND),
+    }
+}
+
+fn frame_policy(origin: &str, dev: Option<&str>) -> String {
+    let runtime = dev.map_or_else(|| origin.to_owned(), |dev| format!("{origin} {dev}"));
+    format!(
+        "default-src 'none'; script-src {runtime} 'unsafe-inline' 'unsafe-eval' {LIBRARIES}; style-src {runtime} 'unsafe-inline' {LIBRARIES} https://fonts.googleapis.com; font-src {runtime} data: https://fonts.gstatic.com {LIBRARIES}; img-src {origin} data: blob: https:; media-src data: blob: https:; connect-src 'none'; frame-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'; sandbox allow-scripts"
+    )
+}
+
+fn respond(body: Vec<u8>, content_type: &str, cache: &str, policy: &str) -> Response<Vec<u8>> {
+    Response::builder()
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CONTENT_SECURITY_POLICY, policy)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::REFERRER_POLICY, "no-referrer")
+        .header(header::CACHE_CONTROL, cache)
+        .body(body)
+        .unwrap_or_else(|_| status(StatusCode::INTERNAL_SERVER_ERROR))
+}
+
+fn status(code: StatusCode) -> Response<Vec<u8>> {
+    let mut response = Response::new(Vec::new());
+    *response.status_mut() = code;
+    response
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -255,6 +341,74 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         (dir, socket, stop)
+    }
+
+    fn header(response: &Response<Vec<u8>>, name: header::HeaderName) -> &str {
+        response.headers()[name].to_str().unwrap()
+    }
+
+    #[test]
+    fn the_frame_shell_is_served_with_its_own_sandboxed_policy() {
+        let uri: Uri = "mangodesign://localhost/frame".parse().unwrap();
+        let response = route(&uri, None, |_| panic!("the shell is built in"));
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.body(), FRAME_SHELL.as_bytes());
+        let policy = header(&response, header::CONTENT_SECURITY_POLICY);
+        assert!(policy.starts_with("default-src 'none'; script-src mangodesign://localhost 'unsafe-inline' 'unsafe-eval' https://cdn.jsdelivr.net"), "{policy}");
+        assert!(policy.ends_with("sandbox allow-scripts"), "{policy}");
+        assert!(policy.contains("connect-src 'none';"));
+        assert!(
+            policy.contains("font-src mangodesign://localhost data: https://fonts.gstatic.com")
+        );
+        assert!(!policy.contains("allow-same-origin"));
+        assert!(!policy.contains("frame-ancestors"));
+        assert_eq!(header(&response, header::X_CONTENT_TYPE_OPTIONS), "nosniff");
+        assert_eq!(header(&response, header::REFERRER_POLICY), "no-referrer");
+        assert_eq!(header(&response, header::CACHE_CONTROL), "no-store");
+        let windows: Uri = "http://mangodesign.localhost/frame".parse().unwrap();
+        let response = route(&windows, Some("http://localhost:1420"), |_| None);
+        assert!(header(&response, header::CONTENT_SECURITY_POLICY).contains(
+            "script-src http://mangodesign.localhost http://localhost:1420 'unsafe-inline'"
+        ));
+    }
+
+    #[test]
+    fn only_the_bundled_preview_runtime_is_served_from_app_assets() {
+        let uri: Uri = "mangodesign://localhost/assets/index.global-Ab12.js"
+            .parse()
+            .unwrap();
+        let response = route(&uri, None, |path| {
+            assert_eq!(path, "/assets/index.global-Ab12.js");
+            Some((b"tw".to_vec(), "text/javascript".to_owned()))
+        });
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.body(), b"tw");
+        assert_eq!(header(&response, header::CONTENT_TYPE), "text/javascript");
+        assert_eq!(
+            header(&response, header::CACHE_CONTROL),
+            "public, max-age=31536000, immutable"
+        );
+        for denied in [
+            "mangodesign://localhost/assets/index-Ab12.js",
+            "mangodesign://localhost/index.html",
+            "mangodesign://localhost/assets/lucide.min-x.js.map",
+            "mangodesign://localhost/assets/lucide.min-%2e%2e/index.html",
+            "mangodesign://localhost/frame/x",
+        ] {
+            let uri: Uri = denied.parse().unwrap();
+            assert_eq!(
+                route(&uri, None, |_| panic!("{denied} must not be resolved")).status(),
+                StatusCode::NOT_FOUND,
+                "{denied}"
+            );
+        }
+        let missing: Uri = "mangodesign://localhost/assets/lucide.min-x.js"
+            .parse()
+            .unwrap();
+        assert_eq!(
+            route(&missing, None, |_| None).status(),
+            StatusCode::NOT_FOUND
+        );
     }
 
     #[test]

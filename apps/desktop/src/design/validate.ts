@@ -5,6 +5,7 @@ export const MAX_VECTOR_PATHS = 64
 export const MAX_VECTOR_POINTS = 4000
 const MAX_COORDINATE = 1_000_000
 const MAX_SIZE = 100_000
+const MAX_CODE = 262_144
 const ID = /^[A-Za-z0-9_-]{1,64}$/
 const TOKEN = /^[a-z0-9][a-z0-9-]{0,47}$/
 const UNIFORM = /^[a-z][a-z0-9_]{0,31}$/
@@ -128,7 +129,7 @@ export function nodeProblem(node: DesignNode): string | null {
     const bindings = Object.entries(node.bindings ?? {}).filter(([, token]) => token !== null)
     check(bindings.every(([key, token]) => (BINDABLE as readonly string[]).includes(key) && typeof token === "string" && TOKEN.test(token)), "bindings map gap, rowGap, columnGap, padding, radius, fontSize, lineHeight, letterSpacing, fontFamily or shadow to a token name")
     if (node.text !== null) text(node.text)
-    if (node.code !== null) check(new TextEncoder().encode(node.code.source).length <= 100_000, "code is larger than 100000 bytes")
+    if (node.code !== null) check(new TextEncoder().encode(node.code.source).length <= MAX_CODE, "code is larger than 262144 bytes")
     if (node.shader !== null && node.shader !== undefined) shader(node.shader)
     if (node.vector !== null && node.vector !== undefined) vector(node.vector)
     if (node.motion !== null && node.motion !== undefined) motion(node.motion, node.kind)

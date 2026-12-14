@@ -94,7 +94,7 @@ function NodeInspector({ page, node, flex, gridChild }: { page: number; node: De
           <Choice
             label="Language"
             options={[
-              { value: "html", label: "HTML (rendered, no scripts)" },
+              { value: "html", label: "HTML (Tailwind + UI libraries)" },
               { value: "jsx", label: "JSX (shown as code)" },
             ]}
             value={code.language}

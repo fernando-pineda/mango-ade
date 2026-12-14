@@ -3,7 +3,7 @@ import { useState } from "react"
 
 import { cx } from "@/utils/cx"
 
-import { ColorField, ICON_BUTTON, NumberField, TextField } from "./fields"
+import { ColorField, ICON_BUTTON, LABEL, NumberField, TextField } from "./fields"
 import { setTokens, designStore } from "./store"
 import { TOKEN_CATEGORIES, TOKEN_NAME, tokenNames, type TokenCategory } from "./tokens"
 import type { DesignTokens } from "./types"
@@ -14,6 +14,8 @@ function withToken(tokens: DesignTokens, category: TokenCategory, name: string, 
   if (value !== null) next[name] = value
   return { ...tokens, [category]: next }
 }
+
+export const TOKEN_PLACEHOLDERS: Record<TokenCategory, string> = { colors: "brand-dark", spacing: "section-gap", radii: "card", typography: "heading", shadows: "elevated" }
 
 const DEFAULTS: Record<TokenCategory, unknown> = { colors: "#ff6b00", spacing: 16, radii: 8, typography: { family: "Inter", size: 16, weight: 400, lineHeight: 1.5 }, shadows: "0 4px 12px rgb(0 0 0 / 0.15)" }
 
@@ -120,8 +122,8 @@ export function TokensPanel() {
           setDraft("")
         }}>
           <label className="flex min-w-0 flex-1 flex-col gap-1">
-            <span className="text-caption-2-medium text-text-tertiary">New {category} token</span>
-            <input aria-label="New token name" className="h-7 w-full rounded-md bg-background-tertiary-default px-2 text-body-2-regular text-text-primary outline-none focus:ring-2 focus:ring-border-focus-ring" placeholder="brand-dark" value={draft} onChange={(event) => {
+            <span className={LABEL}>New {category} token</span>
+            <input aria-label="New token name" className="h-7 w-full rounded-md bg-background-tertiary-default px-2 text-body-2-regular text-text-primary outline-none focus:ring-2 focus:ring-border-focus-ring" placeholder={TOKEN_PLACEHOLDERS[category]} value={draft} onChange={(event) => {
               setDraft(event.target.value.toLowerCase())
             }} onKeyDown={(event) => {
               event.stopPropagation()
@@ -131,7 +133,7 @@ export function TokensPanel() {
             <RiAddLine aria-hidden size={14} />
           </button>
         </form>
-        <p className="text-caption-2-regular text-text-tertiary">Use them as var(--ds-color-name), var(--ds-space-name) and so on, or bind a field with the palette button in Style.</p>
+        <p className="text-caption-2-regular text-text-secondary">Use them as var(--ds-color-name), var(--ds-space-name) and so on, or bind a field with the palette button in Style.</p>
       </div>
     </div>
   )

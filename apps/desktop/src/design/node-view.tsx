@@ -1,25 +1,25 @@
 import { RiImageLine } from "@remixicon/react"
 import { createContext, lazy, memo, Suspense, use, useId, useLayoutEffect, useMemo, useRef, type CSSProperties } from "react"
 
+import { cx } from "@/utils/cx"
+
 import { RiCodeSSlashLine } from "./icons"
 import { useAssetUrl } from "./asset-url"
+import { codeDocument, codeRuntime, cssVariables, frameKey, FRAME_SHELL, frameSource, registerCodeFrame, themeVariables } from "./code-frames"
 import { firstStopColor, parseGradient } from "./gradient"
 import { useLiveSlot } from "./live-slots"
 import { masonry, masonryColumns } from "./masonry"
 import { shaderFallback } from "./shader-presets"
 import { commit, designStore, setEditing } from "./store"
-import { boundVar } from "./tokens"
+import { sanitizeSvg } from "./svg-inline"
+import { boundVar, tokenStyle } from "./tokens"
 import { childrenOf, indexNodes, type PageIndex } from "./tree"
 import type { AutoLayout, Bindable, DesignNode, TextProps } from "./types"
 import { pathsToD } from "./vector-math"
 
 const ShaderView = lazy(() => import("./shader-view"))
 
-const CODE_CSP = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; font-src data:\">"
-
-export function codeDocument(source: string): string {
-  return `<!doctype html><html><head>${CODE_CSP}<style>html,body{margin:0;font-family:system-ui,sans-serif}</style></head><body>${source}</body></html>`
-}
+export const CodeInteraction = createContext(false)
 
 const JUSTIFY: Record<AutoLayout["justify"], CSSProperties["justifyContent"]> = { start: "flex-start", center: "center", end: "flex-end", space_between: "space-between" }
 const ALIGN: Record<AutoLayout["align"], CSSProperties["alignItems"]> = { start: "flex-start", center: "center", end: "flex-end", stretch: "stretch" }
@@ -185,13 +185,58 @@ function TextContent({ node, page }: { node: DesignNode; page: number | null }) 
   )
 }
 
-function CodeContent({ node, live }: { node: DesignNode; live: boolean }) {
+function CodeFrame({ node, source }: { node: DesignNode; source: string }) {
+  const interactive = use(CodeInteraction)
+  const dark = designStore.use((state) => state.project?.settings.theme === "dark")
+  const tokens = designStore.use((state) => state.project?.settings.tokens)
+  const html = useMemo(() => codeDocument(source, { dark, vars: themeVariables(dark) + cssVariables(tokens === undefined ? undefined : tokenStyle(tokens)) }, codeRuntime()), [source, dark, tokens])
+  return <CodeIframe key={frameKey(html)} dark={dark} html={html} interactive={interactive} title={node.name} />
+}
+
+function CodeIframe({ html, dark, interactive, title }: { html: string; dark: boolean; interactive: boolean; title: string }) {
+  const ref = useRef<HTMLIFrameElement>(null)
+  useLayoutEffect(() => {
+    const target = ref.current?.contentWindow
+    if (target == null) return
+    return registerCodeFrame(target, html)
+  }, [html])
+  const src = frameSource()
+  return (
+    <iframe
+      ref={ref}
+      className={cx("size-full border-0 bg-transparent", interactive ? "pointer-events-auto" : "pointer-events-none")}
+      data-code-frame=""
+      sandbox="allow-scripts"
+      src={src ?? undefined}
+      srcDoc={src === null ? FRAME_SHELL : undefined}
+      style={{ colorScheme: dark ? "dark" : "light" }}
+      tabIndex={interactive ? 0 : -1}
+      title={title}
+    />
+  )
+}
+
+function CodeContent({ node, live, page }: { node: DesignNode; live: boolean; page: number | null }) {
+  const interactive = use(CodeInteraction)
+  const prefix = "svg" + useId().replace(/[^A-Za-z0-9_-]/g, "")
+  const source = node.code?.source ?? ""
   const html = node.code?.language === "html"
-  const granted = useLiveSlot(node.id, live && html)
+  const svg = useMemo(() => (html ? sanitizeSvg(source, prefix) : null), [html, source, prefix])
+  const granted = useLiveSlot(node.id, live && html && svg === null, page)
   if (node.code === null) return null
-  if (html && granted) {
-    return <iframe className="pointer-events-none size-full border-0 bg-white" sandbox="" srcDoc={codeDocument(node.code.source)} tabIndex={-1} title={node.name} />
+  if (svg !== null) {
+    return (
+      <div
+        ref={(element) => {
+          if (!interactive) element?.querySelector("svg")?.pauseAnimations()
+        }}
+        className="pointer-events-none size-full [contain:strict]"
+        dangerouslySetInnerHTML={{ __html: svg }}
+        data-code-svg=""
+      />
+    )
   }
+  if (html) return granted ? <CodeFrame node={node} source={source} /> : <div aria-hidden className="size-full bg-background-secondary-default" data-code-pending="" />
   return (
     <div className="flex size-full flex-col gap-1 overflow-hidden bg-[#0f1115] p-3 font-mono text-[12px] leading-[1.45] text-[#d6dae4]">
       <span className="flex items-center gap-1 text-[#8b93a7]">
@@ -333,7 +378,7 @@ export const NodeView = memo(function NodeView({ node, index, slot, live, page }
     node.kind === "text" ? (
       <TextContent node={node} page={page} />
     ) : node.kind === "code" ? (
-      <CodeContent live={live} node={node} />
+      <CodeContent live={live} node={node} page={page} />
     ) : node.kind === "image" ? (
       <ImageContent node={node} />
     ) : node.kind === "instance" ? (

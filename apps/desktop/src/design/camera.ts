@@ -5,8 +5,10 @@ export type Size = { width: number; height: number }
 
 export const MIN_ZOOM = 0.02
 export const MAX_ZOOM = 8
-export const FULL_DETAIL_PX = 140
-export const MIN_DETAIL_ZOOM = 0.06
+export const FULL_DETAIL_PX = 32
+export const KEEP_DETAIL_PX = 24
+export const OVERVIEW_PX = 140
+export const OVERVIEW_PAGES = 16
 
 export function clampZoom(zoom: number): number {
   return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom))
@@ -40,31 +42,53 @@ export function visibleWorld(camera: Camera, viewport: Size, margin = 0.25): Rec
   return { x: origin.x - width * margin, y: origin.y - height * margin, width: width * (1 + margin * 2), height: height * (1 + margin * 2) }
 }
 
-export function fullDetail(rect: Rect, zoom: number): boolean {
-  return zoom >= MIN_DETAIL_ZOOM && Math.max(rect.width, rect.height) * zoom >= FULL_DETAIL_PX
+export function fullDetail(rect: Rect, zoom: number, shown = false): boolean {
+  return Math.max(rect.width, rect.height) * zoom >= (shown ? KEEP_DETAIL_PX : FULL_DETAIL_PX)
 }
 
-export type Culled = { full: number[]; placeholders: number[] }
+export type Culled = { full: number[]; placeholders: number[]; deferred: boolean }
 
-export function cull(candidates: readonly { id: number; bounds: Rect; nodeCount: number }[], camera: Camera, viewport: Size, budget: number): Culled {
-  const center = { x: viewport.width / 2, y: viewport.height / 2 }
+function centerDistance(bounds: Rect, camera: Camera, viewport: Size): number {
+  return Math.hypot((bounds.x + bounds.width / 2) * camera.zoom + camera.x - viewport.width / 2, (bounds.y + bounds.height / 2) * camera.zoom + camera.y - viewport.height / 2)
+}
+
+export type CullLimits = { budget: number; overviewBudget?: number; newPerFrame?: number }
+
+export function cull(candidates: readonly { id: number; bounds: Rect; nodeCount: number }[], camera: Camera, viewport: Size, { budget, overviewBudget = budget, newPerFrame = Number.POSITIVE_INFINITY }: CullLimits, shown: readonly number[] = []): Culled {
+  const previous = new Set(shown)
+  const crowded = candidates.length > OVERVIEW_PAGES
   const ranked = candidates
-    .map((candidate) => {
-      const cx = (candidate.bounds.x + candidate.bounds.width / 2) * camera.zoom + camera.x
-      const cy = (candidate.bounds.y + candidate.bounds.height / 2) * camera.zoom + camera.y
-      return { candidate, distance: Math.hypot(cx - center.x, cy - center.y) }
-    })
-    .sort((a, b) => a.distance - b.distance)
+    .map((candidate) => ({ candidate, kept: previous.has(candidate.id), distance: centerDistance(candidate.bounds, camera, viewport) }))
+    .sort((a, b) => Number(b.kept) - Number(a.kept) || a.distance - b.distance)
   const full: number[] = []
   const placeholders: number[] = []
   let mounted = 0
-  for (const { candidate } of ranked) {
-    if (fullDetail(candidate.bounds, camera.zoom) && mounted + candidate.nodeCount <= budget) {
+  let small = 0
+  let fresh = 0
+  let deferred = false
+  for (const { candidate, kept } of ranked) {
+    const tiny = crowded && Math.max(candidate.bounds.width, candidate.bounds.height) * camera.zoom < OVERVIEW_PX
+    const fits = mounted + candidate.nodeCount <= budget && (!tiny || small + candidate.nodeCount <= overviewBudget)
+    const wanted = fullDetail(candidate.bounds, camera.zoom, kept) && fits
+    if (wanted && !kept && fresh >= newPerFrame) deferred = true
+    if (wanted && (kept || fresh < newPerFrame)) {
       full.push(candidate.id)
       mounted += candidate.nodeCount
+      if (tiny) small += candidate.nodeCount
+      if (!kept) fresh += 1
     } else {
       placeholders.push(candidate.id)
     }
   }
-  return { full, placeholders }
+  const byId = (a: number, b: number) => a - b
+  return { full: full.sort(byId), placeholders: placeholders.sort(byId), deferred }
+}
+
+export function rankByDistance(candidates: readonly { id: number; bounds: Rect }[], camera: Camera, viewport: Size): Map<number, number> {
+  return new Map(
+    candidates
+      .map((candidate) => ({ id: candidate.id, distance: centerDistance(candidate.bounds, camera, viewport) }))
+      .sort((a, b) => a.distance - b.distance)
+      .map((entry, rank) => [entry.id, rank]),
+  )
 }
