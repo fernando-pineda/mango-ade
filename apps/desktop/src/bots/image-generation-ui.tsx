@@ -18,7 +18,9 @@ import {
 import { useEffect, useRef, useState, type CSSProperties } from "react"
 import { Focusable } from "react-aria-components"
 
-import { Modal, ModalHeader } from "@/components/base/modal/modal"
+import { Button } from "@/components/base/buttons/button"
+import { CloseButton } from "@/components/base/buttons/close-button"
+import { Modal, ModalTitle, useModalClose } from "@/components/base/modal/modal"
 import { Tooltip, TooltipTrigger } from "@/components/base/tooltip/tooltip"
 import type { PlaceId } from "@/lib/ipc"
 import { cx } from "@/utils/cx"
@@ -37,6 +39,10 @@ export type GenerationOwner = { place: PlaceId; bot: number }
 export function ratioOf(generation: GenerationDto): number {
   const image = generation.image
   return image !== undefined && image.width > 0 && image.height > 0 ? image.width / image.height : DEFAULT_RATIO
+}
+
+export function promptToCopy(generation: GenerationDto): string {
+  return generation.revisedPrompt ?? generation.prompt
 }
 
 export function useElapsedSeconds(startedAtMs: number, running: boolean): number {
@@ -204,14 +210,16 @@ export function GenerationActions({
   onOpen,
   onToast,
   deletable = false,
+  copyable = true,
 }: {
   owner: GenerationOwner
   generation: GenerationDto
   onOpen?: () => void
   onToast?: (message: string) => void
   deletable?: boolean
+  copyable?: boolean
 }) {
-  const { copied, copy } = useCopied(generation.revisedPrompt ?? generation.prompt)
+  const { copied, copy } = useCopied(promptToCopy(generation))
   const [armed, confirm] = useConfirm()
   const done = generation.status === "done"
   const rate = (feedback: "good" | "bad") => {
@@ -227,7 +235,7 @@ export function GenerationActions({
           <ActionButton icon={generation.feedback === "bad" ? RiThumbDownFill : RiThumbDownLine} label="Bad image" pressed={generation.feedback === "bad"} onPress={() => { rate("bad") }} />
         </>
       ) : null}
-      {generation.prompt === "" ? null : <ActionButton icon={copied ? RiCheckLine : RiFileCopyLine} label={copied ? "Copied" : "Copy prompt"} onPress={copy} />}
+      {copyable && generation.prompt !== "" ? <ActionButton icon={copied ? RiCheckLine : RiFileCopyLine} label={copied ? "Copied" : "Copy prompt"} onPress={copy} /> : null}
       {done ? <ActionButton icon={RiDownload2Line} label="Download" onPress={() => void downloadGeneration(owner.place, owner.bot, generation)} /> : null}
       {done && onOpen !== undefined ? <ActionButton icon={RiExpandDiagonalSLine} label="Open full size" onPress={onOpen} /> : null}
       {generation.status !== "generating" && generation.prompt !== "" ? (
@@ -268,6 +276,35 @@ export function Toast({ message }: { message: string | null }) {
   )
 }
 
+export function ImageLightboxContent({ owner, generation, deletable = false }: { owner: GenerationOwner; generation: GenerationDto; deletable?: boolean }) {
+  const ratio = ratioOf(generation)
+  const frame: CSSProperties = { aspectRatio: String(ratio), width: `min(100%, calc(min(72vh, 760px) * ${String(ratio)}))` }
+  return (
+    <div className="flex min-h-0 flex-col gap-3 overflow-y-auto px-4" data-generation-lightbox="">
+      <div className="relative mx-auto shrink-0 overflow-hidden rounded-2xl bg-background-secondary-default" style={frame}>
+        <GenerationImage fit="contain" generation={generation} owner={owner} />
+      </div>
+      <GenerationActions copyable={false} deletable={deletable} generation={generation} owner={owner} />
+    </div>
+  )
+}
+
+export function ImageLightboxHeader({ generation }: { generation: GenerationDto }) {
+  const close = useModalClose()
+  const { copied, copy } = useCopied(promptToCopy(generation))
+  return (
+    <div className="flex shrink-0 items-center gap-3 px-4">
+      <ModalTitle className="min-w-0 flex-1 py-1 text-body-medium text-text-primary">Image</ModalTitle>
+      {generation.prompt === "" ? null : (
+        <Button leadingIcon={copied ? RiCheckLine : RiFileCopyLine} size="xs" variant="secondary" onClick={copy}>
+          {copied ? "Copied" : "Copy prompt"}
+        </Button>
+      )}
+      <CloseButton aria-label="Close" className="-me-1 shrink-0" size="sm" onClick={close} />
+    </div>
+  )
+}
+
 export function ImageLightbox({
   owner,
   generation,
@@ -281,22 +318,16 @@ export function ImageLightbox({
   deletable?: boolean
   onOpenChange: (open: boolean) => void
 }) {
-  const ratio = generation === null ? DEFAULT_RATIO : ratioOf(generation)
-  const frame: CSSProperties = { aspectRatio: String(ratio), width: `min(100%, calc(min(64vh, 720px) * ${String(ratio)}))` }
+  const [last, setLast] = useState(generation)
+  if (generation !== null && generation !== last) setLast(generation)
+  const shown = generation ?? last
   return (
     <Modal aria-label="Image preview" isOpen={open && generation !== null} size="xl" onOpenChange={onOpenChange}>
-      <ModalHeader title="Image" />
-      {generation === null ? null : (
-        <div className="flex min-h-0 flex-col gap-3 overflow-y-auto px-4" data-generation-lightbox="">
-          <div className="relative mx-auto overflow-hidden rounded-2xl bg-background-secondary-default" style={frame}>
-            <GenerationImage fit="contain" generation={generation} owner={owner} />
-          </div>
-          {generation.prompt === "" ? null : <p className="text-body-regular text-text-primary [overflow-wrap:anywhere]">{generation.prompt}</p>}
-          {generation.revisedPrompt === undefined ? null : (
-            <p className="text-caption-1-regular text-text-secondary [overflow-wrap:anywhere]">Revised: {generation.revisedPrompt}</p>
-          )}
-          <GenerationActions deletable={deletable} generation={generation} owner={owner} />
-        </div>
+      {shown === null ? null : (
+        <>
+          <ImageLightboxHeader generation={shown} />
+          <ImageLightboxContent deletable={deletable} generation={shown} owner={owner} />
+        </>
       )}
     </Modal>
   )
