@@ -1,5 +1,7 @@
 import { RiAddLine, RiFullscreenLine, RiSubtractLine, type RemixiconComponentType } from "@remixicon/react"
 
+import { useEffect, useRef } from "react"
+
 import { cx } from "@/utils/cx"
 
 import { RiCheckboxBlankCircleLine, RiCodeSSlashLine, RiCursorLine, RiFocus3Line, RiHand, RiPenNibLine, RiRectangleLine, RiText } from "./icons"
@@ -24,11 +26,26 @@ export function fitAll() {
   fitRect(unionRect(designStore.get().pages.flatMap((page) => (page.bounds === null ? [] : [page.bounds]))))
 }
 
+function zoomText(): string {
+  return `${String(Math.round(cameraStore.get().zoom * 100))}%`
+}
+
 export function ZoomLabel({ className }: { className?: string }) {
-  const percent = cameraStore.use((camera) => Math.round(camera.zoom * 100))
+  const ref = useRef<HTMLSpanElement>(null)
+  useEffect(() => {
+    let shown = ""
+    const paint = () => {
+      const text = zoomText()
+      if (text === shown || ref.current === null) return
+      shown = text
+      ref.current.textContent = text
+    }
+    paint()
+    return cameraStore.subscribe(paint)
+  }, [])
   return (
-    <span className={cx("tabular-nums", className)} data-zoom-label="">
-      {percent}%
+    <span ref={ref} className={cx("tabular-nums", className)} data-zoom-label="">
+      {zoomText()}
     </span>
   )
 }

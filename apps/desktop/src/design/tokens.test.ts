@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest"
 
+import { TOKEN_PLACEHOLDERS } from "./tokens-panel"
+
 import { applyTokenPatch, DEFAULT_TOKENS, mergeTokenPatch, tokenPatch } from "./tokens"
 
 describe("token patches", () => {
@@ -19,5 +21,11 @@ describe("token patches", () => {
     const merged = mergeTokenPatch({ colors: { brand: "#111111" } }, { colors: { brand: "#222222" }, radii: { md: 10 } })
     expect(merged).toEqual({ colors: { brand: "#222222" }, radii: { md: 10 } })
     expect(applyTokenPatch(DEFAULT_TOKENS, { colors: { brand: null } }).colors).not.toHaveProperty("brand")
+  })
+})
+
+describe("token placeholders", () => {
+  it("suggest a name that fits each category", () => {
+    expect(TOKEN_PLACEHOLDERS).toEqual({ colors: "brand-dark", spacing: "section-gap", radii: "card", typography: "heading", shadows: "elevated" })
   })
 })

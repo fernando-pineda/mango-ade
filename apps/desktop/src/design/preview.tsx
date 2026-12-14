@@ -6,7 +6,7 @@ import { cx } from "@/utils/cx"
 import { RiRefreshLine } from "./icons"
 import { animateElement } from "./motion-runtime"
 import { motionBase } from "./motion-spec"
-import { NodeView } from "./node-view"
+import { CodeInteraction, NodeView } from "./node-view"
 import { designStore } from "./store"
 import { tokenStyle } from "./tokens"
 import { childrenOf } from "./tree"
@@ -126,7 +126,9 @@ export function Preview() {
           className={cx("absolute top-1/2 left-1/2 overflow-hidden rounded-xl shadow-[0_24px_60px_-20px_rgb(0_0_0/0.35)]", theme === "dark" && "dark")}
           style={{ ...(tokenSet === undefined ? {} : tokenStyle(tokenSet)), width: frame.width, height: frame.height, transform: `translate(-50%, -50%) scale(${String(scale)})` }}
         >
-          <NodeView slot={null} index={entry.index} live node={{ ...frame, x: 0, y: 0 }} page={null} />
+          <CodeInteraction value>
+            <NodeView slot={null} index={entry.index} live node={{ ...frame, x: 0, y: 0 }} page={null} />
+          </CodeInteraction>
         </div>
       </div>
     </div>

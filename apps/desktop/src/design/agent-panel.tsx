@@ -43,14 +43,21 @@ function savedAgents(): Record<string, number> {
   }
 }
 
+export function pickDesignAgent(bots: readonly ListedBot[], saved: number | undefined, project: string | undefined): ListedBot | undefined {
+  const name = project?.trim().toLowerCase() ?? ""
+  return bots.find((item) => item.bot.id === saved) ?? (name === "" ? undefined : bots.find((item) => item.bot.spec.name.trim().toLowerCase() === name)) ?? bots[0]
+}
+
 function useDesignAgent(place: PlaceId, bots: readonly ListedBot[]): [ListedBot | undefined, (id: number) => void] {
-  const [chosen, setChosen] = useState<number | undefined>(() => savedAgents()[place])
-  const listed = bots.find((item) => item.bot.id === chosen) ?? bots[0]
+  const project = designStore.use((state) => state.project)
+  const key = `${place}:${String(project?.id ?? "")}`
+  const [chosen, setChosen] = useState<{ key: string; id: number } | null>(null)
+  const saved = chosen?.key === key ? chosen.id : savedAgents()[key]
   return [
-    listed,
+    pickDesignAgent(bots, saved, project?.name),
     (id) => {
-      setChosen(id)
-      localStorage.setItem(AGENT_KEY, JSON.stringify({ ...savedAgents(), [place]: id }))
+      setChosen({ key, id })
+      localStorage.setItem(AGENT_KEY, JSON.stringify({ ...savedAgents(), [key]: id }))
     },
   ]
 }
@@ -73,7 +80,7 @@ function ContextChip() {
   })
   const page = designStore.use((state) => state.pages.find((item) => item.id === state.activePage)?.name ?? "")
   return (
-    <p className="truncate px-1 pb-1 text-caption-2-regular text-text-tertiary" data-agent-context="">
+    <p className="truncate px-2 pb-1.5 text-caption-1-regular text-text-secondary" data-agent-context="">
       Context: {names === "" ? "no selection" : names} · {page}
     </p>
   )

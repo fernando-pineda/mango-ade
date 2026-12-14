@@ -4,12 +4,14 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "rea
 import { cx } from "@/utils/cx"
 
 import { AgentEditOverlay } from "./agent-edit-overlay"
-import { cull, toWorld, visibleWorld, zoomAt, type Camera, type Culled } from "./camera"
+import { cull, rankByDistance, toWorld, visibleWorld, zoomAt, type Camera, type Culled } from "./camera"
+import { frameQueue } from "./frame-queue"
+import { setLiveRanks } from "./live-slots"
 import { HANDLES, rectFromPoints, resize, round, type Handle } from "./geometry"
 import { NodeView } from "./node-view"
 import { DEFAULT_SIZES, newNode } from "./presets"
 import { snap, type Guide } from "./snap"
-import { beginResizeDom, labelMaxWidth, labelTransform, paintResizeDom, restoreResizeDom, type ResizeDom } from "./resize-dom"
+import { beginResizeDom, labelTransform, labelWidth, paintResizeDom, restoreResizeDom, syncResizeDom, type ResizeDom } from "./resize-dom"
 import { SpatialGrid } from "./spatial"
 import { stopMotion } from "./motion-runtime"
 import { commit, designStore, ensurePages, select, setEditing, setTool, type PageEntry, type Tool } from "./store"
@@ -25,7 +27,10 @@ export const LOW_FX_ZOOM = 0.5
 const FX_RULE = "[data-design-world][data-low-fx] [data-fx]{filter:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;mix-blend-mode:normal!important}"
 
 export const MOUNT_BUDGET = 9000
+export const OVERVIEW_BUDGET = 1200
+export const NEW_PAGES_PER_FRAME = 4
 const DRAG_THRESHOLD = 3
+const SKELETON_HINTS = 24
 const SNAP_PX = 6
 
 type Draft = { rects?: Rect[]; guides?: Guide[]; marquee?: Rect; create?: Rect; size?: Rect }
@@ -45,7 +50,7 @@ type Gesture =
       moved: boolean
       offset: { x: number; y: number }
     }
-  | { kind: "resize"; page: number; node: DesignNode; handle: Handle; origin: { x: number; y: number }; abs: Rect; dom: ResizeDom; flex: boolean; next: Rect }
+  | { kind: "resize"; page: number; node: DesignNode; handle: Handle; origin: { x: number; y: number }; abs: Rect; dom: ResizeDom; guard: MutationObserver | null; flex: boolean; next: Rect }
   | { kind: "create"; page: number; tool: Exclude<Tool, "select" | "hand" | "pen">; parent: DesignNode | null; parentAbs: Rect; origin: { x: number; y: number }; current: { x: number; y: number } }
   | { kind: "pen" }
   | { kind: "vector" }
@@ -67,7 +72,7 @@ function rectStyle({ x, y, width, height }: Rect): React.CSSProperties {
 function labelPosition(x: number, y: number, width: number): React.CSSProperties {
   return {
     transform: labelTransform(x, y),
-    maxWidth: labelMaxWidth(width),
+    width: labelWidth(width),
   }
 }
 
@@ -77,32 +82,29 @@ function sameCull(a: Culled, b: Culled): boolean {
 
 const FrameLabel = memo(function FrameLabel({ node, page, selected }: { node: DesignNode; page: number; selected: boolean }) {
   return (
-    <div
-      className="pointer-events-auto absolute top-0 left-0 flex items-center gap-1.5 pb-1 whitespace-nowrap select-none"
-      data-frame-label={node.id}
-      data-label-page={page}
-      style={labelPosition(node.x, node.y, node.width)}
-    >
-      <span className={cx("truncate text-caption-1-medium", selected ? "text-accent-500" : "text-text-secondary")}>{node.name}</span>
-      {node.frame !== null ? (
-        <span className="shrink-0 rounded-md bg-background-tertiary-default px-1.5 py-px text-caption-2-medium text-text-secondary" data-frame-badge="">
-          {breakpointLabel(node.frame.breakpoint)} {Math.round(node.width)}×{Math.round(node.height)}
-        </span>
-      ) : null}
-      <button
-        aria-label={`Preview ${node.name}`}
-        className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-foreground-icon-secondary hover:bg-background-tertiary-default hover:text-foreground-icon-primary"
-        data-play={node.id}
-        type="button"
-        onPointerDown={(event) => {
-          event.stopPropagation()
-        }}
-        onClick={() => {
-          previewStore.set({ page, frame: node.id })
-        }}
-      >
-        <RiPlayFill aria-hidden size={12} />
-      </button>
+    <div className="@container pointer-events-none absolute top-0 left-0 overflow-hidden" data-frame-label={node.id} data-label-page={page} style={labelPosition(node.x, node.y, node.width)}>
+      <div className="flex min-w-0 items-center gap-1.5 whitespace-nowrap select-none">
+        <span className={cx("pointer-events-auto min-w-0 truncate text-caption-1-medium", selected ? "text-accent-500" : "text-text-secondary")}>{node.name}</span>
+        {node.frame !== null ? (
+          <span className="pointer-events-auto shrink-0 rounded-md bg-background-tertiary-default px-1.5 py-px text-caption-2-medium text-text-secondary @max-[219px]:hidden" data-frame-badge="">
+            {breakpointLabel(node.frame.breakpoint)} {Math.round(node.width)}×{Math.round(node.height)}
+          </span>
+        ) : null}
+        <button
+          aria-label={`Preview ${node.name}`}
+          className="pointer-events-auto flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-foreground-icon-secondary hover:bg-background-tertiary-default hover:text-foreground-icon-primary @max-[129px]:hidden"
+          data-play={node.id}
+          type="button"
+          onPointerDown={(event) => {
+            event.stopPropagation()
+          }}
+          onClick={() => {
+            previewStore.set({ page, frame: node.id })
+          }}
+        >
+          <RiPlayFill aria-hidden size={12} />
+        </button>
+      </div>
     </div>
   )
 })
@@ -132,7 +134,14 @@ const Placeholder = memo(function Placeholder({ summary, entry }: { summary: Pag
   return (
     <div className="absolute top-0 left-0" data-page-placeholder={summary.id}>
       {frames.map((node) => (
-        <div key={node.id} className="absolute" style={{ left: node.x, top: node.y, width: node.width, height: node.height, background: node.style.fill ?? "var(--color-background-primary-default)", borderRadius: node.style.radius }} />
+        <div key={node.id} className="absolute overflow-hidden" style={{ left: node.x, top: node.y, width: node.width, height: node.height, background: node.style.fill ?? "var(--color-background-primary-default)", borderRadius: node.style.radius }}>
+          {node.kind === "frame" && entry !== undefined
+            ? childrenOf(entry.index, node.id)
+                .filter((child) => child.visible)
+                .slice(0, SKELETON_HINTS)
+                .map((child) => <div key={child.id} className="absolute bg-text-primary/8" data-skeleton-hint="" style={{ left: child.x, top: child.y, width: child.width, height: child.height, borderRadius: child.kind === "ellipse" ? "50%" : child.style.radius, opacity: child.style.opacity }} />)
+            : null}
+        </div>
       ))}
     </div>
   )
@@ -152,10 +161,10 @@ const PlaceholderLabel = memo(function PlaceholderLabel({ summary }: { summary: 
   )
 })
 
-function SelectionOverlay({ worldRef, page, selection, entry, draft, single }: { worldRef: React.RefObject<HTMLDivElement | null>; page: number | null; selection: readonly string[]; entry: PageEntry | undefined; draft: Draft | null; single: DesignNode | null }) {
+function SelectionOverlay({ worldRef, page, selection, entry, draft, single, mounted, layoutKey }: { worldRef: React.RefObject<HTMLDivElement | null>; page: number | null; selection: readonly string[]; entry: PageEntry | undefined; draft: Draft | null; single: DesignNode | null; mounted: boolean; layoutKey: unknown }) {
   const boxes = useRef<(HTMLDivElement | null)[]>([])
   const handles = useRef<HTMLDivElement>(null)
-  const ids = page === null || entry === undefined ? [] : selection.filter((id) => entry.index.byId.has(id))
+  const ids = useMemo(() => (page === null || entry === undefined ? [] : selection.filter((id) => entry.index.byId.has(id))), [entry, page, selection])
   useLayoutEffect(() => {
     const world = worldRef.current
     if (world === null) return
@@ -184,7 +193,7 @@ function SelectionOverlay({ worldRef, page, selection, entry, draft, single }: {
       handles.current.style.width = `${String(first.width)}px`
       handles.current.style.height = `${String(first.height)}px`
     }
-  })
+  }, [draft, ids, page, single, worldRef, mounted, layoutKey])
   return (
     <>
       {ids.map((id, at) => (
@@ -264,7 +273,7 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
   const projectId = designStore.use((state) => state.project?.id ?? null)
   const tokenSet = designStore.use((state) => state.project?.settings.tokens)
   const tokens = useMemo(() => (tokenSet === undefined ? undefined : tokenStyle(tokenSet)), [tokenSet])
-  const [culled, setCulled] = useState<Culled>({ full: [], placeholders: [] })
+  const [culled, setCulled] = useState<Culled>({ full: [], placeholders: [], deferred: false })
   const [draft, setDraft] = useState<Draft | null>(null)
   const [panning, setPanning] = useState(false)
   const grid = useMemo(() => {
@@ -278,7 +287,12 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
     byId,
     culled,
     frame: 0,
-    settle: 0,
+    camera: frameQueue<Camera>((camera) => {
+      moveCamera(camera)
+    }),
+    paint: frameQueue<() => void>((paint) => {
+      paint()
+    }),
     schedule: null as (() => void) | null,
     gesture: null as Gesture | null,
     space: false,
@@ -307,11 +321,13 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
         .map((id) => state.byId.get(id))
         .filter((page): page is PageSummary => page?.bounds != null)
         .map((page) => ({ id: page.id, bounds: page.bounds as Rect, nodeCount: page.nodeCount }))
-      const next = cull(candidates, camera, size, MOUNT_BUDGET)
+      const next = cull(candidates, camera, size, { budget: MOUNT_BUDGET, overviewBudget: OVERVIEW_BUDGET, newPerFrame: NEW_PAGES_PER_FRAME }, state.culled.full)
+      setLiveRanks(rankByDistance(candidates, camera, size))
       if (!sameCull(next, state.culled)) {
         state.culled = next
         setCulled(next)
       }
+      if (next.deferred) state.frame = requestAnimationFrame(recull)
     }
     const schedule = () => {
       if (state.frame === 0) state.frame = requestAnimationFrame(recull)
@@ -319,11 +335,6 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
     state.schedule = schedule
     const onCamera = () => {
       applyCameraStyle(world, labels, cameraStore.get())
-      world.style.willChange = "transform"
-      clearTimeout(state.settle)
-      state.settle = window.setTimeout(() => {
-        world.style.willChange = ""
-      }, 180)
       schedule()
     }
     const observer = new ResizeObserver(() => {
@@ -341,7 +352,8 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
       cancelAnimationFrame(state.frame)
       state.frame = 0
       state.schedule = null
-      clearTimeout(state.settle)
+      state.camera.cancel()
+      state.paint.cancel()
     }
   }, [])
 
@@ -388,15 +400,16 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
     const onWheel = (event: WheelEvent) => {
       event.preventDefault()
       const box = viewport.getBoundingClientRect()
-      const camera = cameraStore.get()
-      if (event.ctrlKey || event.metaKey) {
-        const delta = Math.max(-60, Math.min(60, event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY))
-        moveCamera(zoomAt(camera, event.clientX - box.left, event.clientY - box.top, Math.exp(-delta * 0.01)))
-        return
-      }
-      const dx = event.shiftKey && event.deltaX === 0 ? event.deltaY : event.deltaX
-      const dy = event.shiftKey && event.deltaX === 0 ? 0 : event.deltaY
-      moveCamera({ ...camera, x: camera.x - dx, y: camera.y - dy })
+      live.current.camera.push((pending) => {
+        const camera = pending ?? cameraStore.get()
+        if (event.ctrlKey || event.metaKey) {
+          const delta = Math.max(-60, Math.min(60, event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY))
+          return zoomAt(camera, event.clientX - box.left, event.clientY - box.top, Math.exp(-delta * 0.01))
+        }
+        const dx = event.shiftKey && event.deltaX === 0 ? event.deltaY : event.deltaX
+        const dy = event.shiftKey && event.deltaX === 0 ? 0 : event.deltaY
+        return { ...camera, x: camera.x - dx, y: camera.y - dy }
+      })
     }
     const onKey = (event: KeyboardEvent) => {
       if (event.code !== "Space" || editableTarget(event.target)) return
@@ -462,6 +475,8 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
       event.currentTarget.setPointerCapture(event.pointerId)
       if (state.pointers.size === 2) {
         const [a, b] = [...state.pointers.values()] as [{ x: number; y: number }, { x: number; y: number }]
+        abortGesture(state.gesture)
+        state.paint.cancel()
         state.gesture = null
         state.pinch = { distance: Math.hypot(a.x - b.x, a.y - b.y), center: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } }
         setDraft(null)
@@ -496,7 +511,13 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
       if (entry !== undefined && node !== undefined) {
         const element = worldRef.current?.querySelector<HTMLElement>(`[data-page-id="${String(store.activePage)}"] [data-node-id="${node.id}"]`) ?? null
         const flex = inAutoLayout(entry.index, node)
-        state.gesture = { kind: "resize", page: store.activePage, node, handle, origin: point, abs: absoluteRect(entry.index, node.id) as Rect, dom: beginResizeDom(element, frameLabel(store.activePage, node.id), flex), flex, next: node }
+        const label = frameLabel(store.activePage, node.id)
+        const dom = beginResizeDom(element, label, flex)
+        const guard = typeof MutationObserver === "function" ? new MutationObserver(() => {
+          syncResizeDom(dom)
+        }) : null
+        for (const target of [element, label]) if (target !== null) guard?.observe(target, { attributes: true, attributeFilter: ["style"] })
+        state.gesture = { kind: "resize", page: store.activePage, node, handle, origin: point, abs: absoluteRect(entry.index, node.id) as Rect, dom, guard, flex, next: node }
         return
       }
     }
@@ -551,9 +572,11 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
         const distance = Math.hypot(a.x - b.x, a.y - b.y)
         const center = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
         const box = viewportRef.current?.getBoundingClientRect()
-        const camera = cameraStore.get()
-        const zoomed = zoomAt(camera, center.x - (box?.left ?? 0), center.y - (box?.top ?? 0), distance / Math.max(1, state.pinch.distance))
-        moveCamera({ ...zoomed, x: zoomed.x + center.x - state.pinch.center.x, y: zoomed.y + center.y - state.pinch.center.y })
+        const previous = state.pinch
+        state.camera.push((pending) => {
+          const zoomed = zoomAt(pending ?? cameraStore.get(), center.x - (box?.left ?? 0), center.y - (box?.top ?? 0), distance / Math.max(1, previous.distance))
+          return { ...zoomed, x: zoomed.x + center.x - previous.center.x, y: zoomed.y + center.y - previous.center.y }
+        })
         state.pinch = { distance, center }
         return
       }
@@ -572,19 +595,26 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
       return
     }
     if (gesture.kind === "pan") {
-      moveCamera({ ...gesture.camera, x: gesture.camera.x + event.clientX - gesture.x, y: gesture.camera.y + event.clientY - gesture.y })
+      const target = { ...gesture.camera, x: gesture.camera.x + event.clientX - gesture.x, y: gesture.camera.y + event.clientY - gesture.y }
+      state.camera.push(() => target)
       return
     }
     const point = worldPoint(event.clientX, event.clientY)
     const zoom = cameraStore.get().zoom
     if (gesture.kind === "marquee") {
       gesture.moved ||= Math.hypot(point.x - gesture.origin.x, point.y - gesture.origin.y) * zoom > DRAG_THRESHOLD
-      if (gesture.moved) setDraft({ marquee: rectFromPoints(gesture.origin, point) })
+      const marquee = rectFromPoints(gesture.origin, point)
+      if (gesture.moved) state.paint.push(() => () => {
+        setDraft({ marquee })
+      })
       return
     }
     if (gesture.kind === "create") {
       gesture.current = point
-      setDraft({ create: rectFromPoints(gesture.origin, point) })
+      const created = rectFromPoints(gesture.origin, point)
+      state.paint.push(() => () => {
+        setDraft({ create: created })
+      })
       return
     }
     if (gesture.kind === "move") {
@@ -596,17 +626,21 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
       const snapped = event.altKey ? { dx: 0, dy: 0, guides: [] } : snap(shifted, gesture.targets, SNAP_PX / zoom)
       const offset = { x: round(dx + snapped.dx), y: round(dy + snapped.dy) }
       gesture.offset = offset
-      translateAll(gesture.elements, `calc(${String(offset.x)}px * var(--zoom, 1)) calc(${String(offset.y)}px * var(--zoom, 1))`)
-      setDraft({ rects: gesture.starts.map((rect) => ({ ...rect, x: rect.x + offset.x, y: rect.y + offset.y })), guides: snapped.guides })
+      state.paint.push(() => () => {
+        translateAll(gesture.elements, `calc(${String(offset.x)}px * var(--zoom, 1)) calc(${String(offset.y)}px * var(--zoom, 1))`)
+        setDraft({ rects: gesture.starts.map((rect) => ({ ...rect, x: rect.x + offset.x, y: rect.y + offset.y })), guides: snapped.guides })
+      })
       return
     }
     const local = { x: gesture.node.x, y: gesture.node.y, width: gesture.node.width, height: gesture.node.height }
     const next = resize(local, gesture.handle, point.x - gesture.origin.x, point.y - gesture.origin.y, event.shiftKey)
     const rounded = { x: round(next.x), y: round(next.y), width: round(next.width), height: round(next.height) }
     gesture.next = { ...gesture.node, ...rounded }
-    paintResizeDom(gesture.dom, rounded)
     const abs = { x: gesture.abs.x + rounded.x - local.x, y: gesture.abs.y + rounded.y - local.y, width: rounded.width, height: rounded.height }
-    setDraft({ rects: [abs], size: abs })
+    state.paint.push(() => () => {
+      paintResizeDom(gesture.dom, rounded)
+      setDraft({ rects: [abs], size: abs })
+    })
   }
 
   const finish = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -617,6 +651,8 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
     }
     const gesture = state.gesture
     state.gesture = null
+    state.camera.flush()
+    state.paint.flush()
     setPanning(state.space)
     if (gesture === null) return
     setDraft(null)
@@ -658,6 +694,7 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
       return
     }
     if (gesture.kind === "resize") {
+      gesture.guard?.disconnect()
       restoreResizeDom(gesture.dom)
       const { x, y, width, height } = gesture.next
       if (x === gesture.node.x && y === gesture.node.y && width === gesture.node.width && height === gesture.node.height) return
@@ -717,7 +754,7 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
       onPointerUp={finish}
     >
       <style>{FX_RULE}</style>
-      <div ref={worldRef} className={cx("absolute top-0 left-0 origin-top-left", theme === "dark" && "dark")} data-design-world="">
+      <div ref={worldRef} className={cx("absolute top-0 left-0 origin-top-left [contain:layout_style]", theme === "dark" && "dark")} data-design-world="">
         <div className="absolute top-0 left-0" data-design-tokens="" style={tokens}>
           {culled.placeholders.map((id) => {
             const summary = byId.get(id)
@@ -733,7 +770,7 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
         </div>
         {readOnly ? null : (
           <>
-            <SelectionOverlay draft={draft} entry={activeEntry} page={activePage} selection={selection} single={single} worldRef={worldRef} />
+            <SelectionOverlay draft={draft} entry={activeEntry} layoutKey={tokens} mounted={activePage !== null && culled.full.includes(activePage)} page={activePage} selection={selection} single={single} worldRef={worldRef} />
             <AgentEditOverlay worldRef={worldRef} />
             <Guides draft={draft} />
           </>
@@ -761,6 +798,14 @@ const EMPTY: readonly string[] = []
 
 function translateAll(elements: readonly HTMLElement[], value: string) {
   for (const element of elements) element.style.translate = value
+}
+
+function abortGesture(gesture: Gesture | null) {
+  if (gesture?.kind === "move") translateAll(gesture.elements, "")
+  if (gesture?.kind === "resize") {
+    gesture.guard?.disconnect()
+    restoreResizeDom(gesture.dom)
+  }
 }
 
 function nodesAbove(entry: PageEntry, node: DesignNode): string[] {

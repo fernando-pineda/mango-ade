@@ -7,6 +7,7 @@ import type { PlaceId } from "@/lib/ipc"
 import { parseGradient, type Gradient } from "./gradient"
 import { getAsset } from "./ipc"
 import { NodeView } from "./node-view"
+import { sanitizeSvg, svgDataUrl } from "./svg-inline"
 import { tokenStyle } from "./tokens"
 import { childrenOf, type PageIndex } from "./tree"
 import type { CanvasTheme, DesignNode, DesignTokens } from "./types"
@@ -226,6 +227,10 @@ async function collect(element: HTMLElement, origin: DOMRect, input: SceneInput,
     }
   }
   if (kind === "image" && node !== undefined) scene.image = await assetUrl(input.place, input.project, node.asset, assets)
+  if (kind === "code" && node?.code != null) {
+    const markup = sanitizeSvg(node.code.source, `x${node.id.replace(/[^A-Za-z0-9_-]/g, "")}`)
+    if (markup !== null) scene.image = svgDataUrl(markup, node.width, node.height)
+  }
   if (node?.shader?.enabled === true) {
     const shot = snapshot(input.liveCanvas, input.page, node.id)
     if (shot !== null) scene.image = shot

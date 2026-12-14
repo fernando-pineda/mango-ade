@@ -102,8 +102,15 @@ read its status and logs with app_get. Style with the injected CSS variables (--
 pub(crate) const DESIGN_RULE: &str = "Mango Design: the owner's Design tab is an infinite \
 canvas of design projects. Each project has pages of frames (Desktop 1440x900, Tablet 768x1024, \
 Mobile 390x844 or custom) with layers: frames and groups (optionally with auto layout), rect, \
-ellipse and line shapes, text, code (HTML rendered without scripts, or JSX shown as code), \
-component instances from the project library and images from its assets. When the owner asks you \
+ellipse and line shapes, text, code (live HTML, or JSX shown as code), component instances from \
+the project library and images from its assets. A code layer with language html renders a whole \
+screen or component in a sandboxed preview with scripts on: Tailwind CSS utility classes \
+(including dark: variants, which follow the canvas Light/Dark preview), Lucide icons as \
+<i data-lucide=\"name\"></i>, the project tokens as var(--ds-color-<name>) and the app theme \
+variables, plus UI, icon, chart and font libraries loaded from cdn.jsdelivr.net, unpkg.com, esm.sh, \
+cdnjs.cloudflare.com and Google Fonts (no fetch or XHR). A code layer whose source is a single \
+<svg> renders inline with a transparent background, so use it for icons and rings. Use native \
+frames and layers when the owner wants to edit structure on the canvas. When the owner asks you \
 to design, mock up, wireframe or lay out a screen, or to change anything in Design, do it with the \
 design_* tools instead of describing it: find work with design_list_projects, design_get_project \
 and design_list_pages, read layers with design_get_page (detail outline first on big pages), start \

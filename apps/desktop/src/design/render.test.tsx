@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest"
 
 import { filterPages } from "./pages-panel"
 import { designStore } from "./store"
-import { codeDocument, NodeView } from "./node-view"
+import { NodeView } from "./node-view"
 import { indexNodes } from "./tree"
 import type { DesignNode, PageSummary } from "./types"
 
@@ -87,13 +87,16 @@ describe("node rendering", () => {
     expect(html).toContain('viewBox="0 0 100 50"')
   })
 
-  it("never lets code nodes run scripts or reach the network", () => {
-    const document = codeDocument("<script>alert(1)</script>")
-    expect(document).toContain("default-src 'none'")
+  it("shows JSX as source and waits for a live slot before mounting an HTML frame", () => {
     const code = node("c", null, { kind: "code", code: { language: "jsx", source: "<Button />" } })
     const html = renderToStaticMarkup(<NodeView slot={null} index={indexNodes([code])} live node={code} page={1} />)
     expect(html).toContain("&lt;Button /&gt;")
     expect(html).not.toContain("<iframe")
+    const page = node("h", null, { kind: "code", code: { language: "html", source: "<div class=\"p-4\">Hi</div>" } })
+    const pending = renderToStaticMarkup(<NodeView slot={null} index={indexNodes([page])} live node={page} page={1} />)
+    expect(pending).toContain("data-code-pending")
+    expect(pending).not.toContain("<pre")
+    expect(pending).not.toContain("Hi</div>")
   })
 
   it("stops a component that contains an instance of itself instead of recursing forever", () => {

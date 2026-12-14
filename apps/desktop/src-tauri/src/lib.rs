@@ -67,6 +67,9 @@ pub fn run() -> Result<(), tauri::Error> {
                 }
             },
         )
+        .register_uri_scheme_protocol(design::SCHEME, |context, request| {
+            design::serve(context.app_handle(), &request)
+        })
         .register_asynchronous_uri_scheme_protocol(apps::SCHEME, |context, request, responder| {
             let app = context.app_handle().clone();
             tauri::async_runtime::spawn(async move {

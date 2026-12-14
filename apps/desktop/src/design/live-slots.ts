@@ -2,42 +2,78 @@ import { useEffect } from "react"
 
 import { createStore } from "@/lib/store"
 
-export const MAX_LIVE_CODE = 12
+export const MAX_LIVE_CODE = 64
+export const GRANTS_PER_FRAME = 8
 
 const granted = createStore<readonly string[]>([])
-const waiting: string[] = []
-const holders = new Map<string, number>()
+const holders = new Map<string, (number | null)[]>()
+let ranks: ReadonlyMap<number, number> = new Map()
+let scheduled = false
 
-function claim(key: string) {
-  const count = holders.get(key) ?? 0
-  holders.set(key, count + 1)
-  if (count > 0) return
-  const current = granted.get()
-  if (current.length < MAX_LIVE_CODE) granted.set([...current, key])
-  else waiting.push(key)
+const nextFrame: (run: () => void) => void = (run) => {
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(run)
+  else setTimeout(run, 16)
 }
 
-function release(key: string) {
-  const count = (holders.get(key) ?? 1) - 1
-  if (count > 0) {
-    holders.set(key, count)
+function rank(key: string): number {
+  return Math.min(...(holders.get(key) ?? []).map((page) => (page === null ? -1 : (ranks.get(page) ?? Number.MAX_SAFE_INTEGER))))
+}
+
+export function rebalanceLiveSlots() {
+  scheduled = false
+  const wanted = [...holders.keys()].sort((a, b) => rank(a) - rank(b)).slice(0, MAX_LIVE_CODE)
+  const keep = new Set(wanted)
+  const current = granted.get()
+  const kept = current.filter((key) => keep.has(key))
+  const have = new Set(kept)
+  const fresh = wanted.filter((key) => !have.has(key))
+  const next = [...kept, ...fresh.slice(0, GRANTS_PER_FRAME)]
+  if (next.length !== current.length || next.some((key, at) => key !== current[at])) granted.set(next)
+  if (fresh.length > GRANTS_PER_FRAME) schedule()
+}
+
+function schedule() {
+  if (scheduled) return
+  scheduled = true
+  nextFrame(rebalanceLiveSlots)
+}
+
+export function claimLiveSlot(key: string, page: number | null) {
+  const claims = holders.get(key)
+  holders.set(key, [...(claims ?? []), page])
+  if (claims === undefined) schedule()
+}
+
+export function releaseLiveSlot(key: string, page: number | null) {
+  const claims = holders.get(key)
+  if (claims === undefined) return
+  const at = claims.indexOf(page)
+  const rest = claims.filter((_, index) => index !== (at < 0 ? 0 : at))
+  if (rest.length > 0) {
+    holders.set(key, rest)
+    if (holders.size > MAX_LIVE_CODE) schedule()
     return
   }
   holders.delete(key)
-  const at = waiting.indexOf(key)
-  if (at >= 0) waiting.splice(at, 1)
-  const current = granted.get().filter((item) => item !== key)
-  const next = current.length < MAX_LIVE_CODE ? waiting.shift() : undefined
-  granted.set(next === undefined ? current : [...current, next])
+  schedule()
 }
 
-export function useLiveSlot(key: string, wanted: boolean): boolean {
+export function setLiveRanks(next: ReadonlyMap<number, number>) {
+  ranks = next
+  if (holders.size > MAX_LIVE_CODE) schedule()
+}
+
+export function liveSlots(): readonly string[] {
+  return granted.get()
+}
+
+export function useLiveSlot(key: string, wanted: boolean, page: number | null): boolean {
   useEffect(() => {
     if (!wanted) return
-    claim(key)
+    claimLiveSlot(key, page)
     return () => {
-      release(key)
+      releaseLiveSlot(key, page)
     }
-  }, [key, wanted])
+  }, [key, wanted, page])
   return granted.use((keys) => wanted && keys.includes(key))
 }

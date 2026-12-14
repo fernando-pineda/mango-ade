@@ -1,19 +1,19 @@
 import { describe, expect, it } from "vitest"
 
 import { HANDLES, resize, round, type Handle } from "./geometry"
-import { beginResizeDom, labelMaxWidth, labelTransform, paintResizeDom, restoreResizeDom } from "./resize-dom"
+import { beginResizeDom, labelWidth, labelTransform, paintResizeDom, restoreResizeDom, syncResizeDom } from "./resize-dom"
 import type { Rect } from "./types"
 
-type Style = { width: string; height: string; left: string; top: string; transform: string; maxWidth: string }
+type Style = { width: string; height: string; left: string; top: string; transform: string }
 
-const blank = (): Style => ({ width: "", height: "", left: "", top: "", transform: "", maxWidth: "" })
+const blank = (): Style => ({ width: "", height: "", left: "", top: "", transform: "" })
 
 function nodeProps(rect: Rect, flex: boolean): Partial<Style> {
   return flex ? { width: `${String(rect.width)}px`, height: `${String(rect.height)}px` } : { left: `${String(rect.x)}px`, top: `${String(rect.y)}px`, width: `${String(rect.width)}px`, height: `${String(rect.height)}px` }
 }
 
 function labelProps(rect: Rect): Partial<Style> {
-  return { transform: labelTransform(rect.x, rect.y), maxWidth: labelMaxWidth(rect.width) }
+  return { transform: labelTransform(rect.x, rect.y), width: labelWidth(rect.width) }
 }
 
 function mirror(style: Style, previous: Partial<Style>, next: Partial<Style>) {
@@ -52,7 +52,7 @@ describe("frame resize DOM", () => {
     const rect = view.rect()
     expect(view.element.style).toMatchObject({ left: `${String(rect.x)}px`, top: `${String(rect.y)}px`, width: `${String(rect.width)}px`, height: `${String(rect.height)}px` })
     expect(view.label.style.transform).toBe(labelTransform(rect.x, rect.y))
-    expect(view.label.style.maxWidth).toBe(labelMaxWidth(rect.width))
+    expect(view.label.style.width).toBe(labelWidth(rect.width))
   })
 
   it("keeps a negative y after a north drag followed by east, south-east and south drags", () => {
@@ -100,7 +100,7 @@ describe("frame resize DOM", () => {
       const next = resize(frame, handle, 60, -45, false)
       paintResizeDom(dom, next)
       expect(label.style.transform).toBe(labelTransform(next.x, next.y))
-      expect(label.style.maxWidth).toBe(labelMaxWidth(next.width))
+      expect(label.style.width).toBe(labelWidth(next.width))
       expect(element.style.left).toBe(`${String(next.x)}px`)
       expect(element.style.top).toBe(`${String(next.y)}px`)
     }
@@ -140,5 +140,30 @@ describe("frame resize DOM", () => {
     const rect = view.rect()
     expect(view.element.style.top).toBe(`${String(rect.y)}px`)
     expect(view.label.style.transform).toBe(labelTransform(rect.x, rect.y))
+  })
+
+  it("keeps painting the drag and restores the newest React values when a store update lands mid-gesture", () => {
+    const element = { style: blank() }
+    const label = { style: blank() }
+    Object.assign(element.style, nodeProps(frame, false))
+    Object.assign(label.style, labelProps(frame))
+    const dom = beginResizeDom(element, label, false)
+    const dragged = { x: 8, y: -400, width: 1600, height: 1200 }
+    paintResizeDom(dom, dragged)
+    const acked = { ...frame, x: 20, width: 1500 }
+    element.style.left = "20px"
+    element.style.width = "1500px"
+    label.style.transform = labelTransform(acked.x, acked.y)
+    syncResizeDom(dom)
+    expect(element.style).toMatchObject({ left: "8px", top: "-400px", width: "1600px", height: "1200px" })
+    expect(label.style.transform).toBe(labelTransform(dragged.x, dragged.y))
+    syncResizeDom(dom)
+    restoreResizeDom(dom)
+    expect(element.style).toMatchObject({ left: "20px", top: `${String(frame.y)}px`, width: "1500px", height: `${String(frame.height)}px` })
+    expect(label.style.transform).toBe(labelTransform(acked.x, acked.y))
+  })
+
+  it("puts the frame label above the top resize handles", () => {
+    expect(labelTransform(0, 0)).toContain("translateY(calc(-100% - 6px))")
   })
 })

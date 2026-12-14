@@ -7,6 +7,7 @@ import type { DesignNode, PageSummary, Project } from "./types"
 export const CONTEXT_FILE = "design-context.md"
 const MAX_SELECTED = 24
 const MAX_CONTEXT = 24_000
+const CODE_RUNTIME = "Code layers: html renders live with Tailwind CSS classes (dark: follows the canvas theme), Lucide icons (<i data-lucide=\"name\"></i>), the --ds-* tokens above and CDN libraries (cdn.jsdelivr.net, unpkg.com, esm.sh, cdnjs.cloudflare.com); a single <svg> renders inline and transparent."
 
 export type ContextInput = { project: Project; page: PageSummary | null; entry: PageEntry | undefined; selection: readonly string[] }
 
@@ -37,6 +38,7 @@ export function designContext({ project, page, entry, selection }: ContextInput)
   lines.push("", `Design system: ${system === undefined ? "project tokens" : `${system.name} (${system.id})`}`)
   lines.push(`Color tokens: ${Object.entries(tokens.colors).map(([name, value]) => `--ds-color-${name} ${value}`).join(", ")}`)
   lines.push(`Spacing: ${Object.keys(tokens.spacing).join(", ")}; radii: ${Object.keys(tokens.radii).join(", ")}; type: ${Object.keys(tokens.typography).join(", ")}; shadows: ${Object.keys(tokens.shadows).join(", ")}`)
+  lines.push(CODE_RUNTIME)
   const skills = enabledSkills(project.settings.skills)
   if (skills.length > 0) {
     lines.push("", "Enabled skills (follow them):")

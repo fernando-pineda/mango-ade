@@ -115,26 +115,42 @@ async function insertionPage(): Promise<number | null> {
   return page
 }
 
+function frameAt(entry: PageEntry, x: number, y: number): DesignNode | undefined {
+  return childrenOf(entry.index, null).find((node) => node.kind === "frame" && node.visible && contains(node, x, y))
+}
+
+function pageWithFrameAt(active: number, x: number, y: number): number {
+  const { cache, pages } = designStore.get()
+  const order = [active, ...pages.map((page) => page.id).filter((id) => id !== active)]
+  return (
+    order.find((id) => {
+      const entry = cache.get(id)
+      return entry !== undefined && frameAt(entry, x, y) !== undefined
+    }) ?? active
+  )
+}
+
 export async function insertNodes(nodes: readonly DesignNode[]) {
-  const page = await insertionPage()
-  if (page === null) return
+  const active = await insertionPage()
+  if (active === null) return
+  const view = viewportSize()
+  const center = toWorld(cameraStore.get(), view.width / 2, view.height / 2)
+  const [selected] = designStore.get().selection
+  const page = selected === undefined ? pageWithFrameAt(active, center.x, center.y) : active
   const entry = designStore.get().cache.get(page)
   if (entry === undefined) return
   const fresh = remapIds(nodes)
   const root = fresh.find((node) => node.parent === null)
   if (root === undefined) return
-  const view = viewportSize()
-  const center = toWorld(cameraStore.get(), view.width / 2, view.height / 2)
-  const [selected] = designStore.get().selection
   const target = selected === undefined ? undefined : entry.index.byId.get(selected)
-  const container =
-    target === undefined
-      ? childrenOf(entry.index, null).find((node) => node.kind === "frame" && node.visible && contains(node, center.x, center.y))
-      : [target, ...ancestors(entry.index, target.id)].find((node) => node.kind === "frame")
+  const under = target === undefined ? frameAt(entry, center.x, center.y) : [target, ...ancestors(entry.index, target.id)].find((node) => node.kind === "frame")
+  const primary = target === undefined && under === undefined ? childrenOf(entry.index, null).find((node) => node.kind === "frame" && node.visible) : undefined
+  const container = under ?? primary
   const area = container === undefined ? null : absoluteRect(entry.index, container.id)
   const fit = (start: number, size: number, offset: number, room: number) => Math.round(Math.max(0, Math.min(start - offset, room - size)))
-  const x = area === null || container === undefined ? Math.round(center.x - root.width / 2) : fit(center.x - root.width / 2, root.width, area.x, container.width)
-  const y = area === null || container === undefined ? Math.round(center.y - root.height / 2) : fit(center.y - root.height / 2, root.height, area.y, container.height)
+  const middle = (size: number, room: number) => Math.round(Math.max(0, (room - size) / 2))
+  const x = area === null || container === undefined ? Math.round(center.x - root.width / 2) : primary !== undefined ? middle(root.width, container.width) : fit(center.x - root.width / 2, root.width, area.x, container.width)
+  const y = area === null || container === undefined ? Math.round(center.y - root.height / 2) : primary !== undefined ? middle(root.height, container.height) : fit(center.y - root.height / 2, root.height, area.y, container.height)
   const ops: NodeOp[] = fresh.map((node) => (node.id === root.id ? { op: "insert", node: { ...node, parent: container?.id ?? null, x, y } } : { op: "insert", node }))
   if (commit(page, ops)) select([root.id], page)
 }
