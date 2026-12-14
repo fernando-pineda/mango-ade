@@ -18,7 +18,7 @@ func handle(_ request: JSON) async throws -> Any? {
     let op = request.string("op") ?? ""
     switch op {
     case "hello":
-        return ["version": protocolVersion, "os": ProcessInfo.processInfo.operatingSystemVersionString]
+        return ["version": protocolVersion, "os": ProcessInfo.processInfo.operatingSystemVersionString] as JSON
     case "capture_start":
         try await capture.start(
             fps: request.int("fps") ?? 15,
@@ -31,13 +31,16 @@ func handle(_ request: JSON) async throws -> Any? {
         await capture.stop()
         return nil
     case "frame":
+        try await capture.ensureRunning()
         return try capture.jpegFrame()
     case "tiles":
-        return ["tiles": try capture.currentTiles().base64EncodedString(), "changed": false]
+        try await capture.ensureRunning()
+        return ["tiles": try capture.currentTiles().base64EncodedString(), "changed": false] as JSON
     case "settle":
         guard let encoded = request.string("baseline"), let baseline = Data(base64Encoded: encoded) else {
             throw HelperFailure.message("settle needs a baseline")
         }
+        try await capture.ensureRunning()
         accessibility.armChangeWatch()
         let outcome = await capture.settle(
             baseline: [UInt8](baseline),
@@ -46,7 +49,8 @@ func handle(_ request: JSON) async throws -> Any? {
             timeoutMs: request.int("timeout_ms") ?? 1500,
             axChanged: { accessibility.consumeChange() }
         )
-        return ["tiles": Data(outcome.tiles).base64EncodedString(), "changed": outcome.changed]
+        if outcome.changed { accessibility.markDirty() }
+        return ["tiles": Data(outcome.tiles).base64EncodedString(), "changed": outcome.changed] as JSON
     case "display":
         return capture.displayGeometry()
     case "accessibility":
@@ -57,6 +61,7 @@ func handle(_ request: JSON) async throws -> Any? {
         )
     case "execute":
         guard let action = request.object("action") else { throw HelperFailure.message("execute needs an action") }
+        defer { accessibility.markDirty() }
         try await input.execute(action)
         return nil
     case "overlay":
@@ -64,7 +69,7 @@ func handle(_ request: JSON) async throws -> Any? {
         overlay.apply(command)
         return nil
     case "agent_active":
-        monitor.agentActive = request.bool("active") ?? false
+        monitor.setAgent(request.bool("active") ?? false)
         return nil
     case "permissions":
         return Permissions.status()

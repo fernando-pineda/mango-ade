@@ -112,6 +112,26 @@ mod desktop {
             }
         }
 
+        fn validate(&self) -> Result<(), CommandError> {
+            if self.base_url.trim().starts_with("https://") {
+                Ok(())
+            } else {
+                Err(refused("The Cerebras URL must start with https://"))
+            }
+        }
+
+        fn hotkey_keys(&self) -> Vec<String> {
+            self.hotkey
+                .split('+')
+                .map(|key| match key.trim().to_ascii_lowercase().as_str() {
+                    "cmdorctrl" | "commandorcontrol" | "command" => "cmd".to_owned(),
+                    "control" => "ctrl".to_owned(),
+                    "option" => "alt".to_owned(),
+                    other => other.to_owned(),
+                })
+                .collect()
+        }
+
         fn cerebras(&self) -> CerebrasConfig {
             CerebrasConfig {
                 base_url: self.base_url.trim_end_matches('/').to_owned(),
@@ -156,6 +176,7 @@ mod desktop {
     #[derive(Default)]
     pub struct LiveControl {
         inner: Mutex<Inner>,
+        starting: Mutex<()>,
     }
 
     fn platform() -> &'static str {
@@ -190,30 +211,7 @@ mod desktop {
                 )
             })?;
             let driver = mango_computer_use::helper::HelperDriver::spawn(&path).await?;
-            driver
-                .call::<serde_json::Value>(
-                    mango_computer_use::helper::HelperRequest::CaptureStart {
-                        fps: 15,
-                        max_width: 1280,
-                        max_height: 720,
-                        quality: 0.75,
-                    },
-                )
-                .await?;
-            let keys = load_settings()
-                .hotkey
-                .split('+')
-                .map(|key| match key.trim().to_ascii_lowercase().as_str() {
-                    "cmdorctrl" | "commandorcontrol" => "cmd".to_owned(),
-                    other => other.to_owned(),
-                })
-                .collect();
-            if let Err(error) = driver
-                .call::<serde_json::Value>(
-                    mango_computer_use::helper::HelperRequest::RegisterHotkey { keys },
-                )
-                .await
-            {
+            if let Err(error) = driver.register_hotkey(load_settings().hotkey_keys()).await {
                 eprintln!("Live Control hotkey not registered: {error}");
             }
             Ok(Arc::new(driver))
@@ -274,7 +272,16 @@ mod desktop {
         async fn driver(&self, app: &AppHandle) -> Result<Arc<dyn DesktopDriver>, CommandError> {
             let mut inner = self.inner.lock().await;
             if let Some(driver) = &inner.driver {
-                return Ok(driver.clone());
+                if driver.alive() {
+                    return Ok(driver.clone());
+                }
+                inner.driver = None;
+                inner.engine = None;
+                inner.engine_settings = None;
+                inner.listening = false;
+                if let Some(forward) = inner.forward.take() {
+                    forward.abort();
+                }
             }
             let driver = open_driver().await.map_err(refused)?;
             let mut events = driver.subscribe();
@@ -289,7 +296,9 @@ mod desktop {
                             let _ = handle.emit("live-control://level", rms);
                         }
                         Ok(DriverEvent::Hotkey) => {
-                            let _ = handle.emit("live-control://hotkey", ());
+                            if let Err(error) = toggle_hud(&handle) {
+                                eprintln!("Live Control HUD not toggled: {error:?}");
+                            }
                         }
                         Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
@@ -305,6 +314,7 @@ mod desktop {
             places: &Places,
             settings: &LiveControlSettings,
         ) -> Result<Arc<CerebrasClient>, CommandError> {
+            settings.validate()?;
             let config = settings.cerebras();
             {
                 let inner = self.inner.lock().await;
@@ -331,7 +341,9 @@ mod desktop {
             app: &AppHandle,
             places: &Places,
         ) -> Result<tokio::sync::mpsc::Sender<LiveCommand>, CommandError> {
+            let _starting = self.starting.lock().await;
             let settings = load_settings();
+            settings.validate()?;
             {
                 let inner = self.inner.lock().await;
                 if let (Some(engine), Some(known)) = (&inner.engine, &inner.engine_settings)
@@ -342,6 +354,14 @@ mod desktop {
             }
             let driver = self.driver(app).await?;
             let client = self.client(places, &settings).await?;
+            let previous = {
+                let mut inner = self.inner.lock().await;
+                inner.engine_settings = None;
+                inner.engine.take()
+            };
+            if let Some(previous) = previous {
+                previous.shutdown().await;
+            }
             let warm = client.clone();
             tokio::spawn(async move {
                 let _ = warm.models().await;
@@ -355,9 +375,7 @@ mod desktop {
             );
             let sender = engine.sender();
             let mut inner = self.inner.lock().await;
-            if let Some(previous) = inner.engine.replace(engine) {
-                let _ = previous.send(LiveCommand::Stop).await;
-            }
+            inner.engine = Some(engine);
             inner.engine_settings = Some(settings);
             Ok(sender)
         }
@@ -416,12 +434,25 @@ mod desktop {
     }
 
     #[tauri::command]
-    pub fn live_control_save_settings(
+    pub async fn live_control_save_settings(
+        live: State<'_, LiveControl>,
         settings: LiveControlSettings,
     ) -> Result<LiveControlSettings, CommandError> {
+        settings.validate()?;
+        let before = load_settings();
         let table = toml::Table::try_from(&settings).map_err(refused)?;
         config::save_live_control(&table).map_err(refused)?;
-        Ok(load_settings())
+        let saved = load_settings();
+        let driver = live.inner.lock().await.driver.clone();
+        if saved.hotkey != before.hotkey
+            && let Some(driver) = driver
+        {
+            driver
+                .register_hotkey(saved.hotkey_keys())
+                .await
+                .map_err(refused)?;
+        }
+        Ok(saved)
     }
 
     #[tauri::command]
@@ -635,11 +666,18 @@ mod desktop {
         (x, f64::from(monitor.position().y) / scale + HUD_TOP)
     }
 
-    #[tauri::command]
-    pub fn live_control_open_hud(app: AppHandle) -> Result<(), CommandError> {
+    fn hud_changed(app: &AppHandle, open: bool) {
+        if let Err(error) = app.emit("live-control://hud", open) {
+            eprintln!("live-control://hud not delivered: {error}");
+        }
+    }
+
+    fn open_hud(app: &AppHandle) -> Result<(), CommandError> {
         if let Some(window) = app.get_webview_window(HUD_LABEL) {
             window.show().map_err(refused)?;
-            return window.set_focus().map_err(refused);
+            window.set_focus().map_err(refused)?;
+            hud_changed(app, true);
+            return Ok(());
         }
         let (x, y) = app
             .primary_monitor()
@@ -648,25 +686,58 @@ mod desktop {
             .map_or((400.0, HUD_TOP), |monitor| {
                 hud_position(&monitor, HudDock::Center)
             });
-        WebviewWindowBuilder::new(
-            &app,
-            HUD_LABEL,
-            WebviewUrl::App("index.html?window=live-control-hud".into()),
-        )
-        .title("Live Control")
-        .inner_size(HUD_WIDTH, HUD_HEIGHT)
-        .position(x, y)
-        .decorations(false)
-        .transparent(true)
-        .shadow(false)
-        .resizable(false)
-        .always_on_top(true)
-        .visible_on_all_workspaces(true)
-        .skip_taskbar(true)
-        .content_protected(true)
-        .build()
-        .map(|_| ())
-        .map_err(refused)
+        let window = WebviewWindowBuilder::new(app, HUD_LABEL, WebviewUrl::App("hud.html".into()))
+            .title("Live Control")
+            .inner_size(HUD_WIDTH, HUD_HEIGHT)
+            .position(x, y)
+            .decorations(false)
+            .transparent(true)
+            .shadow(false)
+            .resizable(false)
+            .always_on_top(true)
+            .visible_on_all_workspaces(true)
+            .skip_taskbar(true)
+            .content_protected(true)
+            .build()
+            .map_err(refused)?;
+        let handle = app.clone();
+        window.on_window_event(move |event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                hud_changed(&handle, false);
+            }
+        });
+        hud_changed(app, true);
+        Ok(())
+    }
+
+    fn close_hud(app: &AppHandle) -> Result<(), CommandError> {
+        match app.get_webview_window(HUD_LABEL) {
+            Some(window) => window.close().map_err(refused),
+            None => {
+                hud_changed(app, false);
+                Ok(())
+            }
+        }
+    }
+
+    fn toggle_hud(app: &AppHandle) -> Result<bool, CommandError> {
+        if app.get_webview_window(HUD_LABEL).is_some() {
+            close_hud(app)?;
+            Ok(false)
+        } else {
+            open_hud(app)?;
+            Ok(true)
+        }
+    }
+
+    #[tauri::command]
+    pub fn live_control_open_hud(app: AppHandle) -> Result<(), CommandError> {
+        open_hud(&app)
+    }
+
+    #[tauri::command]
+    pub fn live_control_toggle_hud(app: AppHandle) -> Result<bool, CommandError> {
+        toggle_hud(&app)
     }
 
     #[tauri::command]
@@ -688,15 +759,31 @@ mod desktop {
 
     #[tauri::command]
     pub fn live_control_close_hud(app: AppHandle) -> Result<(), CommandError> {
-        match app.get_webview_window(HUD_LABEL) {
-            Some(window) => window.close().map_err(refused),
-            None => Ok(()),
-        }
+        close_hud(&app)
     }
 
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn only_https_cerebras_urls_are_accepted() {
+            assert!(LiveControlSettings::default().validate().is_ok());
+            let plain = LiveControlSettings {
+                base_url: "http://cerebras.example".to_owned(),
+                ..LiveControlSettings::default()
+            };
+            assert!(plain.validate().is_err());
+        }
+
+        #[test]
+        fn hotkeys_use_the_helper_key_names() {
+            let settings = LiveControlSettings {
+                hotkey: "CmdOrCtrl+Option+Space".to_owned(),
+                ..LiveControlSettings::default()
+            };
+            assert_eq!(settings.hotkey_keys(), ["cmd", "alt", "space"]);
+        }
 
         #[test]
         fn settings_round_trip_through_toml_with_defaults() {
@@ -800,6 +887,7 @@ mod mobile {
         live_control_download_voice_model,
         live_control_open_hud,
         live_control_dock_hud,
+        live_control_toggle_hud,
         live_control_close_hud,
     );
 }

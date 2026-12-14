@@ -20,7 +20,11 @@ final class Voice {
     private var lastPartial = Date.distantPast
     private var samples: [Float] = []
     private var converter: AVAudioConverter?
-    private var busy = false
+    private var inflight: Task<Void, Never>?
+    private var generation = 0
+    private var finalSent = false
+    private var lastText = ""
+    private var lastSynthesis = Date.distantPast
     private var apple: AppleUtterance?
     private var parakeet: AsrManager?
     private var whisper: WhisperKit?
@@ -203,10 +207,15 @@ final class Voice {
     }
 
     private func process(buffer: AVAudioPCMBuffer, mono: [Float], voiced: Bool, at now: Date) {
+        if synthesizer.isSpeaking { lastSynthesis = now }
+        if now.timeIntervalSince(lastSynthesis) < 0.3 { return }
         if voiced {
             lastVoice = now
             if !speaking {
                 speaking = true
+                generation += 1
+                finalSent = false
+                lastText = ""
                 samples.removeAll()
                 if selected == "apple_on_device" {
                     apple = AppleUtterance(locale: locale)
@@ -237,30 +246,46 @@ final class Voice {
     }
 
     private func transcribe(final: Bool) {
-        if busy && !final { return }
-        busy = true
+        if inflight != nil && !final { return }
         let audio = samples
         let engine = selected
         let language = locale.language.languageCode?.identifier
-        Task { @MainActor in
-            defer { busy = false }
-            guard audio.count > Int(sampleRate * 0.3) else { return }
+        let utterance = generation
+        let previous = inflight
+        let task = Task { @MainActor [weak self] in
+            await previous?.value
+            guard let self else { return }
             var text = ""
-            do {
-                if engine == "parakeet_tdt_v3", let parakeet {
-                    text = try await parakeet.transcribe(audio).text
-                } else if let whisper {
-                    let options = DecodingOptions(language: language)
-                    text = try await whisper.transcribe(audioArray: audio, decodeOptions: options).map(\.text).joined(separator: " ")
+            var failed = false
+            if audio.count > Int(sampleRate * 0.3) {
+                do {
+                    if engine == "parakeet_tdt_v3", let parakeet {
+                        text = try await parakeet.transcribe(audio).text
+                    } else if let whisper {
+                        let options = DecodingOptions(language: language)
+                        text = try await whisper.transcribe(audioArray: audio, decodeOptions: options).map(\.text).joined(separator: " ")
+                    }
+                } catch {
+                    failed = true
+                    Wire.shared.event("error", ["message": "Transcription failed: \(error.localizedDescription)"])
                 }
-            } catch {
-                Wire.shared.event("error", ["message": "Transcription failed: \(error.localizedDescription)"])
-                return
             }
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty || final {
-                Wire.shared.event("speech", ["kind": final ? "final" : "partial", "text": trimmed])
+            if final {
+                let result = failed || trimmed.isEmpty ? self.lastText : trimmed
+                if !result.isEmpty {
+                    Wire.shared.event("speech", ["kind": "final", "text": result])
+                }
+            } else if utterance == self.generation, !self.finalSent, !failed, !trimmed.isEmpty {
+                self.lastText = trimmed
+                Wire.shared.event("speech", ["kind": "partial", "text": trimmed])
             }
+        }
+        inflight = task
+        if final { finalSent = true }
+        Task { @MainActor [weak self] in
+            await task.value
+            if self?.inflight == task { self?.inflight = nil }
         }
     }
 }
@@ -288,15 +313,25 @@ final class AppleUtterance {
         request.shouldReportPartialResults = true
         request.taskHint = .dictation
         self.request = request
-        task = recognizer.recognitionTask(with: request) { [weak self] result, _ in
-            guard let result else { return }
-            self?.emit(result.bestTranscription.formattedString, result.isFinal)
+        task = recognizer.recognitionTask(with: request) { [weak self] result, error in
+            if let result {
+                self?.emit(result.bestTranscription.formattedString, result.isFinal)
+            } else if error != nil {
+                self?.emit(self?.lastText ?? "", true)
+            }
         }
     }
 
+    private var lastText = ""
+
     private func emit(_ text: String, _ isFinal: Bool) {
         guard !sent else { return }
-        if isFinal { sent = true }
+        if isFinal {
+            sent = true
+            if text.isEmpty { return }
+        } else {
+            lastText = text
+        }
         Wire.shared.event("speech", ["kind": isFinal ? "final" : "partial", "text": text])
     }
 
@@ -322,6 +357,7 @@ final class AnalyzerSession {
     private var converter: AVAudioConverter?
     private var format: AVAudioFormat?
     private var analyzer: SpeechAnalyzer?
+    private var pending: [AVAudioPCMBuffer] = []
 
     init(locale: Locale, emit: @escaping (String, Bool) -> Void) {
         let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream()
@@ -335,6 +371,9 @@ final class AnalyzerSession {
             let analyzer = SpeechAnalyzer(modules: [transcriber])
             self.analyzer = analyzer
             self.format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber])
+            let queued = self.pending
+            self.pending.removeAll()
+            queued.forEach { self.append($0) }
             Task {
                 var finalized = ""
                 do {
@@ -361,7 +400,19 @@ final class AnalyzerSession {
     }
 
     func append(_ buffer: AVAudioPCMBuffer) {
-        guard let format else { return }
+        guard let format else {
+            if let copy = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength) {
+                copy.frameLength = buffer.frameLength
+                let channels = Int(buffer.format.channelCount)
+                if let source = buffer.floatChannelData, let target = copy.floatChannelData {
+                    for channel in 0..<channels {
+                        target[channel].update(from: source[channel], count: Int(buffer.frameLength))
+                    }
+                    pending.append(copy)
+                }
+            }
+            return
+        }
         if converter == nil { converter = AVAudioConverter(from: buffer.format, to: format) }
         guard let converter else { return }
         let ratio = format.sampleRate / buffer.format.sampleRate

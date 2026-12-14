@@ -5,8 +5,7 @@ const mocks = vi.hoisted(() => ({ invoke: vi.fn() }))
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, Channel: vi.fn() }))
 
 import { step } from "./fixtures"
-import { INITIAL_VIEW, answer, applyOverlay, escapeWatcher, isActive, latency, liveStore, reduce, runText, setInput, toggleMute, type Annotation } from "./store"
-import { isLiveHud } from "./window"
+import { INITIAL_VIEW, answer, applyOverlay, escapeWatcher, isActive, latency, liveStore, reduce, runText, setInput, toggleHud, toggleMute, type Annotation } from "./store"
 
 const note: Annotation = { op: "annotate", id: 3, kind: "note", rect: { x: 1, y: 2, w: 3, h: 4 }, label: "Score 3-1" }
 
@@ -106,8 +105,12 @@ describe("keys and windows", () => {
     expect(pressed(2400)).toBe(false)
   })
 
-  it("recognizes the floating HUD window", () => {
-    expect(isLiveHud("?window=live-control-hud")).toBe(true)
-    expect(isLiveHud("?mobile=1")).toBe(false)
+  it("follows the HUD window the backend opens and closes", async () => {
+    mocks.invoke.mockResolvedValueOnce(true)
+    await toggleHud()
+    expect(mocks.invoke).toHaveBeenLastCalledWith("live_control_toggle_hud")
+    expect(liveStore.get().hudOpen).toBe(true)
+    liveStore.set(reduce(liveStore.get(), { type: "hud", open: false }))
+    expect(liveStore.get().hudOpen).toBe(false)
   })
 })

@@ -330,6 +330,7 @@ pub fn run() -> Result<(), tauri::Error> {
             live_control::live_control_download_voice_model,
             live_control::live_control_open_hud,
             live_control::live_control_dock_hud,
+            live_control::live_control_toggle_hud,
             live_control::live_control_close_hud,
         ])
         .run(tauri::generate_context!())

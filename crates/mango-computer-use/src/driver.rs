@@ -20,10 +20,16 @@ pub struct AxElement {
     pub secure: bool,
     #[serde(default = "enabled")]
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub focused: bool,
 }
 
 fn enabled() -> bool {
     true
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -41,6 +47,25 @@ pub struct AxSnapshot {
 impl AxSnapshot {
     pub fn element(&self, id: u32) -> Option<&AxElement> {
         self.elements.iter().find(|element| element.id == id)
+    }
+
+    pub fn focused(&self) -> Option<&AxElement> {
+        self.elements.iter().find(|element| element.focused)
+    }
+
+    pub fn hit(&self, at: Point) -> Option<&AxElement> {
+        self.elements
+            .iter()
+            .filter(|element| {
+                let rect = element.rect;
+                at.x >= rect.x
+                    && at.x <= rect.x + rect.w
+                    && at.y >= rect.y
+                    && at.y <= rect.y + rect.h
+            })
+            .min_by(|left, right| {
+                (left.rect.w * left.rect.h).total_cmp(&(right.rect.w * right.rect.h))
+            })
     }
 
     pub fn reference(&self, id: u32) -> Option<ElementRef> {
@@ -266,6 +291,9 @@ pub enum DriverError {
 #[async_trait::async_trait]
 pub trait DesktopDriver: Send + Sync + 'static {
     fn name(&self) -> &'static str;
+    fn alive(&self) -> bool {
+        true
+    }
     fn subscribe(&self) -> broadcast::Receiver<DriverEvent>;
     async fn frame(&self) -> Result<Frame, DriverError>;
     async fn tiles(&self) -> Result<TileHash, DriverError> {
@@ -312,6 +340,10 @@ pub trait DesktopDriver: Send + Sync + 'static {
         let _ = engine;
         Err(DriverError::Unsupported("voice model download"))
     }
+    async fn register_hotkey(&self, keys: Vec<String>) -> Result<(), DriverError> {
+        let _ = keys;
+        Err(DriverError::Unsupported("global hotkeys"))
+    }
 }
 
 pub fn settings_url(kind: PermissionKind) -> &'static str {
@@ -344,6 +376,7 @@ mod tests {
             rect: Rect::default(),
             secure: false,
             enabled: true,
+            focused: false,
         }
     }
 

@@ -62,7 +62,7 @@ final class Input {
             guard let at = action.point("at") else { throw HelperFailure.message("click needs a point") }
             let count = max(1, action.int("count") ?? 1)
             let button = action.string("button") ?? "left"
-            if let reference = action.object("element"), let id = reference.int("id") {
+            if let reference = action.object("element"), let id = reference.int("id"), id <= ocrBase {
                 let element = try accessibility.element(id: id)
                 if button == "left" && count == 1 && AXUIElementPerformAction(element, kAXPressAction as CFString) == .success {
                     return
@@ -127,9 +127,13 @@ final class Input {
     }
 
     private func type(_ text: String, method: String, reference: JSON?) async throws {
-        if let reference, let id = reference.int("id") {
+        var secure = accessibility.focusedIsSecure()
+        if let reference, let id = reference.int("id"), id > ocrBase {
+            guard let node = accessibility.node(id: id) else { throw HelperFailure.stale(id) }
+            try await click(at: CGPoint(x: node.rect.midX, y: node.rect.midY), button: "left", count: 1)
+        } else if let reference, let id = reference.int("id") {
             let element = try accessibility.element(id: id)
-            let secure = accessibility.node(id: id)?.secure ?? false
+            secure = accessibility.node(id: id)?.secure ?? false
             var settable: DarwinBoolean = false
             if !secure,
                AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &settable) == .success,
@@ -142,7 +146,7 @@ final class Input {
                 throw HelperFailure.message("could not focus the field before typing")
             }
         }
-        let paste = method == "paste" || (method == "auto" && (text.count > 24 || text.unicodeScalars.contains { !$0.isASCII }))
+        let paste = !secure && (method == "paste" || (method == "auto" && (text.count > 24 || text.unicodeScalars.contains { !$0.isASCII })))
         if paste {
             try await pasteText(text)
         } else {
@@ -159,13 +163,20 @@ final class Input {
 
     private func pasteText(_ text: String) async throws {
         let board = NSPasteboard.general
-        let saved = board.string(forType: .string)
+        let saved: [[(NSPasteboard.PasteboardType, Data)]] = (board.pasteboardItems ?? []).map { item in
+            item.types.compactMap { type in item.data(forType: type).map { (type, $0) } }
+        }
         board.clearContents()
         board.setString(text, forType: .string)
         try hotkey(["cmd", "v"])
         try await Task.sleep(nanoseconds: 120_000_000)
         board.clearContents()
-        if let saved { board.setString(saved, forType: .string) }
+        let restored = saved.map { entries -> NSPasteboardItem in
+            let item = NSPasteboardItem()
+            for (type, data) in entries { item.setData(data, forType: type) }
+            return item
+        }
+        if !restored.isEmpty { board.writeObjects(restored) }
     }
 
     func hotkey(_ keys: [String]) throws {
@@ -182,6 +193,9 @@ final class Input {
     }
 
     private func openApp(_ name: String) async throws {
+        guard !name.isEmpty, !name.contains("/"), !name.contains("..") else {
+            throw HelperFailure.message("\(name) is not an app name")
+        }
         let workspace = NSWorkspace.shared
         let candidates = [
             workspace.urlForApplication(withBundleIdentifier: name),

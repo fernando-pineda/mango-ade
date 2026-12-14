@@ -46,6 +46,7 @@ fn synthetic_ui() -> (Frame, AxSnapshot) {
             },
             secure: false,
             enabled: true,
+            focused: false,
         })
         .collect();
     (

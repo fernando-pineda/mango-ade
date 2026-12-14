@@ -1,21 +1,18 @@
 import { createStore } from "@/lib/store"
 import { report } from "@/lib/report"
 
-import { IS_LIVE_HUD } from "./window"
-
 import {
-  closeHud,
   confirmLive,
   livePermissions,
   liveStatus,
   onLiveEvents,
-  openHud,
   setLiveMode,
   startLive,
   startVoice,
   steerLive,
   stopLive,
   stopVoice,
+  toggleLiveHud,
   voiceModels,
   type LiveEvent,
   type LivePermissions,
@@ -126,8 +123,8 @@ export function reduce(view: LiveView, event: LiveEvent): LiveView {
       return { ...view, voice: [...view.voice.filter((known) => known.engine !== event.status.engine), event.status] }
     case "level":
       return { ...view, level: event.rms }
-    case "hotkey":
-      return view
+    case "hud":
+      return { ...view, hudOpen: event.open }
   }
 }
 
@@ -167,10 +164,6 @@ function patch(change: Partial<LiveView>) {
 }
 
 export function receive(event: LiveEvent) {
-  if (event.type === "hotkey") {
-    if (!IS_LIVE_HUD) void toggleHud()
-    return
-  }
   liveStore.set(reduce(liveStore.get(), event))
 }
 
@@ -239,13 +232,10 @@ export async function toggleMute(): Promise<void> {
 }
 
 export async function toggleHud(): Promise<void> {
-  const open = !liveStore.get().hudOpen
-  patch({ hudOpen: open })
   try {
-    if (open) await openHud()
-    else await closeHud()
+    patch({ hudOpen: await toggleLiveHud() })
   } catch (failure) {
-    patch({ hudOpen: !open, error: String(failure) })
+    patch({ error: String(failure) })
   }
 }
 
@@ -263,6 +253,7 @@ export function escapeWatcher(windowMs = 1000) {
 
 function typingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false
+  if (target.closest("[data-live-command-bar], [data-live-hud]")) return false
   return target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)
 }
 

@@ -9,7 +9,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::cerebras::{EscalationPolicy, PlanOutcome, PlanRequest, Planner};
 use crate::driver::{
-    AxSnapshot, DesktopDriver, DriverError, DriverEvent, ExecAction, OverlayCommand, SettlePlan,
+    AxElement, AxSnapshot, DesktopDriver, DriverError, DriverEvent, ExecAction, OverlayCommand,
+    SettlePlan,
 };
 use crate::frame::{Frame, TileHash};
 use crate::geometry::{CoordinateSpace, Mapper, Point, Rect};
@@ -232,6 +233,8 @@ impl LiveEngine {
             confirmation: None,
             started: Instant::now(),
             annotations: 0,
+            failures: 0,
+            retry_at: None,
         };
         LiveHandle {
             commands,
@@ -251,6 +254,9 @@ enum Pause {
     Manual,
     User,
 }
+
+const MAX_FAILURES: u32 = 3;
+const RETRY_BACKOFF: Duration = Duration::from_millis(600);
 
 struct RunningTurn {
     cancel: CancellationToken,
@@ -286,6 +292,7 @@ enum Wake {
     Driver(Result<DriverEvent, broadcast::error::RecvError>),
     Turn(Result<Box<TurnResult>, tokio::task::JoinError>),
     Tick,
+    Retry,
 }
 
 struct Runner {
@@ -310,6 +317,8 @@ struct Runner {
     confirmation: Option<(String, Vec<Action>)>,
     started: Instant,
     annotations: u64,
+    failures: u32,
+    retry_at: Option<Instant>,
 }
 
 async fn join(turn: &mut Option<RunningTurn>) -> Result<Box<TurnResult>, tokio::task::JoinError> {
@@ -335,6 +344,7 @@ impl Runner {
                 event = events.recv() => Wake::Driver(event),
                 result = join(&mut self.turn) => Wake::Turn(result),
                 () = sleep_until(deadline), if deadline.is_some() => Wake::Tick,
+                () = sleep_until(self.retry_at), if self.retry_at.is_some() => Wake::Retry,
             };
             match wake {
                 Wake::Command(None) => break,
@@ -345,6 +355,7 @@ impl Runner {
                     events = self.driver.subscribe();
                 }
                 Wake::Turn(result) => self.finish(result).await,
+                Wake::Retry => self.retry_at = None,
                 Wake::Tick => {
                     if let Some(decision) = self.dispatcher.tick(self.now()) {
                         self.decide(decision).await;
@@ -361,6 +372,7 @@ impl Runner {
 
     fn ready(&self) -> bool {
         self.goal.is_some()
+            && self.retry_at.is_none()
             && self.paused.is_none()
             && self.confirmation.is_none()
             && !self.held
@@ -410,6 +422,12 @@ impl Runner {
             }
             LiveCommand::Speech(event) => self.speech(event).await,
             LiveCommand::SetMode(mode) => {
+                if mode != self.mode {
+                    self.cancel_turn();
+                    if mode == Mode::Guide {
+                        let _ = self.driver.set_agent_active(false).await;
+                    }
+                }
                 self.mode = mode;
                 self.state(self.idle_state(), None);
             }
@@ -471,13 +489,14 @@ impl Runner {
 
     async fn decide(&mut self, decision: Decision) {
         match decision {
-            Decision::Start { goal } => {
-                if self.goal.is_some() {
-                    self.extend(goal, false);
-                } else {
-                    self.begin(goal, false);
+            Decision::Start { goal } => match self.goal.as_mut() {
+                Some(current) => {
+                    current.text = goal;
+                    current.finalized = false;
+                    self.state(self.idle_state(), Some("Goal updated".into()));
                 }
-            }
+                None => self.begin(goal, false),
+            },
             Decision::Extend { goal } => self.extend(goal, false),
             Decision::Finalize { goal } => self.extend(goal, true),
             Decision::Interrupt { goal } => {
@@ -511,6 +530,8 @@ impl Runner {
         self.confirmation = None;
         self.paused = None;
         self.errored = false;
+        self.failures = 0;
+        self.retry_at = None;
         self.frame_changed = true;
         self.frames.clear();
         self.policy.reset();
@@ -639,6 +660,9 @@ impl Runner {
         if turn.generation != self.generation {
             return;
         }
+        if !matches!(result.outcome, Outcome::Failed(_)) {
+            self.failures = 0;
+        }
         self.annotations = result.annotations;
         self.frame_changed = match (result.hash, self.last_hash) {
             (Some(now), Some(before)) => now.differs(&before),
@@ -673,11 +697,13 @@ impl Runner {
                 self.state(LiveState::Done, Some(summary));
             }
             Outcome::Held => {
-                self.held = true;
-                self.state(
-                    LiveState::Holding,
-                    Some("Waiting for you to finish speaking".into()),
-                );
+                if self.goal.as_ref().is_some_and(|goal| !goal.finalized) {
+                    self.held = true;
+                    self.state(
+                        LiveState::Holding,
+                        Some("Waiting for you to finish speaking".into()),
+                    );
+                }
             }
             Outcome::Confirm { reason, actions } => {
                 self.emit(LiveEvent::Confirmation {
@@ -689,7 +715,18 @@ impl Runner {
             }
             Outcome::Cancelled => {}
             Outcome::Failed(message) => {
-                self.emit(LiveEvent::Error { message });
+                self.failures += 1;
+                if self.failures >= MAX_FAILURES {
+                    self.goal = None;
+                    let _ = self.driver.set_agent_active(false).await;
+                    self.emit(LiveEvent::Error {
+                        message: message.clone(),
+                    });
+                    self.state(LiveState::Error, Some(message));
+                } else {
+                    self.retry_at = Some(Instant::now() + RETRY_BACKOFF * self.failures);
+                    self.emit(LiveEvent::Error { message });
+                }
             }
         }
     }
@@ -849,18 +886,19 @@ impl TurnContext {
         self.state(LiveState::Acting);
         let exec = Instant::now();
         let mut acted = false;
+        let mut focus: Option<u32> = None;
         for (index, action) in actions.iter().enumerate() {
             if self.cancel.is_cancelled() {
                 skip(&mut telemetry, &actions[index..], "cancelled");
                 return self.cancelled(result, telemetry, started);
             }
-            let element = action.target_element().and_then(|id| snapshot.element(id));
+            let element = guarded_element(action, &snapshot, &mapper, focus);
             let verdict = guard::check(
                 action,
                 GuardContext {
                     mode: self.mode,
                     finalized: self.goal.finalized,
-                    confirm_sensitive: self.config.confirm_sensitive && !approved,
+                    confirm_sensitive: self.config.confirm_sensitive && !(approved && index == 0),
                     element,
                 },
             );
@@ -906,6 +944,9 @@ impl TurnContext {
                         }
                         Ok(Performed::Input) => {
                             acted = true;
+                            if matches!(action, Action::Click { .. } | Action::Type { .. }) {
+                                focus = element.map(|element| element.id);
+                            }
                             telemetry.actions.push(record(action, "executed"));
                             result.history.push(describe(action));
                         }
@@ -1131,6 +1172,26 @@ fn target_text(target: &Target) -> String {
         }
         (None, Some(x), Some(y)) => format!("{x},{y}"),
         _ => "focused".to_owned(),
+    }
+}
+
+fn guarded_element<'a>(
+    action: &Action,
+    snapshot: &'a AxSnapshot,
+    mapper: &Mapper,
+    focus: Option<u32>,
+) -> Option<&'a AxElement> {
+    if let Some(id) = action.target_element() {
+        return snapshot.element(id);
+    }
+    match action {
+        Action::Click { target, .. } | Action::Move { target } => {
+            point(target, snapshot, mapper).and_then(|at| snapshot.hit(at))
+        }
+        Action::Type { .. } | Action::Hotkey { .. } => focus
+            .and_then(|id| snapshot.element(id))
+            .or_else(|| snapshot.focused()),
+        _ => None,
     }
 }
 

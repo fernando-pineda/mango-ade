@@ -174,7 +174,7 @@ export type LiveEvent =
   | v.InferOutput<typeof errorSchema>
   | { type: "voice-model"; status: VoiceModelStatus }
   | { type: "level"; rms: number }
-  | { type: "hotkey" }
+  | { type: "hud"; open: boolean }
 
 export async function liveStatus(): Promise<LiveStatus> {
   return v.parse(statusSchema, await invoke("live_control_status"))
@@ -252,8 +252,8 @@ export async function downloadVoiceModel(engine: VoiceEngine): Promise<void> {
   await invoke("live_control_download_voice_model", { engine })
 }
 
-export async function openHud(): Promise<void> {
-  await invoke("live_control_open_hud")
+export async function toggleLiveHud(): Promise<boolean> {
+  return v.parse(v.boolean(), await invoke("live_control_toggle_hud"))
 }
 
 export async function closeHud(): Promise<void> {
@@ -295,8 +295,8 @@ export async function onLiveEvents(handler: (event: LiveEvent) => void): Promise
     listen("live-control://level", (event) => {
       handler({ type: "level", rms: v.parse(v.number(), event.payload) })
     }),
-    listen("live-control://hotkey", () => {
-      handler({ type: "hotkey" })
+    listen("live-control://hud", (event) => {
+      handler({ type: "hud", open: v.parse(v.boolean(), event.payload) })
     }),
   ])
   return () => {

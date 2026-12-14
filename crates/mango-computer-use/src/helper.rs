@@ -23,6 +23,20 @@ use crate::voice::{VoiceEngine, VoiceModelStatus, VoiceSettings};
 pub const PROTOCOL_VERSION: u32 = 1;
 const TIMEOUT: Duration = Duration::from_secs(10);
 
+fn timeout_for(request: &HelperRequest) -> Duration {
+    match request {
+        HelperRequest::RequestPermission { .. } => Duration::from_secs(600),
+        HelperRequest::Listen { .. } => Duration::from_secs(180),
+        HelperRequest::CaptureStart { .. }
+        | HelperRequest::VoiceModels
+        | HelperRequest::DownloadVoiceModel { .. } => Duration::from_secs(60),
+        HelperRequest::Settle { timeout_ms, .. } => {
+            Duration::from_millis(*timeout_ms).saturating_add(TIMEOUT)
+        }
+        _ => TIMEOUT,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum HelperRequest {
@@ -116,6 +130,8 @@ pub struct WireFrame {
     pub width: u32,
     pub height: u32,
     pub jpeg: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tiles: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -262,6 +278,7 @@ impl HelperDriver {
         request: HelperRequest,
     ) -> Result<T, DriverError> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let limit = timeout_for(&request);
         let (sender, receiver) = oneshot::channel();
         self.pending
             .lock()
@@ -272,7 +289,7 @@ impl HelperDriver {
             .send(encode(id, &request))
             .await
             .map_err(|_| gone())?;
-        let reply = tokio::time::timeout(TIMEOUT, receiver)
+        let reply = tokio::time::timeout(limit, receiver)
             .await
             .map_err(|_| {
                 self.pending
@@ -317,6 +334,10 @@ impl DesktopDriver for HelperDriver {
         "macos"
     }
 
+    fn alive(&self) -> bool {
+        !self.writer.is_closed()
+    }
+
     fn subscribe(&self) -> broadcast::Receiver<DriverEvent> {
         self.events.subscribe()
     }
@@ -324,9 +345,20 @@ impl DesktopDriver for HelperDriver {
     async fn frame(&self) -> Result<Frame, DriverError> {
         let wire: WireFrame = self.call(HelperRequest::Frame).await?;
         let jpeg = base64::engine::general_purpose::STANDARD
-            .decode(wire.jpeg)
+            .decode(&wire.jpeg)
             .map_err(|error| DriverError::Failed(format!("frame: {error}")))?;
-        Frame::from_jpeg(wire.seq, jpeg).map_err(|error| DriverError::Failed(error.to_string()))
+        let frame = Frame::from_jpeg(wire.seq, jpeg)
+            .map_err(|error| DriverError::Failed(error.to_string()))?;
+        Ok(match wire.tiles {
+            Some(tiles) => frame.with_tiles(
+                WireTiles {
+                    tiles,
+                    changed: false,
+                }
+                .hash()?,
+            ),
+            None => frame,
+        })
     }
 
     async fn tiles(&self) -> Result<TileHash, DriverError> {
@@ -439,6 +471,10 @@ impl DesktopDriver for HelperDriver {
             Ok(models) => models,
             Err(error) => crate::voice::unavailable_everywhere(&error.to_string()),
         }
+    }
+
+    async fn register_hotkey(&self, keys: Vec<String>) -> Result<(), DriverError> {
+        self.unit(HelperRequest::RegisterHotkey { keys }).await
     }
 
     async fn download_voice_model(&self, engine: VoiceEngine) -> Result<(), DriverError> {
@@ -570,13 +606,15 @@ mod tests {
         let jpeg = base64::engine::general_purpose::STANDARD.encode(&frame.jpeg);
         let tiles = base64::engine::general_purpose::STANDARD.encode(frame.hash().as_bytes());
         let expected = frame.hash();
+        let native = TileHash::from_bytes(&[7; 256]).unwrap();
+        let native_tiles = base64::engine::general_purpose::STANDARD.encode(native.as_bytes());
         tokio::spawn(async move {
             let mut lines = BufReader::new(helper_read).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 let envelope: Envelope = serde_json::from_str(&line).unwrap();
                 let reply = match envelope.request {
                     HelperRequest::Frame => {
-                        serde_json::json!({"id": envelope.id, "ok": true, "result": {"seq": 4, "width": 64, "height": 36, "jpeg": jpeg}})
+                        serde_json::json!({"id": envelope.id, "ok": true, "result": {"seq": 4, "width": 64, "height": 36, "jpeg": jpeg, "tiles": native_tiles}})
                     }
                     HelperRequest::Permissions => {
                         serde_json::json!({"id": envelope.id, "ok": true, "result": {"screenRecording": "granted", "accessibility": "denied", "microphone": "not_determined", "speechRecognition": "granted"}})
@@ -613,7 +651,8 @@ mod tests {
         });
         let received = driver.frame().await.unwrap();
         assert_eq!((received.seq, received.width, received.height), (4, 64, 36));
-        assert!(!received.hash().differs(&frame.hash()));
+        assert_eq!(received.hash(), native);
+        assert!(received.hash().differs(&frame.hash()));
         let permissions = driver.permissions().await;
         assert!(!permissions.can_act());
         assert_eq!(

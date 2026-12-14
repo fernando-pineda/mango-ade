@@ -123,6 +123,7 @@ fn element(id: u32, role: &str, label: &str, secure: bool) -> AxElement {
         },
         secure,
         enabled: true,
+        focused: false,
     }
 }
 
@@ -827,4 +828,186 @@ fn frames_never_touch_the_disk() {
             );
         }
     }
+}
+
+struct Unreachable(AtomicUsize);
+
+#[async_trait::async_trait]
+impl Planner for Unreachable {
+    async fn plan(&self, _request: &PlanRequest) -> Result<PlanOutcome, PlannerError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Err(PlannerError::Http {
+            status: 429,
+            body: "rate limited".into(),
+        })
+    }
+}
+
+fn click_at(x: f64, y: f64) -> Action {
+    Action::Click {
+        target: Target {
+            element: None,
+            x: Some(x),
+            y: Some(y),
+        },
+        button: MouseButton::Left,
+        count: 1,
+    }
+}
+
+fn paste(text: &str) -> Action {
+    Action::Type {
+        text: text.into(),
+        element: None,
+        method: TypeMethod::Paste,
+    }
+}
+
+async fn start(live: &Harness, goal: &str) {
+    live.send(LiveCommand::Start {
+        goal: goal.into(),
+        mode: Mode::Act,
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_coordinate_click_on_send_still_asks_for_confirmation() {
+    let mut live = harness(vec![(20, vec![click_at(734.4, 305.6)])]);
+    start(&live, "send the reply").await;
+    live.state(LiveState::Confirming).await;
+    assert!(live.driver.executed().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn enter_in_a_focused_message_field_asks_for_confirmation() {
+    let mut live = harness(vec![(
+        20,
+        vec![Action::Hotkey {
+            keys: vec!["enter".into()],
+        }],
+    )]);
+    live.driver.set_snapshot(AxSnapshot {
+        token: "s2".into(),
+        window_id: Some(7),
+        app: "Slack".into(),
+        elements: vec![AxElement {
+            focused: true,
+            ..element(3, "AXTextArea", "Message #general", false)
+        }],
+    });
+    start(&live, "answer the thread").await;
+    live.state(LiveState::Confirming).await;
+    assert!(live.driver.executed().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn approving_one_action_does_not_approve_the_rest_of_the_batch() {
+    let mut live = harness(vec![(
+        20,
+        vec![
+            click(9),
+            Action::Hotkey {
+                keys: vec!["cmd".into(), "delete".into()],
+            },
+        ],
+    )]);
+    start(&live, "send it and clean up").await;
+    live.state(LiveState::Confirming).await;
+    live.send(LiveCommand::Confirm { approve: true }).await;
+    live.executed_len(1).await;
+    live.state(LiveState::Confirming).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(live.driver.executed().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_utterance_does_not_inherit_the_finished_one() {
+    let mut live = harness(vec![
+        (500, vec![open_gmail()]),
+        (20, vec![paste("hola Ana")]),
+    ]);
+    live.speak("abre Gmail").await;
+    live.send(LiveCommand::Speech(SpeechEvent::Final {
+        text: "abre Gmail.".into(),
+    }))
+    .await;
+    live.state(LiveState::Thinking).await;
+    live.speak("escribe a Ana hola").await;
+    live.state(LiveState::Holding).await;
+    assert_eq!(
+        live.driver.executed(),
+        vec![ExecAction::OpenUrl {
+            url: "https://mail.google.com".into()
+        }]
+    );
+    assert!(!live.planner.seen()[1].finalized);
+}
+
+#[tokio::test(start_paused = true)]
+async fn finishing_the_sentence_mid_turn_resumes_instead_of_holding_forever() {
+    let mut live = harness(vec![
+        (300, vec![paste("hola Ana")]),
+        (20, vec![paste("hola Ana")]),
+        (20, vec![done()]),
+    ]);
+    live.speak("escribe a Ana hola").await;
+    live.state(LiveState::Thinking).await;
+    live.send(LiveCommand::Speech(SpeechEvent::Final {
+        text: "escribe a Ana hola.".into(),
+    }))
+    .await;
+    live.state(LiveState::Done).await;
+    assert_eq!(live.driver.executed().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn switching_to_guide_cancels_the_act_batch_in_flight() {
+    let mut live = harness(vec![(300, vec![open_gmail(), click(2)])]);
+    start(&live, "open my inbox").await;
+    live.state(LiveState::Thinking).await;
+    live.send(LiveCommand::SetMode(Mode::Guide)).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(live.planner.cancelled(), 1);
+    assert!(live.driver.executed().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn repeated_planner_failures_back_off_and_stop_with_an_error() {
+    let planner = Arc::new(Unreachable(AtomicUsize::new(0)));
+    let (sender, mut events) = mpsc::unbounded_channel();
+    let handle = LiveEngine::spawn(
+        Arc::new(MockDriver::default()),
+        planner.clone(),
+        EngineConfig::default(),
+        Arc::new(move |event| {
+            let _ = sender.send(event);
+        }),
+    );
+    assert!(
+        handle
+            .send(LiveCommand::Start {
+                goal: "open my inbox".into(),
+                mode: Mode::Act,
+            })
+            .await
+    );
+    let started = tokio::time::Instant::now();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while let Some(event) = events.recv().await {
+            if matches!(
+                event,
+                LiveEvent::State {
+                    state: LiveState::Error,
+                    ..
+                }
+            ) {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("the engine never gave up");
+    assert_eq!(planner.0.load(Ordering::SeqCst), 3);
+    assert!(started.elapsed() >= Duration::from_millis(1_800));
 }

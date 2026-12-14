@@ -45,12 +45,14 @@ struct Node: Equatable {
     let rect: CGRect
     let secure: Bool
     let enabled: Bool
+    let focused: Bool
 
     var wire: JSON {
         var object: JSON = [
             "id": id, "role": role, "label": label, "rect": wireRect(rect), "secure": secure, "enabled": enabled,
         ]
         if let value { object["value"] = value }
+        if focused { object["focused"] = true }
         return object
     }
 }
@@ -179,6 +181,12 @@ final class Accessibility {
         windowId = frontWindow(pid)
         var collected: [Node] = []
         var queue: [AXUIElement] = []
+        var focusedValue: CFTypeRef?
+        var focusedElement: AXUIElement?
+        if AXUIElementCopyAttributeValue(application, kAXFocusedUIElementAttribute as CFString, &focusedValue) == .success,
+           let value = focusedValue, CFGetTypeID(value) == AXUIElementGetTypeID() {
+            focusedElement = (value as! AXUIElement)
+        }
         var focused: CFTypeRef?
         if AXUIElementCopyAttributeValue(application, kAXFocusedWindowAttribute as CFString, &focused) == .success,
            let window = focused, CFGetTypeID(window) == AXUIElementGetTypeID() {
@@ -213,17 +221,21 @@ final class Accessibility {
                 value: value,
                 rect: CGRect(origin: position, size: size),
                 secure: secure,
-                enabled: (list[7] as? Bool) ?? true
+                enabled: (list[7] as? Bool) ?? true,
+                focused: focusedElement.map { CFEqual($0, element) } ?? false
             ))
         }
         if collected.count < 5 {
             for (index, hit) in ocr().prefix(maxElements - collected.count).enumerated() {
                 collected.append(Node(
                     id: ocrBase + index + 1, role: "OCRText", label: String(hit.0.prefix(80)),
-                    value: nil, rect: hit.1, secure: false, enabled: true
+                    value: nil, rect: hit.1, secure: false, enabled: true, focused: false
                 ))
             }
         }
+        let live = Set(collected.map(\.id))
+        ids = ids.filter { live.contains($0.value) }
+        elements = elements.filter { live.contains($0.key) }
         dirty = false
         if collected != nodes || token.isEmpty {
             counter += 1
@@ -259,6 +271,19 @@ final class Accessibility {
         guard CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
         var size = CGSize.zero
         return AXValueGetValue(value as! AXValue, .cgSize, &size) ? size : nil
+    }
+
+    func focusedIsSecure() -> Bool {
+        let system = AXUIElementCreateSystemWide()
+        var focused: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+              let element = focused, CFGetTypeID(element) == AXUIElementGetTypeID()
+        else { return false }
+        var role: CFTypeRef?
+        var subrole: CFTypeRef?
+        AXUIElementCopyAttributeValue(element as! AXUIElement, kAXRoleAttribute as CFString, &role)
+        AXUIElementCopyAttributeValue(element as! AXUIElement, kAXSubroleAttribute as CFString, &subrole)
+        return (role as? String) == "AXSecureTextField" || (subrole as? String) == "AXSecureTextField"
     }
 
     func focusedIsTextInput() -> Bool {

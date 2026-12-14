@@ -128,6 +128,18 @@ const VERBS: &[&str] = &[
     "draft",
 ];
 
+const DEICTIC: &[&str] = &[
+    "eso",
+    "esto",
+    "todo",
+    "that",
+    "this",
+    "it",
+    "everything",
+    "please",
+    "porfa",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Marker {
     Stop,
@@ -158,6 +170,12 @@ struct Token<'a> {
 }
 
 impl Token<'_> {
+    fn preceded_by_break(&self) -> bool {
+        self.text[..self.start]
+            .trim_end()
+            .ends_with([',', '.', '!', ';', '?', '…'])
+    }
+
     fn followed_by_break(&self) -> bool {
         let rest = self.text[self.end..].trim_start();
         rest.is_empty() || rest.starts_with([',', '.', '!', ';', '?', '…'])
@@ -323,11 +341,21 @@ impl IncrementalDispatcher {
                     .is_some_and(|next| VERBS.contains(&next.word.as_str()));
                 let standalone = token.followed_by_break()
                     && (finalized || !token.text[token.end..].trim().is_empty());
+                let next_is_deictic = words
+                    .get(index + 1)
+                    .is_some_and(|next| DEICTIC.contains(&next.word.as_str()));
+                let after_break = token.preceded_by_break() && token.followed_by_break();
                 let clause = match kind {
                     Marker::Redirect => next_is_verb,
                     Marker::RedirectAfter => true,
                     _ if needs_break => standalone || next_is_marker,
-                    _ => true,
+                    _ => {
+                        standalone
+                            || after_break
+                            || next_is_marker
+                            || next_is_deictic
+                            || next_is_verb
+                    }
                 };
                 clause.then_some((kind, token.clone()))
             })?;
@@ -471,7 +499,26 @@ mod tests {
         );
         assert_eq!(speech.on_final("abre Gmail. Para."), Decision::Stop);
         let mut speech = dispatcher();
-        assert_eq!(speech.on_partial("cancel", ms(0)), Some(Decision::Stop));
+        assert_eq!(speech.on_partial("cancel", ms(0)), None);
+        assert_eq!(speech.on_partial("cancel.", ms(40)), Some(Decision::Stop));
+        let mut speech = dispatcher();
+        assert_eq!(
+            speech.on_partial("cancela eso", ms(0)),
+            Some(Decision::Stop)
+        );
+        let mut speech = dispatcher();
+        assert_eq!(speech.on_partial("cancel my 3pm meeting", ms(0)), None);
+        assert_eq!(
+            speech.on_final("cancel my 3pm meeting"),
+            Decision::Finalize {
+                goal: "cancel my 3pm meeting".into()
+            }
+        );
+        let mut speech = dispatcher();
+        assert_eq!(
+            speech.on_partial("espera a que cargue la página", ms(0)),
+            None
+        );
     }
 
     #[test]

@@ -24,6 +24,7 @@ pub struct Frame {
     pub height: u32,
     pub jpeg: Arc<[u8]>,
     pub luma: Arc<[u8]>,
+    pub tiles: Option<TileHash>,
 }
 
 impl std::fmt::Debug for Frame {
@@ -60,6 +61,7 @@ impl Frame {
             height,
             jpeg: jpeg.into(),
             luma: thumbnail(width as usize, height as usize, rgb).into(),
+            tiles: None,
         })
     }
 
@@ -72,6 +74,7 @@ impl Frame {
             height,
             luma: thumbnail(width as usize, height as usize, decoded.as_raw()).into(),
             jpeg: jpeg.into(),
+            tiles: None,
         })
     }
 
@@ -88,11 +91,18 @@ impl Frame {
             height,
             jpeg: Arc::from(Vec::new()),
             luma: Arc::from(vec![0; THUMB_SIDE * THUMB_SIDE]),
+            tiles: None,
         })
     }
 
     pub fn hash(&self) -> TileHash {
-        TileHash::of(&self.luma)
+        self.tiles.unwrap_or_else(|| TileHash::of(&self.luma))
+    }
+
+    #[must_use]
+    pub fn with_tiles(mut self, tiles: TileHash) -> Self {
+        self.tiles = Some(tiles);
+        self
     }
 
     pub fn crop_tiles(

@@ -379,10 +379,11 @@ pub fn user_text(request: &PlanRequest) -> String {
             let id = ocr_token(element.id).unwrap_or_else(|| element.id.to_string());
             let _ = writeln!(
                 text,
-                "{id} {} \"{}\"{} [{},{},{},{}]",
+                "{id} {} \"{}\"{}{} [{},{},{},{}]",
                 element.role.trim_start_matches("AX"),
                 element.label.chars().take(60).collect::<String>(),
                 if element.secure { " secure" } else { "" },
+                if element.focused { " focused" } else { "" },
                 rect.x,
                 rect.y,
                 rect.w,
@@ -488,6 +489,7 @@ mod tests {
             },
             secure,
             enabled: true,
+            focused: false,
         };
         PlanRequest {
             goal: "entra a mi correo".into(),

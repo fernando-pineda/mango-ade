@@ -65,6 +65,8 @@ const NAVIGATION_HOTKEYS: &[&[&str]] = &[
     &["down"],
 ];
 
+const MESSAGE_ROLES: &[&str] = &["axtextarea", "textarea", "entry"];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     Run,
@@ -153,10 +155,16 @@ pub fn sensitive(action: &Action, element: Option<&AxElement>) -> Option<String>
             let submit = keys.iter().any(|key| key == "enter" || key == "return");
             if modified && destructive {
                 Some(format!("Destructive shortcut {}", keys.join("+")))
-            } else if submit
-                && element.is_some_and(|element| sensitive_label(&element.label).is_some())
-            {
-                element.and_then(|element| sensitive_label(&element.label))
+            } else if submit && modified {
+                Some(format!("{} usually sends or submits", keys.join("+")))
+            } else if submit {
+                element.and_then(|element| {
+                    sensitive_label(&element.label).or_else(|| {
+                        MESSAGE_ROLES
+                            .contains(&element.role.to_ascii_lowercase().as_str())
+                            .then(|| "Pressing Enter in a message field may send it".to_owned())
+                    })
+                })
             } else {
                 None
             }
@@ -204,6 +212,7 @@ mod tests {
             rect: Rect::default(),
             secure,
             enabled: true,
+            focused: false,
         }
     }
 

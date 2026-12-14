@@ -21,8 +21,17 @@ final class Monitor {
     private var handlerInstalled = false
     private var lastEscape: Date?
     private var anchor: CGPoint?
+    private var session = false
+    private var retry: Timer?
+    private var warned = false
     var agentActive = false {
         didSet { anchor = nil }
+    }
+
+    func setAgent(_ active: Bool) {
+        session = active
+        agentActive = active
+        if tap == nil { start() }
     }
 
     init(accessibility: Accessibility) {
@@ -30,6 +39,7 @@ final class Monitor {
     }
 
     func start() {
+        guard tap == nil else { return }
         let types: [CGEventType] = [.mouseMoved, .leftMouseDown, .rightMouseDown, .leftMouseDragged, .scrollWheel, .keyDown]
         let mask = types.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << CGEventMask($1.rawValue)) }
         let refcon = Unmanaged.passUnretained(self).toOpaque()
@@ -37,9 +47,17 @@ final class Monitor {
             tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,
             eventsOfInterest: mask, callback: tapCallback, userInfo: refcon
         ) else {
-            Wire.shared.event("error", ["message": "Mouse takeover detection needs Accessibility permission"])
+            if !warned {
+                warned = true
+                Wire.shared.event("error", ["message": "Mouse takeover and the Esc kill switch need Accessibility permission"])
+            }
+            if retry == nil {
+                retry = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.start() }
+            }
             return
         }
+        retry?.invalidate()
+        retry = nil
         let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
@@ -54,7 +72,7 @@ final class Monitor {
         guard event.getIntegerValueField(.eventSourceUserData) != syntheticMarker else { return }
         if type == .keyDown && event.getIntegerValueField(.keyboardEventKeycode) == Int64(kVK_Escape) {
             let now = Date()
-            if let last = lastEscape, now.timeIntervalSince(last) < 1.0, !accessibility.focusedIsTextInput() {
+            if let last = lastEscape, now.timeIntervalSince(last) < 1.0, session || !accessibility.focusedIsTextInput() {
                 lastEscape = nil
                 Wire.shared.event("kill_switch")
                 return

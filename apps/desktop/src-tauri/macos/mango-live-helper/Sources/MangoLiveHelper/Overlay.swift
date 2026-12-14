@@ -28,6 +28,7 @@ struct Mark {
     let layer: CALayer
     let close: CALayer
     let rect: CGRect
+    let closeRect: CGRect
 }
 
 final class Overlay {
@@ -51,6 +52,7 @@ final class Overlay {
             panel.backgroundColor = .clear
             panel.hasShadow = false
             panel.ignoresMouseEvents = true
+            panel.acceptsMouseMovedEvents = true
             panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
             panel.sharingType = .none
             panel.hidesOnDeactivate = false
@@ -259,7 +261,11 @@ final class Overlay {
         close.isHidden = true
         container.addSublayer(close)
         root.addSublayer(container)
-        marks[id] = Mark(layer: container, close: close, rect: hit.offsetBy(dx: frame.minX, dy: frame.minY))
+        marks[id] = Mark(
+            layer: container, close: close,
+            rect: hit.offsetBy(dx: frame.minX, dy: frame.minY),
+            closeRect: close.frame.insetBy(dx: -6, dy: -6).offsetBy(dx: frame.minX, dy: frame.minY)
+        )
         if let ttl = command.int("ttl_ms"), ttl > 0 {
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(ttl)) { [weak self] in self?.remove(id) }
         }
@@ -276,11 +282,13 @@ final class Overlay {
     private func trackHover() {
         let mouse = globalMouse()
         let next = marks.first { $0.value.rect.insetBy(dx: -12, dy: -12).contains(mouse) }?.key
-        guard next != hovered else { return }
-        if let hovered { marks[hovered]?.close.isHidden = true }
-        hovered = next
-        if let next { marks[next]?.close.isHidden = false }
-        panels.forEach { $0.0.ignoresMouseEvents = next == nil }
+        if next != hovered {
+            if let hovered { marks[hovered]?.close.isHidden = true }
+            hovered = next
+            if let next { marks[next]?.close.isHidden = false }
+        }
+        let overClose = next.flatMap { marks[$0] }.map { $0.closeRect.contains(mouse) } ?? false
+        panels.forEach { $0.0.ignoresMouseEvents = !overClose }
     }
 
     private func click(at point: CGPoint, on view: OverlayView) {

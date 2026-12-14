@@ -1,7 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from "react"
 
 import { IS_MOBILE } from "@/lib/platform"
-import { IS_LIVE_HUD } from "@/live-control/window"
 import { MobileApp } from "@/mobile/mobile-app"
 
 import { BotDialogs } from "@/bots/bot-dialogs"
@@ -31,7 +30,6 @@ const BotView = lazy(() => import("@/bots/bot-view").then((module) => ({ default
 const AppsView = lazy(() => import("@/apps/apps-view"))
 const DesignWorkspace = lazy(() => import("@/design/design-workspace"))
 const LiveControlView = lazy(() => import("@/live-control/live-control-view"))
-const LiveControlHud = lazy(() => import("@/live-control/hud"))
 
 function DesktopApp() {
   const [paletteOpen, setPaletteOpen] = useState(false)
@@ -112,12 +110,5 @@ function DesktopApp() {
 }
 
 export function App() {
-  if (IS_LIVE_HUD) {
-    return (
-      <Suspense fallback={null}>
-        <LiveControlHud />
-      </Suspense>
-    )
-  }
   return IS_MOBILE ? <MobileApp /> : <DesktopApp />
 }

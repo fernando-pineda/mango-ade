@@ -28,11 +28,20 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     private var quality = 0.75
     private var display: SCDisplay?
     private var waiters: [(UInt64) -> Void] = []
+    private var settings = (fps: 15, maxWidth: 1280, maxHeight: 720)
+
+    func ensureRunning() async throws {
+        if stream == nil {
+            try await start(fps: settings.fps, maxWidth: settings.maxWidth, maxHeight: settings.maxHeight, quality: quality)
+        }
+        if snapshot().0 == nil { await waitFrame(timeoutMs: 500) }
+    }
 
     func start(fps: Int, maxWidth: Int, maxHeight: Int, quality: Double) async throws {
         guard CGPreflightScreenCaptureAccess() else { throw HelperFailure.permission("screen_recording") }
         if stream != nil { return }
         self.quality = quality
+        settings = (fps, maxWidth, maxHeight)
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
@@ -68,7 +77,12 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        self.stream = nil
+        lock.lock()
+        latest = nil
+        lock.unlock()
+        DispatchQueue.main.async { [weak self] in
+            if self?.stream === stream { self?.stream = nil }
+        }
         Wire.shared.event("error", ["message": "Screen capture stopped: \(error.localizedDescription)"])
     }
 
@@ -133,7 +147,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     func jpegFrame() throws -> JSON {
-        let (buffer, _, seq) = snapshot()
+        let (buffer, tiles, seq) = snapshot()
         guard let buffer else { throw HelperFailure.message("no frame captured yet") }
         let image = CIImage(cvPixelBuffer: buffer)
         let option = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
@@ -145,6 +159,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
             "width": CVPixelBufferGetWidth(buffer),
             "height": CVPixelBufferGetHeight(buffer),
             "jpeg": jpeg.base64EncodedString(),
+            "tiles": Data(tiles).base64EncodedString(),
         ]
     }
 
@@ -154,7 +169,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         return context.createCGImage(image, from: image.extent)
     }
 
-    func settle(baseline: [UInt8], quietMs: Int, noChangeMs: Int, timeoutMs: Int, axChanged: @escaping () -> Bool) async -> (tiles: [UInt8], changed: Bool) {
+    func settle(baseline: [UInt8], quietMs: Int, noChangeMs: Int, timeoutMs: Int, axChanged: @escaping @MainActor () -> Bool) async -> (tiles: [UInt8], changed: Bool) {
         let started = Date()
         var last = baseline
         var stableSince = started
@@ -167,7 +182,8 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
                 last = current
                 stableSince = now
             }
-            if tilesDiffer(current, baseline) || axChanged() {
+            let accessibilityChanged = await axChanged()
+            if tilesDiffer(current, baseline) || accessibilityChanged {
                 changed = true
             }
             let elapsed = now.timeIntervalSince(started) * 1000

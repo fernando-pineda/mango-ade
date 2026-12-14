@@ -6,7 +6,8 @@
       "app"
     ],
     "externalBin": [
-      "binaries/mango"
+      "binaries/mango",
+      "binaries/mango-live-helper"
     ]
   }
 }

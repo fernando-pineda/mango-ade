@@ -23,6 +23,28 @@ struct X11State {
     overlays: Vec<OverlayCommand>,
     agent_active: bool,
     synthetic: Option<Point>,
+    acting: u32,
+    actions: u64,
+}
+
+struct Acting(X11Driver);
+
+impl Drop for Acting {
+    fn drop(&mut self) {
+        self.0.with(|state| {
+            state.acting = state.acting.saturating_sub(1);
+            state.actions += 1;
+        });
+    }
+}
+
+fn allowed_url(url: &str) -> bool {
+    url.split_once(':').is_some_and(|(scheme, _)| {
+        matches!(
+            scheme.to_ascii_lowercase().as_str(),
+            "http" | "https" | "mailto"
+        )
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -88,6 +110,96 @@ impl X11Driver {
         })
     }
 
+    async fn perform(&self, action: &ExecAction) -> Result<(), DriverError> {
+        match action {
+            ExecAction::Click {
+                at,
+                button: which,
+                count,
+                ..
+            } => {
+                self.move_to(*at).await?;
+                self.xdotool(vec![
+                    "click".into(),
+                    "--repeat".into(),
+                    count.to_string(),
+                    button(*which).into(),
+                ])
+                .await?;
+            }
+            ExecAction::Move { at } => self.move_to(*at).await?,
+            ExecAction::Drag { from, to } => {
+                self.move_to(*from).await?;
+                self.xdotool(vec!["mousedown".into(), "1".into()]).await?;
+                self.move_to(*to).await?;
+                self.xdotool(vec!["mouseup".into(), "1".into()]).await?;
+            }
+            ExecAction::Scroll { at, dx, dy } => {
+                self.move_to(*at).await?;
+                for (amount, positive, negative) in [(*dy, "5", "4"), (*dx, "7", "6")] {
+                    let clicks = amount.abs().round().min(50.0) as u32;
+                    if clicks > 0 {
+                        self.xdotool(vec![
+                            "click".into(),
+                            "--repeat".into(),
+                            clicks.to_string(),
+                            if amount > 0.0 { positive } else { negative }.into(),
+                        ])
+                        .await?;
+                    }
+                }
+            }
+            ExecAction::Type { text, .. } => {
+                self.xdotool(vec![
+                    "type".into(),
+                    "--delay".into(),
+                    "2".into(),
+                    "--".into(),
+                    text.clone(),
+                ])
+                .await?;
+            }
+            ExecAction::Hotkey { keys } => {
+                let combo = keys
+                    .iter()
+                    .map(|key| x11_key(key))
+                    .collect::<Vec<_>>()
+                    .join("+");
+                self.xdotool(vec!["key".into(), combo]).await?;
+            }
+            ExecAction::OpenApp { name } => {
+                if name.contains('/') || name.contains("..") {
+                    return Err(DriverError::Failed(format!("{name} is not an app name")));
+                }
+                Command::new("gtk-launch")
+                    .arg(name)
+                    .env("DISPLAY", &self.display)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .map_err(|error| DriverError::Failed(format!("open {name}: {error}")))?;
+            }
+            ExecAction::Menu { .. } => return Err(DriverError::Unsupported("menu paths on Linux")),
+            ExecAction::OpenUrl { url } => {
+                if !allowed_url(url) {
+                    return Err(DriverError::Failed(
+                        "only http, https and mailto links open".into(),
+                    ));
+                }
+                Command::new("xdg-open")
+                    .arg(url)
+                    .env("DISPLAY", &self.display)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .map_err(|error| DriverError::Failed(format!("open {url}: {error}")))?;
+            }
+        }
+        Ok(())
+    }
+
     async fn move_to(&self, at: Point) -> Result<(), DriverError> {
         self.with(|state| state.synthetic = Some(at));
         self.xdotool(vec![
@@ -107,13 +219,22 @@ async fn watch_takeover(driver: X11Driver) {
         if Arc::strong_count(&driver.state) <= 1 {
             return;
         }
-        let (active, synthetic) = driver.with(|state| (state.agent_active, state.synthetic));
-        if !active {
+        let (active, synthetic, before) = driver.with(|state| {
+            (
+                state.agent_active,
+                state.synthetic,
+                (state.acting, state.actions),
+            )
+        });
+        if !active || before.0 > 0 {
             continue;
         }
         let Ok(now) = driver.pointer().await else {
             continue;
         };
+        if driver.with(|state| (state.acting, state.actions)) != before {
+            continue;
+        }
         match synthetic {
             Some(expected)
                 if (now.x - expected.x).hypot(now.y - expected.y) > TAKEOVER_DISTANCE =>
@@ -227,85 +348,9 @@ impl DesktopDriver for X11Driver {
     }
 
     async fn execute(&self, action: &ExecAction) -> Result<(), DriverError> {
-        match action {
-            ExecAction::Click {
-                at,
-                button: which,
-                count,
-                ..
-            } => {
-                self.move_to(*at).await?;
-                self.xdotool(vec![
-                    "click".into(),
-                    "--repeat".into(),
-                    count.to_string(),
-                    button(*which).into(),
-                ])
-                .await?;
-            }
-            ExecAction::Move { at } => self.move_to(*at).await?,
-            ExecAction::Drag { from, to } => {
-                self.move_to(*from).await?;
-                self.xdotool(vec!["mousedown".into(), "1".into()]).await?;
-                self.move_to(*to).await?;
-                self.xdotool(vec!["mouseup".into(), "1".into()]).await?;
-            }
-            ExecAction::Scroll { at, dx, dy } => {
-                self.move_to(*at).await?;
-                for (amount, positive, negative) in [(*dy, "5", "4"), (*dx, "7", "6")] {
-                    let clicks = amount.abs().round().min(50.0) as u32;
-                    if clicks > 0 {
-                        self.xdotool(vec![
-                            "click".into(),
-                            "--repeat".into(),
-                            clicks.to_string(),
-                            if amount > 0.0 { positive } else { negative }.into(),
-                        ])
-                        .await?;
-                    }
-                }
-            }
-            ExecAction::Type { text, .. } => {
-                self.xdotool(vec![
-                    "type".into(),
-                    "--delay".into(),
-                    "2".into(),
-                    "--".into(),
-                    text.clone(),
-                ])
-                .await?;
-            }
-            ExecAction::Hotkey { keys } => {
-                let combo = keys
-                    .iter()
-                    .map(|key| x11_key(key))
-                    .collect::<Vec<_>>()
-                    .join("+");
-                self.xdotool(vec!["key".into(), combo]).await?;
-            }
-            ExecAction::OpenApp { name } => {
-                Command::new("gtk-launch")
-                    .arg(name)
-                    .env("DISPLAY", &self.display)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
-                    .map_err(|error| DriverError::Failed(format!("open {name}: {error}")))?;
-            }
-            ExecAction::Menu { .. } => return Err(DriverError::Unsupported("menu paths on Linux")),
-            ExecAction::OpenUrl { url } => {
-                Command::new("xdg-open")
-                    .arg(url)
-                    .env("DISPLAY", &self.display)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
-                    .map_err(|error| DriverError::Failed(format!("open {url}: {error}")))?;
-            }
-        }
-        Ok(())
+        self.with(|state| state.acting += 1);
+        let _acting = Acting(self.clone());
+        self.perform(action).await
     }
 
     async fn overlay(&self, command: &OverlayCommand) -> Result<(), DriverError> {
@@ -345,6 +390,16 @@ impl DesktopDriver for X11Driver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_web_and_mail_links_open() {
+        assert!(allowed_url("https://mail.google.com"));
+        assert!(allowed_url("HTTP://example.com"));
+        assert!(allowed_url("mailto:ana@example.com"));
+        assert!(!allowed_url("file:///etc/passwd"));
+        assert!(!allowed_url("/usr/bin/xterm"));
+        assert!(!allowed_url("javascript:alert(1)"));
+    }
 
     #[test]
     fn keys_map_to_x11_keysyms() {
