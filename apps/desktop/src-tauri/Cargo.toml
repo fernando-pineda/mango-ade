@@ -58,6 +58,7 @@ arboard = "3.7.0"
 mango-media.workspace = true
 notify = "9.0.0"
 reqwest.workspace = true
+rfd = { version = "0.18.0", default-features = false, features = ["gtk3"] }
 ring.workspace = true
 rustls.workspace = true
 

@@ -68,8 +68,11 @@ pub fn run() -> Result<(), tauri::Error> {
                 }
             },
         )
-        .register_uri_scheme_protocol(design::SCHEME, |context, request| {
-            design::serve(context.app_handle(), &request)
+        .register_asynchronous_uri_scheme_protocol(design::SCHEME, |context, request, responder| {
+            let app = context.app_handle().clone();
+            tauri::async_runtime::spawn(async move {
+                responder.respond(design::serve(&app, request).await);
+            });
         })
         .register_asynchronous_uri_scheme_protocol(apps::SCHEME, |context, request, responder| {
             let app = context.app_handle().clone();
@@ -211,7 +214,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::paste_files,
             commands::design_request,
             commands::design_watch,
-            design::design_figma_fetch,
+            design::design_export_frames_png,
             commands::design_unwatch,
             commands::vault_entries,
             commands::vault_reveal,

@@ -251,7 +251,7 @@ fn app_files(
     Ok(decoded)
 }
 
-fn creator() -> Result<Option<BotId>, CommandError> {
+pub(super) fn creator() -> Result<Option<BotId>, CommandError> {
     env::var(BOT_ID_VARIABLE)
         .ok()
         .map(|value| {

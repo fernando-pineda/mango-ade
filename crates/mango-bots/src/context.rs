@@ -114,41 +114,21 @@ read its status and logs with app_get. Style with the injected CSS variables (--
 --mango-accent, --mango-accent-text, --mango-danger, --mango-success, --mango-radius, \
 --mango-font, --mango-mono) so the app follows Mango's light and dark mode.";
 
-pub(crate) const DESIGN_RULE: &str = "Mango Design: the owner's Design tab is an infinite \
-canvas of design projects. Each project has pages of frames (Desktop 1440x900, Tablet 768x1024, \
-Mobile 390x844 or custom) with layers: frames and groups (optionally with auto layout), rect, \
-ellipse and line shapes, text, code (live HTML, or JSX shown as code), component instances from \
-the project library and images from its assets. A code layer with language html renders a whole \
-screen or component in a sandboxed preview with scripts on: Tailwind CSS utility classes \
-(including dark: variants, which follow the canvas Light/Dark preview), Lucide icons as \
-<i data-lucide=\"name\"></i>, the project tokens as var(--ds-color-<name>) and the app theme \
-variables, plus UI, icon, chart and font libraries loaded from cdn.jsdelivr.net, unpkg.com, esm.sh, \
-cdnjs.cloudflare.com and Google Fonts (no fetch or XHR). A code layer whose source is a single \
-<svg> renders inline with a transparent background, so use it for icons and rings. Use native \
-frames and layers when the owner wants to edit structure on the canvas. When the owner asks you \
-to design, mock up, wireframe or lay out a screen, or to change anything in Design, do it with the \
-design_* tools instead of describing it: find work with design_list_projects, design_get_project \
-and design_list_pages, read layers with design_get_page (detail outline first on big pages), start \
-with design_create_project or design_create_page, then insert, update (a JSON merge patch), move or \
-delete layers in one design_mutate_nodes batch. Reuse components with design_list_library and \
-design_save_component, add images with design_add_asset, and save a version with \
-design_create_version before a large change (design_restore_version brings any version back). \
-Your changes appear live in the owner's open Design tab. Color with the app's theme tokens, such as \
-var(--color-background-primary-default), var(--color-text-primary) or var(--color-accent-500), so \
-the Light and Dark canvas preview both work. Frames and groups lay out children as flex, grid \
-(columns, rows, spans) or masonry; style takes gradients, per-corner radii, multi-layer shadows, \
-blur, backdrop blur and blend modes; text takes units, font family, letter spacing, transform and \
-decoration; vector layers carry editable Bezier paths; any layer can carry a WebGL shader (glass, \
-liquid_glass, aurora, mesh_gradient, grain or custom GLSL) and a motion spec (preset, trigger, \
-duration, easing with spring overshoot, animated properties). Project design tokens, set with \
-design_update_project tokens, become var(--ds-color-<name>) and bindings on a node tie its gap, \
-padding, radius, font or shadow to a token. The node format is in the design_mutate_nodes schema. \
-A turn sent from the Agent panel inside the Design tab carries a design-context.md file naming the \
-project, the active page and the selected layers (ids, names, kinds, sizes), the active design \
-system and the enabled skills; act on that selection with design_mutate_nodes and follow those skills. \
-A project's settings (design_get_project) also carry designSystem and skills. design_repo_status \
-shows the Git repository linked to a project, its branch and changed files; syncing pages to .tsx, \
-committing, pushing and pull requests are the owner's buttons in the Design tab.";
+pub(crate) const DESIGN_RULE: &str = "Mango Design: the owner's Design tab is an \
+interactive UI journey review canvas, not a drawing editor. A journey connects real screenshots of \
+built UI (light and dark captures of each screen) with decision and note nodes, labelled edges and \
+collapsible branches for alternate states such as errors, loading or permissions. When the owner \
+asks you to show or review UI you built, or to map a user flow, capture the real app (both themes \
+when it has them; never redraw, generate or invert screens), then publish the flow with \
+design_create_journey: screens with the absolute paths of the captures, the ordered main-path nodes \
+(nextLabel labels the edge to the next one) and branches; sizes, checksums and layout are computed. \
+You become the journey's author. The owner reviews it in Design and sends you review comments: a \
+pinned comment names one frame with its pin position (x/y percent of the screenshot) and theme, a \
+bulk comment names several frames, and each message attaches the frame screenshots. Act on them: \
+inspect the referenced frames, change the real UI, re-capture the changed screens, update the flow \
+with design_update_journey (screens merge by key), then reply with design_reply_comment or close \
+the comment with design_resolve_comment. design_list_journeys, design_get_journey and \
+design_list_comments read the current state; design_delete_journey removes a journey.";
 
 pub(crate) const AGENT_MENTIONS: &str = "Agent mentions: the owner's messages may tag another \
 bot as [@Name](agent:<place>:<id>), for example [@Mac](agent:macbook:3). The token names exactly \
@@ -196,8 +176,8 @@ pub(crate) fn system_prompt(bot: &Bot, private: &Path, generative_ui: bool) -> S
          schedule_run): prompts the daemon runs as your own turns on a 5-field cron or interval \
          schedule, even when nobody is chatting. Your tasks on the owner's Kanban board \
          (task_list, task_create, task_update, task_delete) have a status (backlog, \
-         in_progress, review, done), a priority and the worker assigned to them. You design in \
-         the owner's Design tab with the design_* tools. You can also \
+         in_progress, review, done), a priority and the worker assigned to them. You publish UI \
+         journeys to the owner's Design tab with the design_* tools. You can also \
          use the owner's mango vault yourself: list entry names with `mango secret ls` and run \
          a command with a secret injected as an environment variable with `mango secret run \
          --env <VAR>=<entry> -- <command>`; never print secret values into your replies or \
@@ -1763,8 +1743,11 @@ mod tests {
         let prompt = system_prompt(&ops_bot(""), Path::new("/state/7"), false);
         assert!(prompt.contains(DESIGN_RULE), "{prompt}");
         assert!(prompt.contains(MANGO_WIDGETS), "{prompt}");
-        assert!(prompt.contains("design_mutate_nodes"));
-        assert!(prompt.contains("You design in the owner's Design tab with the design_* tools."));
+        assert!(prompt.contains("design_create_journey"));
+        assert!(!prompt.contains("design_mutate_nodes"));
+        assert!(prompt.contains(
+            "You publish UI journeys to the owner's Design tab with the design_* tools."
+        ));
     }
 
     #[test]

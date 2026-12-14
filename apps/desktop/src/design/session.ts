@@ -31,7 +31,7 @@ const MAX_BACKOFF_MS = 10_000
 
 export function useDesignWatch() {
   const place = designStore.use((state) => state.place)
-  const project = designStore.use((state) => state.project?.id ?? null)
+  const journey = designStore.use((state) => state.journey?.id ?? null)
   useEffect(() => {
     if (place === null) return
     let alive = true
@@ -46,7 +46,7 @@ export function useDesignWatch() {
       timer = window.setTimeout(start, Math.min(MAX_BACKOFF_MS, 500 * 2 ** attempt))
     }
     const start = () => {
-      watchDesign(place, project, (message) => {
+      watchDesign(place, journey, (message) => {
         if ("event" in message) {
           attempt = 0
           handleEvent(message.event)
@@ -58,7 +58,7 @@ export function useDesignWatch() {
             return
           }
           stop = unwatch
-          if (attempt > 0) handleEvent("resync")
+          handleEvent("resync")
         })
         .catch(retry)
     }
@@ -68,5 +68,5 @@ export function useDesignWatch() {
       clearTimeout(timer)
       stop?.()
     }
-  }, [place, project])
+  }, [place, journey])
 }
