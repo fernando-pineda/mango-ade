@@ -123,6 +123,26 @@ const INHERITED_ENV: [&str; 11] = [
     "XDG_DATA_HOME",
     "XDG_CACHE_HOME",
 ];
+const INHERITED_ENV_PREFIXES: [&str; 2] = ["AWS_", "OPENCODE_"];
+
+fn is_inherited(name: &str) -> bool {
+    INHERITED_ENV.contains(&name)
+        || INHERITED_ENV_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+}
+
+fn inherited(
+    login: Vec<(String, String)>,
+    process: impl Iterator<Item = (String, String)>,
+) -> Vec<(String, String)> {
+    let mut merged: HashMap<String, String> = process.collect();
+    merged.extend(login);
+    merged
+        .into_iter()
+        .filter(|(name, _)| is_inherited(name))
+        .collect()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BotNotificationKind {
@@ -1366,17 +1386,12 @@ impl<H: Host> Shared<H> {
     }
 
     async fn inherited_env(&self) -> Vec<(String, String)> {
-        let login = self.host.login_env().await;
-        INHERITED_ENV
-            .iter()
-            .filter_map(|name| {
-                let value = login
-                    .iter()
-                    .find_map(|(key, value)| (key == name).then(|| value.clone()))
-                    .or_else(|| std::env::var(name).ok())?;
-                Some(((*name).to_owned(), value))
-            })
-            .collect()
+        inherited(
+            self.host.login_env().await,
+            std::env::vars_os().filter_map(|(name, value)| {
+                Some((name.into_string().ok()?, value.into_string().ok()?))
+            }),
+        )
     }
 
     async fn status(&self, spec: &ProviderSpec, env: &[(String, String)]) -> ProviderStatus {
@@ -6576,6 +6591,46 @@ mod tests {
             cli: None,
             aliases: Vec::new(),
         }
+    }
+
+    fn pairs(values: &[(&str, &str)]) -> Vec<(String, String)> {
+        values
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn inherited_env_forwards_cloud_credentials_so_every_opencode_provider_loads() {
+        let login = pairs(&[
+            ("PATH", "/login/bin"),
+            ("AWS_PROFILE", "work"),
+            ("AWS_REGION", "us-east-1"),
+            ("OPENCODE_CONFIG", "/etc/opencode.json"),
+            ("EDITOR", "vim"),
+            ("SSH_AUTH_SOCK", "/run/ssh"),
+        ]);
+        let process = pairs(&[
+            ("PATH", "/daemon/bin"),
+            ("HOME", "/home/me"),
+            ("AWS_REGION", "eu-west-1"),
+            ("AWS_ACCESS_KEY_ID", "daemon"),
+            ("OPENCODE", "bare"),
+            ("AWSX", "bare"),
+        ]);
+        let mut env = inherited(login, process.into_iter());
+        env.sort();
+        assert_eq!(
+            env,
+            pairs(&[
+                ("AWS_ACCESS_KEY_ID", "daemon"),
+                ("AWS_PROFILE", "work"),
+                ("AWS_REGION", "us-east-1"),
+                ("HOME", "/home/me"),
+                ("OPENCODE_CONFIG", "/etc/opencode.json"),
+                ("PATH", "/login/bin"),
+            ])
+        );
     }
 
     #[test]
