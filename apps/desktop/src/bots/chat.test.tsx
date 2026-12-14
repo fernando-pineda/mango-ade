@@ -2,6 +2,9 @@ import { renderToStaticMarkup } from "react-dom/server"
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest"
 
 vi.mock("./ipc", () => ({
+  botBeginUpload: vi.fn(() => Promise.resolve("up-1")),
+  botDiscardUploads: vi.fn(() => Promise.resolve()),
+  botUploadChunk: vi.fn(() => Promise.resolve()),
   botHistory: vi.fn(),
   queueBotMessage: vi.fn(),
   sendToBot: vi.fn(),
@@ -23,7 +26,7 @@ import { createAttachment } from "@/components/ai-elements/prompt-attachments"
 import { DesktopComposer, QueuedMessages, useChatActions } from "./chat"
 import { EMPTY_CHAT, forgetChat, type BotChatState } from "./chat-store"
 import { getBotDraft, getBotDraftFiles, setBotDraft, setBotDraftFiles } from "./drafts"
-import { sendToBot, type Bot } from "./ipc"
+import { botBeginUpload, botDiscardUploads, sendToBot, type Bot } from "./ipc"
 
 const BOT: Bot = {
   id: 1,
@@ -141,7 +144,9 @@ describe("desktop composer draft attachments", () => {
   })
 
   it("keeps the draft attachments and text when the message cannot be prepared", async () => {
-    const big = createAttachment(new File([new Uint8Array(13 * 1024 * 1024)], "big.pdf", { type: "application/pdf" }))
+    const file = new File(["%PDF"], "big.pdf", { type: "application/pdf" })
+    Object.defineProperty(file, "size", { value: 101 * 1024 * 1024 })
+    const big = createAttachment(file)
     await useChatActions("host", 1).submit({ text: "Review this", files: [big] })
     expect(sendToBot).not.toHaveBeenCalled()
     expect(getBotDraft("host", 1)).toBe("Review this")
@@ -153,6 +158,7 @@ describe("desktop composer draft attachments", () => {
     vi.mocked(sendToBot).mockRejectedValue(new Error("offline"))
     const attachment = shot()
     await useChatActions("host", 1).submit({ text: "Look", files: [attachment] })
+    expect(botDiscardUploads).toHaveBeenCalledWith("host", 1, ["up-1"])
     expect(getBotDraft("host", 1)).toBe("Look")
     expect(getBotDraftFiles("host", 1)).toEqual([attachment])
     expect(revoke).not.toHaveBeenCalled()
@@ -169,11 +175,22 @@ describe("desktop composer draft attachments", () => {
     expect(getBotDraftFiles("host", 1)).toEqual([attachment])
   })
 
+  it("keeps the draft and never sends when an attachment fails to upload", async () => {
+    vi.mocked(sendToBot).mockClear()
+    vi.mocked(botBeginUpload).mockRejectedValueOnce(new Error("the agent host is offline"))
+    const attachment = shot()
+    await useChatActions("host", 1).submit({ text: "Look", files: [attachment] })
+    expect(sendToBot).not.toHaveBeenCalled()
+    expect(getBotDraft("host", 1)).toBe("Look")
+    expect(getBotDraftFiles("host", 1)).toEqual([attachment])
+  })
+
   it("releases the preview urls once the message went out", async () => {
     vi.mocked(sendToBot).mockResolvedValue(undefined)
     const attachment = shot()
     await useChatActions("host", 1).submit({ text: "Look", files: [attachment] })
     expect(sendToBot).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(sendToBot).mock.calls[0]?.[2].images).toEqual([{ mimeType: "image/png", name: attachment.name, upload: "up-1", size: attachment.file.size }])
     expect(getBotDraftFiles("host", 1)).toEqual([])
     expect(revoke).toHaveBeenCalledWith(attachment.url)
   })

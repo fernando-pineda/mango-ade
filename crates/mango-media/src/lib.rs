@@ -1,4 +1,6 @@
 mod image;
+#[cfg(any(target_os = "macos", test))]
+mod native;
 mod tools;
 mod video;
 
@@ -12,10 +14,8 @@ pub use crate::video::{
     compress_video_bytes, compress_video_file, extract_video_review, probe_video,
 };
 
-pub const DEFAULT_MAX_VIDEO_BYTES: usize = 12 * 1024 * 1024;
-pub const DEFAULT_MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
-pub const DEFAULT_TARGET_VIDEO_BYTES: usize = 11_500_000;
-pub const DEFAULT_TARGET_IMAGE_BYTES: usize = 7_800_000;
+pub const DEFAULT_MAX_VIDEO_BYTES: usize = 256 * 1024 * 1024;
+pub const DEFAULT_MAX_IMAGE_BYTES: usize = 25 * 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub enum MediaError {
@@ -27,7 +27,9 @@ pub enum MediaError {
         compressed_bytes: usize,
         max_bytes: usize,
     },
-    #[error("required media tool '{tool}' was not found on PATH")]
+    #[error(
+        "required media tool '{tool}' was not found on PATH or in the standard install folders"
+    )]
     ToolNotFound { tool: &'static str },
     #[error("media tool '{tool}' failed: {detail}")]
     CommandFailed { tool: &'static str, detail: String },
@@ -178,17 +180,11 @@ pub fn format_bytes(bytes: usize) -> String {
 }
 
 pub(crate) fn video_target_bytes(max_bytes: usize) -> usize {
-    if max_bytes == DEFAULT_MAX_VIDEO_BYTES {
-        return DEFAULT_TARGET_VIDEO_BYTES;
-    }
     let proportional = max_bytes.saturating_mul(92) / 100;
     proportional.max(1).min(max_bytes)
 }
 
 pub(crate) fn image_target_bytes(max_bytes: usize) -> usize {
-    if max_bytes == DEFAULT_MAX_IMAGE_BYTES {
-        return DEFAULT_TARGET_IMAGE_BYTES;
-    }
     let proportional = max_bytes.saturating_mul(95) / 100;
     proportional.max(1).min(max_bytes)
 }

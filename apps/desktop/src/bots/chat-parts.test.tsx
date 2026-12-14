@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-vi.mock("./ipc", () => ({ botAttachment: vi.fn() }))
+vi.mock("./ipc", () => ({ botAttachmentRange: vi.fn() }))
 vi.mock("@/lib/ipc", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/ipc")>()), openUrl: vi.fn() }))
 
 import { ScrollSurface } from "@/components/application/multi-agent-chat/scroll-surface"
@@ -28,6 +28,27 @@ describe("chat horizontal containment", () => {
     const user = renderToStaticMarkup(<UserParts owner={owner} parts={[text]} />)
     expect(user).toMatch(/class="[^"]*min-w-0[^"]*" data-message="user"/)
     expect(user).toContain("[overflow-wrap:anywhere]")
+  })
+
+  it("shows staged images by attachment reference and inline images from their data", () => {
+    const stored = renderToStaticMarkup(
+      <PartView live={false} owner={owner} part={{ type: "image", mimeType: "image/png", name: "shot.png", data: "", attachmentId: "1-0-shot.png", size: 30 * 1024 * 1024 }} />,
+    )
+    expect(stored).toContain('data-part="file"')
+    expect(stored).toContain("shot.png")
+    expect(stored).toContain("30.0 MB")
+    expect(stored).not.toContain("data:image/png")
+    const inline = renderToStaticMarkup(<PartView live={false} owner={owner} part={{ type: "image", mimeType: "image/png", name: "dot.png", data: "AAA" }} />)
+    expect(inline).toContain('src="data:image/png;base64,AAA"')
+  })
+
+  it("loads videos over 32 MB only when asked", () => {
+    const video = (size: number) =>
+      renderToStaticMarkup(<PartView live={false} owner={owner} part={{ type: "video", mimeType: "video/quicktime", name: "Screen Recording.mov", size, attachmentId: "1-0-clip.mov" }} />)
+    expect(video(20 * 1024 * 1024)).not.toContain('data-part="video-load"')
+    const large = video(200 * 1024 * 1024)
+    expect(large).toContain('data-part="video-load"')
+    expect(large).toContain("Load video · 200 MB")
   })
 
   it("keeps a tool row inside the column and wraps its output", () => {

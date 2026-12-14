@@ -29,6 +29,7 @@ import {
   type BotReport,
   type ChunkDto,
   type GenerationDto,
+  type MediaInput,
   type MessageDto,
   type Outgoing,
   type PartDto,
@@ -188,18 +189,18 @@ export async function attachChat(place: PlaceId, bot: number): Promise<void> {
 export function userMessage(outgoing: Outgoing, sentAtMs: number): MessageDto {
   const parts: PartDto[] = []
   if (outgoing.text !== "") parts.push({ type: "text", text: outgoing.text })
+  const named = (item: MediaInput) => (item.name === undefined ? {} : { name: item.name })
+  const chip = (item: MediaInput): PartDto => ({
+    type: "file",
+    mimeType: item.mimeType,
+    size: "upload" in item ? item.size : Math.floor((item.dataBase64.length * 3) / 4),
+    attachmentId: "",
+    ...named(item),
+  })
   for (const image of outgoing.images) {
-    parts.push({ type: "image", mimeType: image.mimeType, data: image.dataBase64, ...(image.name === undefined ? {} : { name: image.name }) })
+    parts.push("dataBase64" in image ? { type: "image", mimeType: image.mimeType, data: image.dataBase64, ...named(image) } : chip(image))
   }
-  for (const item of [...outgoing.videos, ...outgoing.files]) {
-    parts.push({
-      type: "file",
-      mimeType: item.mimeType,
-      size: Math.floor((item.dataBase64.length * 3) / 4),
-      attachmentId: "",
-      ...(item.name === undefined ? {} : { name: item.name }),
-    })
-  }
+  for (const item of [...outgoing.videos, ...outgoing.files]) parts.push(chip(item))
   return { role: "user", parts, sentAtMs }
 }
 

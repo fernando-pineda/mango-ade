@@ -1,10 +1,11 @@
-import { RiFileTextLine } from "@remixicon/react"
-import { lazy, Suspense, type ReactNode } from "react"
+import { RiFileTextLine, RiPlayLine } from "@remixicon/react"
+import { lazy, Suspense, useState, type ReactNode } from "react"
 
 import { StreamedText } from "@/components/application/agent-chat/agent-chat-message"
 import { formatAttachmentSize } from "@/components/ai-elements/prompt-attachments"
 
 import { MentionText } from "./agent-mention-input"
+import { AUTO_LOAD_BYTES } from "./attachment-transfer"
 import { useMediaUrl } from "./attachment-url"
 import { GenerativeUiFallback } from "./generative-ui-fallback"
 import type { PartDto } from "./ipc"
@@ -26,8 +27,31 @@ function AttachmentChip({ name, mimeType, size }: { name: string | undefined; mi
   )
 }
 
+function StoredImage({ owner, part, attachmentId }: { owner: Owner; part: Extract<PartDto, { type: "image" }>; attachmentId: string }) {
+  const { url } = useMediaUrl(owner.place, owner.bot, { type: "attachment", id: attachmentId, mimeType: part.mimeType, size: part.size ?? 0 })
+  if (url === null) return <AttachmentChip mimeType={part.mimeType} name={part.name} size={part.size ?? 0} />
+  return <img alt={part.name ?? "Image"} className="max-h-72 max-w-full rounded-xl object-contain" data-part="image" src={url} />
+}
+
 function StoredVideo({ owner, part }: { owner: Owner; part: Extract<PartDto, { type: "video" }> }) {
-  const { url } = useMediaUrl(owner.place, owner.bot, { type: "attachment", id: part.attachmentId, mimeType: part.mimeType, size: part.size })
+  const [requested, setRequested] = useState(part.size <= AUTO_LOAD_BYTES)
+  const { url } = useMediaUrl(owner.place, owner.bot, requested ? { type: "attachment", id: part.attachmentId, mimeType: part.mimeType, size: part.size } : undefined)
+  if (!requested) {
+    return (
+      <button
+        className="inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-lg border border-separator-border bg-background-primary-default px-2 py-1 text-caption-1-medium text-text-secondary hover:bg-background-primary-hover"
+        data-part="video-load"
+        type="button"
+        onClick={() => {
+          setRequested(true)
+        }}
+      >
+        <RiPlayLine aria-hidden className="size-3.5 shrink-0" />
+        <span className="truncate text-text-primary">{part.name ?? "Video"}</span>
+        <span className="shrink-0 text-text-tertiary">Load video · {formatAttachmentSize(part.size)}</span>
+      </button>
+    )
+  }
   if (url === null) return <AttachmentChip mimeType={part.mimeType} name={part.name} size={part.size} />
   return <video aria-label={part.name ?? "Video"} className="max-h-72 w-full rounded-xl bg-background-tertiary-default" controls data-part="video" playsInline preload="metadata" src={url} />
 }
@@ -41,7 +65,11 @@ export function PartView({ owner, part, live }: { owner: Owner; part: PartDto; l
     case "tool":
       return <ToolRow live={live} owner={owner} part={part} />
     case "image":
-      return <img alt={part.name ?? "Image"} className="max-h-72 max-w-full rounded-xl object-contain" data-part="image" src={`data:${part.mimeType};base64,${part.data}`} />
+      return part.attachmentId === undefined ? (
+        <img alt={part.name ?? "Image"} className="max-h-72 max-w-full rounded-xl object-contain" data-part="image" src={`data:${part.mimeType};base64,${part.data}`} />
+      ) : (
+        <StoredImage attachmentId={part.attachmentId} owner={owner} part={part} />
+      )
     case "video":
       return part.attachmentId === "" ? <AttachmentChip mimeType={part.mimeType} name={part.name} size={part.size} /> : <StoredVideo owner={owner} part={part} />
     case "file":

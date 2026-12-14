@@ -1,8 +1,5 @@
-import type { FileUIPart } from "ai"
-
-import { isSupportedBotImageMime, isSupportedBotVideoMime } from "@/components/ai-elements/prompt-attachments"
-
-import type { ChunkDto, GenerationDto, MediaInput, MessageDto, Outgoing, PartDto } from "./ipc"
+import type { StagedAttachment } from "./attachment-transfer"
+import type { ChunkDto, GenerationDto, MessageDto, Outgoing, PartDto } from "./ipc"
 
 export const REMOVED_GENERATION = "removed from the gallery"
 
@@ -155,22 +152,11 @@ export const INTERNAL_KINDS: ReadonlySet<NonNullable<MessageDto["kind"]>> = new 
   "scheduled-task",
 ])
 
-function base64Of(url: string): string {
-  const marker = ";base64,"
-  const index = url.indexOf(marker)
-  return index >= 0 ? url.slice(index + marker.length) : url
-}
-
-export function outgoingFrom(text: string, files: readonly FileUIPart[]): Outgoing {
+export function outgoingFrom(text: string, staged: readonly StagedAttachment[]): Outgoing {
   const outgoing: Outgoing = { text, images: [], videos: [], files: [] }
-  for (const file of files) {
-    const input: MediaInput = {
-      mimeType: file.mediaType,
-      dataBase64: base64Of(file.url),
-      ...(file.filename === undefined ? {} : { name: file.filename }),
-    }
-    if (isSupportedBotImageMime(file.mediaType)) outgoing.images.push(input)
-    else if (isSupportedBotVideoMime(file.mediaType)) outgoing.videos.push(input)
+  for (const { kind, input } of staged) {
+    if (kind === "image") outgoing.images.push(input)
+    else if (kind === "video") outgoing.videos.push(input)
     else outgoing.files.push(input)
   }
   return outgoing

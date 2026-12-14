@@ -5,14 +5,14 @@ use base64::engine::general_purpose::STANDARD;
 use mango_client::ClientError;
 use mango_protocol::RequestError;
 use mango_protocol::bots::{
-    Action, Avatar, Bot, BotEvent, BotFile, BotId, BotImage, BotSettings, BotSpec, BotVideo, Bots,
-    BotsError, BotsRequest, BotsResponse, BrowserStep, ChatMessage, ComponentProp, Computer,
-    CustomComponent, CustomComponentSpec, Feedback, GenerationStatus, ImageGeneration, ListedBot,
-    MediaKind, MediaSource, Metric, Outcome, Part, PeerBot, PropKind, Provider, ProviderStatus,
-    QueuedMessage, Role, Schedule, ScheduledTask, ScheduledTaskSpec, SessionOptions, TaskRunStatus,
-    Tone, UiChartKind, UiComponent, UiMedia, UiPlace, UiQuestion, UiSelect, UiSky, UiWeather,
-    UiWeatherCondition, WorkTask, WorkTaskPatch, WorkTaskPriority, WorkTaskSpec, WorkTaskStatus,
-    present,
+    Action, AttachmentKind, Avatar, Bot, BotEvent, BotFile, BotId, BotImage, BotSettings, BotSpec,
+    BotVideo, Bots, BotsError, BotsRequest, BotsResponse, BrowserStep, ChatMessage, ComponentProp,
+    Computer, CustomComponent, CustomComponentSpec, Feedback, GenerationStatus, ImageGeneration,
+    ListedBot, MediaKind, MediaSource, Metric, Outcome, Part, PeerBot, PropKind, Provider,
+    ProviderStatus, QueuedMessage, Role, Schedule, ScheduledTask, ScheduledTaskSpec,
+    SessionOptions, TaskRunStatus, Tone, UiChartKind, UiComponent, UiMedia, UiPlace, UiQuestion,
+    UiSelect, UiSky, UiWeather, UiWeatherCondition, WorkTask, WorkTaskPatch, WorkTaskPriority,
+    WorkTaskSpec, WorkTaskStatus, present,
 };
 use mango_protocol::session::{SessionId, SessionInfo};
 use serde::{Deserialize, Serialize};
@@ -191,7 +191,28 @@ pub struct MediaAttachmentInput {
     pub mime_type: String,
     #[serde(default)]
     pub name: Option<String>,
-    pub data_base64: String,
+    #[serde(default)]
+    pub data_base64: Option<String>,
+    #[serde(default)]
+    pub upload: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UploadKindDto {
+    Image,
+    Video,
+    File,
+}
+
+impl From<UploadKindDto> for AttachmentKind {
+    fn from(kind: UploadKindDto) -> Self {
+        match kind {
+            UploadKindDto::Image => Self::Image,
+            UploadKindDto::Video => Self::Video,
+            UploadKindDto::File => Self::File,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -397,6 +418,10 @@ pub enum PartDto {
         #[serde(skip_serializing_if = "Option::is_none")]
         name: Option<String>,
         data: String,
+        #[serde(rename = "attachmentId", skip_serializing_if = "Option::is_none")]
+        attachment_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        size: Option<u64>,
     },
     Video {
         #[serde(rename = "mimeType")]
@@ -1473,6 +1498,20 @@ impl From<Part> for PartDto {
                 mime_type,
                 name,
                 data: STANDARD.encode(data),
+                attachment_id: None,
+                size: None,
+            },
+            Part::StoredImage {
+                mime_type,
+                name,
+                size,
+                attachment_id,
+            } => Self::Image {
+                mime_type,
+                name,
+                data: String::new(),
+                attachment_id: Some(attachment_id),
+                size: Some(size),
             },
             Part::Video {
                 mime_type,
@@ -1746,49 +1785,115 @@ pub async fn gallery(
     }
 }
 
-pub async fn attachment(
+pub async fn attachment_range(
     connector: &Connector,
     bot: u64,
     id: String,
-) -> Result<AttachmentDto, CommandError> {
+    offset: u64,
+    length: u64,
+) -> Result<Vec<u8>, CommandError> {
     match request(
         connector,
-        BotsRequest::Attachment {
+        BotsRequest::AttachmentRange {
             bot: BotId(bot),
             id,
+            offset,
+            length,
         },
     )
     .await?
     {
-        BotsResponse::Attachment {
-            mime_type, data, ..
-        } => Ok(AttachmentDto {
+        BotsResponse::AttachmentRange {
             mime_type,
-            data_base64: STANDARD.encode(data),
-        }),
+            size,
+            data,
+        } => crate::media::frame(&AttachmentRangeDto { mime_type, size }, &data),
         _ => Err(CommandError::Unexpected),
     }
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AttachmentDto {
+struct AttachmentRangeDto {
     mime_type: String,
-    data_base64: String,
+    size: u64,
+}
+
+pub async fn begin_upload(
+    connector: &Connector,
+    bot: u64,
+    kind: UploadKindDto,
+    size: u64,
+) -> Result<String, CommandError> {
+    match request(
+        connector,
+        BotsRequest::BeginUpload {
+            bot: BotId(bot),
+            kind: kind.into(),
+            size,
+        },
+    )
+    .await?
+    {
+        BotsResponse::Upload(id) => Ok(id),
+        _ => Err(CommandError::Unexpected),
+    }
+}
+
+pub async fn discard_uploads(
+    connector: &Connector,
+    bot: u64,
+    uploads: Vec<String>,
+) -> Result<(), CommandError> {
+    accepted(
+        connector,
+        BotsRequest::DiscardUploads {
+            bot: BotId(bot),
+            uploads,
+        },
+    )
+    .await
+}
+
+pub async fn upload_chunk(
+    connector: &Connector,
+    bot: u64,
+    upload: String,
+    offset: u64,
+    data: Vec<u8>,
+) -> Result<(), CommandError> {
+    accepted(
+        connector,
+        BotsRequest::UploadChunk {
+            bot: BotId(bot),
+            upload,
+            offset,
+            data,
+        },
+    )
+    .await
 }
 
 fn decode_attachments<T>(
     inputs: Vec<MediaAttachmentInput>,
     kind: &str,
-    build: impl Fn(String, Option<String>, Vec<u8>) -> T,
+    build: impl Fn(String, Option<String>, Vec<u8>, Option<String>) -> T,
 ) -> Result<Vec<T>, CommandError> {
     inputs
         .into_iter()
         .map(|input| {
-            let data = STANDARD
-                .decode(&input.data_base64)
-                .map_err(|_| CommandError::Refused(format!("invalid base64 {kind} data")))?;
-            Ok(build(input.mime_type, input.name, data))
+            let data = match (&input.upload, input.data_base64) {
+                (Some(_), None) => Vec::new(),
+                (None, Some(encoded)) => STANDARD
+                    .decode(encoded)
+                    .map_err(|_| CommandError::Refused(format!("invalid base64 {kind} data")))?,
+                _ => {
+                    return Err(CommandError::Refused(format!(
+                        "an attached {kind} needs either inline data or an upload"
+                    )));
+                }
+            };
+            Ok(build(input.mime_type, input.name, data, input.upload))
         })
         .collect()
 }
@@ -1811,20 +1916,29 @@ impl Outgoing {
     fn decode(self) -> Result<Decoded, CommandError> {
         Ok(Decoded {
             text: self.text,
-            images: decode_attachments(self.images, "image", |mime_type, name, data| BotImage {
-                mime_type,
-                name,
-                data,
+            images: decode_attachments(self.images, "image", |mime_type, name, data, upload| {
+                BotImage {
+                    mime_type,
+                    name,
+                    data,
+                    upload,
+                }
             })?,
-            videos: decode_attachments(self.videos, "video", |mime_type, name, data| BotVideo {
-                mime_type,
-                name,
-                data,
+            videos: decode_attachments(self.videos, "video", |mime_type, name, data, upload| {
+                BotVideo {
+                    mime_type,
+                    name,
+                    data,
+                    upload,
+                }
             })?,
-            files: decode_attachments(self.files, "file", |mime_type, name, data| BotFile {
-                mime_type,
-                name,
-                data,
+            files: decode_attachments(self.files, "file", |mime_type, name, data, upload| {
+                BotFile {
+                    mime_type,
+                    name,
+                    data,
+                    upload,
+                }
             })?,
         })
     }

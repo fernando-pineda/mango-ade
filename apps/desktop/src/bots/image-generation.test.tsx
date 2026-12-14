@@ -8,7 +8,7 @@ vi.mock("./user-message", async (importOriginal) => ({
 }))
 
 vi.mock("./ipc", () => ({
-  botAttachment: vi.fn(),
+  botAttachmentRange: vi.fn(),
   botGallery: vi.fn(),
   rateBotGeneration: vi.fn(),
   deleteBotGeneration: vi.fn(),

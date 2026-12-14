@@ -1,4 +1,5 @@
 use std::env;
+use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -9,8 +10,11 @@ use crate::MediaError;
 static FFMPEG_ENCODERS: OnceLock<String> = OnceLock::new();
 
 pub(crate) fn find_binary(name: &str) -> Option<PathBuf> {
-    let path_var = env::var_os("PATH")?;
-    for dir in env::split_paths(&path_var) {
+    find_in(name, &search_dirs(env::var_os("PATH"), env::var_os("HOME")))
+}
+
+fn find_in(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    for dir in dirs {
         let candidate = dir.join(name);
         if is_executable_file(&candidate) {
             return Some(candidate);
@@ -32,6 +36,39 @@ pub(crate) fn find_binary(name: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+fn search_dirs(path_var: Option<OsString>, home: Option<OsString>) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = path_var
+        .as_deref()
+        .map(env::split_paths)
+        .into_iter()
+        .flatten()
+        .collect();
+    for dir in fallback_dirs(home) {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
+#[cfg(unix)]
+fn fallback_dirs(home: Option<OsString>) -> Vec<PathBuf> {
+    let local = home
+        .filter(|home| !home.is_empty())
+        .map(|home| PathBuf::from(home).join(".local/bin"));
+    ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"]
+        .into_iter()
+        .map(PathBuf::from)
+        .chain(local)
+        .chain([PathBuf::from("/nix/var/nix/profiles/default/bin")])
+        .collect()
+}
+
+#[cfg(not(unix))]
+fn fallback_dirs(_home: Option<OsString>) -> Vec<PathBuf> {
+    Vec::new()
 }
 
 fn is_executable_file(path: &Path) -> bool {
@@ -135,4 +172,57 @@ pub(crate) fn stderr_excerpt(stderr: &[u8]) -> String {
     }
     let last_lines: Vec<&str> = trimmed.lines().rev().take(4).collect();
     last_lines.into_iter().rev().collect::<Vec<_>>().join(" | ")
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::ffi::OsString;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+
+    use super::{find_in, search_dirs};
+
+    #[test]
+    fn a_minimal_launchd_path_still_reaches_the_standard_install_folders() {
+        let home = tempfile::TempDir::new().unwrap();
+        let bin = home.path().join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let tool = bin.join("mango-media-probe-tool");
+        std::fs::write(&tool, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let dirs = search_dirs(
+            Some(OsString::from(
+                "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin",
+            )),
+            Some(home.path().as_os_str().to_owned()),
+        );
+        assert_eq!(
+            dirs,
+            [
+                "/usr/bin",
+                "/bin",
+                "/usr/sbin",
+                "/sbin",
+                "/usr/local/bin",
+                "/opt/homebrew/bin",
+                "/opt/local/bin",
+            ]
+            .into_iter()
+            .map(PathBuf::from)
+            .chain([
+                bin.clone(),
+                PathBuf::from("/nix/var/nix/profiles/default/bin")
+            ])
+            .collect::<Vec<_>>()
+        );
+        assert_eq!(find_in("mango-media-probe-tool", &dirs), Some(tool.clone()));
+
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(find_in("mango-media-probe-tool", &dirs), None);
+        assert_eq!(
+            search_dirs(None, None).first(),
+            Some(&PathBuf::from("/opt/homebrew/bin"))
+        );
+    }
 }

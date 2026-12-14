@@ -7,7 +7,7 @@ pub enum Bots {}
 
 impl Family for Bots {
     const ID: FamilyId = FamilyId::BOTS;
-    const VERSION: u16 = 21;
+    const VERSION: u16 = 22;
     type Request = BotsRequest;
     type Response = BotsResponse;
     type Event = BotEvent;
@@ -165,6 +165,8 @@ pub struct BotImage {
     pub name: Option<String>,
     #[serde(with = "bytes_or_base64")]
     pub data: Vec<u8>,
+    #[serde(default)]
+    pub upload: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -174,6 +176,8 @@ pub struct BotVideo {
     pub name: Option<String>,
     #[serde(with = "bytes_or_base64")]
     pub data: Vec<u8>,
+    #[serde(default)]
+    pub upload: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -183,6 +187,17 @@ pub struct BotFile {
     pub name: Option<String>,
     #[serde(with = "bytes_or_base64")]
     pub data: Vec<u8>,
+    #[serde(default)]
+    pub upload: Option<String>,
+}
+
+pub const MAX_TRANSFER_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AttachmentKind {
+    Image,
+    Video,
+    File,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -258,6 +273,13 @@ pub enum Part {
     },
     Ui(UiComponent),
     Generation(ImageGeneration),
+    StoredImage {
+        mime_type: String,
+        #[serde(default)]
+        name: Option<String>,
+        size: u64,
+        attachment_id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1281,6 +1303,28 @@ pub enum BotsRequest {
         bot: BotId,
         id: u64,
     },
+    BeginUpload {
+        bot: BotId,
+        kind: AttachmentKind,
+        size: u64,
+    },
+    UploadChunk {
+        bot: BotId,
+        upload: String,
+        offset: u64,
+        #[serde(with = "bytes_or_base64")]
+        data: Vec<u8>,
+    },
+    AttachmentRange {
+        bot: BotId,
+        id: String,
+        offset: u64,
+        length: u64,
+    },
+    DiscardUploads {
+        bot: BotId,
+        uploads: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1321,6 +1365,13 @@ pub enum BotsResponse {
     CustomComponents(Vec<CustomComponent>),
     CustomComponent(CustomComponent),
     Gallery(Vec<ImageGeneration>),
+    Upload(String),
+    AttachmentRange {
+        mime_type: String,
+        size: u64,
+        #[serde(with = "bytes_or_base64")]
+        data: Vec<u8>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1785,6 +1836,7 @@ mod tests {
                         mime_type: "text/plain".to_owned(),
                         name: Some("a.txt".to_owned()),
                         data: b"a".to_vec(),
+                        upload: None,
                     }],
                 },
                 27,
@@ -2209,7 +2261,7 @@ mod tests {
         for kind in PropKind::ALL {
             assert_eq!(PropKind::parse(kind.as_str()), Some(kind));
         }
-        assert_eq!(Bots::VERSION, 21);
+        assert_eq!(Bots::VERSION, 22);
     }
 
     #[test]
@@ -2265,5 +2317,77 @@ mod tests {
             );
         }
         assert_eq!(ImageFormat::default().mime_type(), "image/jpeg");
+    }
+
+    #[test]
+    fn chunked_transfers_and_stored_images_are_appended() {
+        for (request, index) in [
+            (
+                BotsRequest::BeginUpload {
+                    bot: BotId(1),
+                    kind: AttachmentKind::Video,
+                    size: 20 * 1024 * 1024,
+                },
+                50,
+            ),
+            (
+                BotsRequest::UploadChunk {
+                    bot: BotId(1),
+                    upload: "u1".to_owned(),
+                    offset: 4,
+                    data: vec![1, 2],
+                },
+                51,
+            ),
+            (
+                BotsRequest::AttachmentRange {
+                    bot: BotId(1),
+                    id: "1-0-clip.mp4".to_owned(),
+                    offset: 0,
+                    length: 4,
+                },
+                52,
+            ),
+            (
+                BotsRequest::DiscardUploads {
+                    bot: BotId(1),
+                    uploads: vec!["u1".to_owned()],
+                },
+                53,
+            ),
+        ] {
+            let encoded = postcard::to_stdvec(&request).unwrap();
+            assert_eq!(encoded[0], index, "{request:?}");
+            assert_eq!(
+                postcard::from_bytes::<BotsRequest>(&encoded).unwrap(),
+                request
+            );
+        }
+        for (response, index) in [
+            (BotsResponse::Upload("u1".to_owned()), 22),
+            (
+                BotsResponse::AttachmentRange {
+                    mime_type: "video/mp4".to_owned(),
+                    size: 9,
+                    data: vec![3],
+                },
+                23,
+            ),
+        ] {
+            let encoded = postcard::to_stdvec(&response).unwrap();
+            assert_eq!(encoded[0], index, "{response:?}");
+            assert_eq!(
+                postcard::from_bytes::<BotsResponse>(&encoded).unwrap(),
+                response
+            );
+        }
+        let stored = Part::StoredImage {
+            mime_type: "image/png".to_owned(),
+            name: None,
+            size: 3,
+            attachment_id: "1-0-shot.png".to_owned(),
+        };
+        assert_eq!(postcard::to_stdvec(&stored).unwrap()[0], 8);
+        const { assert!(MAX_TRANSFER_CHUNK_BYTES * 3 < crate::MAX_FRAME_LENGTH) };
     }
 }

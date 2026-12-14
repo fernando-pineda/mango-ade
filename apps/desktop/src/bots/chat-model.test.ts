@@ -124,39 +124,18 @@ describe("chat helpers", () => {
     expect(previewLine("  one\n\ntwo   three ")).toBe("one two three")
   })
 
-  it("routes attachments to images, videos and files by mime type", () => {
+  it("routes staged attachments to images, videos and files by kind", () => {
     const outgoing = outgoingFrom("hi", [
-      { type: "file", mediaType: "image/png", filename: "a.png", url: "data:image/png;base64,AAA" },
-      { type: "file", mediaType: "video/mp4", url: "data:video/mp4;base64,BBB" },
-      { type: "file", mediaType: "application/pdf", filename: "c.pdf", url: "data:application/pdf;base64,CCC" },
+      { kind: "image", input: { mimeType: "image/png", name: "a.png", upload: "u1", size: 3 } },
+      { kind: "video", input: { mimeType: "video/mp4", upload: "u2", size: 20 * 1024 * 1024 } },
+      { kind: "file", input: { mimeType: "image/svg+xml", name: "c.svg", upload: "u3", size: 9 } },
     ])
     expect(outgoing).toEqual({
       text: "hi",
-      images: [{ mimeType: "image/png", name: "a.png", dataBase64: "AAA" }],
-      videos: [{ mimeType: "video/mp4", dataBase64: "BBB" }],
-      files: [{ mimeType: "application/pdf", name: "c.pdf", dataBase64: "CCC" }],
+      images: [{ mimeType: "image/png", name: "a.png", upload: "u1", size: 3 }],
+      videos: [{ mimeType: "video/mp4", upload: "u2", size: 20 * 1024 * 1024 }],
+      files: [{ mimeType: "image/svg+xml", name: "c.svg", upload: "u3", size: 9 }],
     })
-  })
-
-  it("keeps svg and unsupported image or video types out of the vision and video channels", () => {
-    const part = (mediaType: string, filename: string) => ({ type: "file" as const, mediaType, filename, url: `data:${mediaType};base64,AAA` })
-    const outgoing = outgoingFrom("hi", [
-      part("image/png", "a.png"),
-      part("image/jpeg", "b.jpg"),
-      part("image/webp", "c.webp"),
-      part("image/gif", "d.gif"),
-      part("IMAGE/PNG ", "e.png"),
-      part("video/mp4", "f.mp4"),
-      part("video/webm", "g.webm"),
-      part("image/svg+xml", "h.svg"),
-      part("image/heic", "i.heic"),
-      part("image/tiff", "j.tiff"),
-      part("image/avif", "k.avif"),
-      part("video/x-msvideo", "l.avi"),
-    ])
-    expect(outgoing.images.map((input) => input.name)).toEqual(["a.png", "b.jpg", "c.webp", "d.gif", "e.png"])
-    expect(outgoing.videos.map((input) => input.name)).toEqual(["f.mp4", "g.webm"])
-    expect(outgoing.files.map((input) => input.name)).toEqual(["h.svg", "i.heic", "j.tiff", "k.avif", "l.avi"])
   })
 
   it("rewinds to the messages stored before an id and keeps only the optimistic one it is told to", () => {

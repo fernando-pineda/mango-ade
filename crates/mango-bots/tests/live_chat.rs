@@ -329,6 +329,7 @@ async fn editing_keeps_the_attachments_of_the_message_and_removes_those_of_later
                         mime_type: "text/plain".to_owned(),
                         name: Some(name.to_owned()),
                         data: name.as_bytes().to_vec(),
+                        upload: None,
                     }],
                 })
                 .await,
@@ -901,6 +902,7 @@ async fn removing_a_queued_message_deletes_its_stored_attachments() {
                     mime_type: "text/plain".to_owned(),
                     name: Some("notes.txt".to_owned()),
                     data: b"queued notes".to_vec(),
+                    upload: None,
                 }],
             })
             .await,

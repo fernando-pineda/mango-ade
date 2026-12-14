@@ -5,9 +5,9 @@ use tauri::{AppHandle, Runtime};
 use crate::place::CommandError;
 
 #[cfg(any(mobile, test))]
-const DEFAULT_MAX_VIDEO_BYTES: usize = 12 * 1024 * 1024;
+const DEFAULT_MAX_VIDEO_BYTES: usize = 256 * 1024 * 1024;
 #[cfg(any(mobile, test))]
-const DEFAULT_MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+const DEFAULT_MAX_IMAGE_BYTES: usize = 25 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttachmentRequest {
@@ -112,18 +112,21 @@ pub struct CompressedAttachmentDto {
     pub metadata: Option<AttachmentMetadataDto>,
 }
 
+pub fn frame(header: &impl Serialize, bytes: &[u8]) -> Result<Vec<u8>, CommandError> {
+    let header = serde_json::to_vec(header)
+        .map_err(|error| CommandError::Refused(format!("media header not encoded: {error}")))?;
+    let header_len = u32::try_from(header.len())
+        .map_err(|_| CommandError::Refused("media header too large".to_owned()))?;
+    let mut frame = Vec::with_capacity(4 + header.len() + bytes.len());
+    frame.extend_from_slice(&header_len.to_be_bytes());
+    frame.extend_from_slice(&header);
+    frame.extend_from_slice(bytes);
+    Ok(frame)
+}
+
 impl CompressedAttachmentDto {
     pub fn into_frame(self) -> Result<Vec<u8>, CommandError> {
-        let header = serde_json::to_vec(&self).map_err(|error| {
-            CommandError::Refused(format!("compression result not encoded: {error}"))
-        })?;
-        let header_len = u32::try_from(header.len())
-            .map_err(|_| CommandError::Refused("compression result too large".to_owned()))?;
-        let mut frame = Vec::with_capacity(4 + header.len() + self.bytes.len());
-        frame.extend_from_slice(&header_len.to_be_bytes());
-        frame.extend_from_slice(&header);
-        frame.extend_from_slice(&self.bytes);
-        Ok(frame)
+        frame(&self, &self.bytes)
     }
 
     #[cfg(any(mobile, test))]

@@ -5,7 +5,9 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { AgentThinking } from "@/components/application/agent-thinking/agent-thinking"
 import { ScrollSurface } from "@/components/application/multi-agent-chat/scroll-surface"
 import {
+  clearAttachmentCompressionNotices,
   prepareBotMessagePayload,
+  publishAttachmentCompressionNotices,
   revokeAttachmentUrl,
   type PromptInputAttachmentFile,
 } from "@/components/ai-elements/prompt-attachments"
@@ -31,6 +33,7 @@ import type { AvatarState } from "./avatar-model"
 import { PromptInputMentionField, useAgentSuggestions } from "./agent-mention-input"
 import { mentionLabels } from "./agent-mentions"
 import { BotAvatar } from "./bot-avatar"
+import { discardStaged, stagedUploads, uploadAttachments, uploadingNotice, type StagedAttachment } from "./attachment-transfer"
 import { latestBoundaryIndex, outgoingFrom, persistedId } from "./chat-model"
 import { ChatEventNotice } from "./chat-notice"
 import { AssistantParts } from "./chat-parts"
@@ -106,14 +109,30 @@ export function useChatActions(place: PlaceId, bot: number, decorate?: (outgoing
         restore()
         return
       }
-      if (prepared.text === "" && prepared.files.length === 0) return
+      if (prepared.text === "" && prepared.attachments.length === 0) return
+      let staged: StagedAttachment[]
+      const uploading = uploadingNotice(prepared.attachments)
+      if (uploading !== null) publishAttachmentCompressionNotices([...prepared.notices, uploading], 0)
+      try {
+        staged = await uploadAttachments(place, bot, prepared.attachments)
+      } catch (failure) {
+        showChatError(place, bot, `Could not attach: ${String(failure)}`)
+        restore()
+        return
+      } finally {
+        if (uploading !== null) {
+          if (prepared.notices.length > 0) publishAttachmentCompressionNotices(prepared.notices)
+          else clearAttachmentCompressionNotices()
+        }
+      }
       followTranscript(botKey(place, bot))
-      const plain = outgoingFrom(prepared.text, prepared.files)
+      const plain = outgoingFrom(prepared.text, staged)
       const outgoing = decorate === undefined ? plain : decorate(plain)
       try {
         if (queuesNext(place, bot)) await queueChat(place, bot, outgoing, false)
         else await sendChat(place, bot, outgoing)
       } catch {
+        await discardStaged(place, bot, stagedUploads(staged))
         restore()
         return
       }

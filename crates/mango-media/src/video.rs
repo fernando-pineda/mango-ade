@@ -239,6 +239,16 @@ fn compress_video_from_path(
     max_bytes: usize,
     work_dir: &Path,
 ) -> Result<CompressedMedia, MediaError> {
+    #[cfg(target_os = "macos")]
+    if find_binary("ffmpeg").is_none() || find_binary("ffprobe").is_none() {
+        return crate::native::compress_with_avconvert(
+            input_path,
+            name,
+            original_bytes,
+            max_bytes,
+            work_dir,
+        );
+    }
     let ffmpeg = require_binary("ffmpeg")?;
     let source_meta = probe_video(input_path)?;
     let target_bytes = video_target_bytes(max_bytes);
