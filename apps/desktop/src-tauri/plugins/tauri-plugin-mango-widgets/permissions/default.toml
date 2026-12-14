@@ -1,0 +1,9 @@
+[default]
+description = "Default permissions for the Mango widgets plugin."
+permissions = [
+  "allow-sync-widgets",
+  "allow-pending-actions",
+  "allow-ack-pending-actions",
+  "allow-register-listener",
+  "allow-remove-listener",
+]

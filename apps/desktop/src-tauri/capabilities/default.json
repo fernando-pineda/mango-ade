@@ -17,6 +17,11 @@
     "mango-push:allow-get-push-token",
     "mango-push:allow-get-initial-push-notification",
     "mango-push:allow-register-listener",
-    "mango-push:allow-remove-listener"
+    "mango-push:allow-remove-listener",
+    "mango-widgets:allow-sync-widgets",
+    "mango-widgets:allow-pending-actions",
+    "mango-widgets:allow-ack-pending-actions",
+    "mango-widgets:allow-register-listener",
+    "mango-widgets:allow-remove-listener"
   ]
 }

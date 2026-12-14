@@ -3,13 +3,14 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::session::{SessionId, SessionInfo};
+use super::widgets::WidgetSize;
 use super::{Family, FamilyId, bytes_or_base64};
 
 pub enum Bots {}
 
 impl Family for Bots {
     const ID: FamilyId = FamilyId::BOTS;
-    const VERSION: u16 = 22;
+    const VERSION: u16 = 23;
     type Request = BotsRequest;
     type Response = BotsResponse;
     type Event = BotEvent;
@@ -496,6 +497,11 @@ pub enum UiComponent {
         format: u16,
         template: String,
         data: String,
+    },
+    Widget {
+        slug: String,
+        title: String,
+        size: Option<WidgetSize>,
     },
 }
 
@@ -2317,7 +2323,18 @@ mod tests {
         for kind in PropKind::ALL {
             assert_eq!(PropKind::parse(kind.as_str()), Some(kind));
         }
-        assert_eq!(Bots::VERSION, 22);
+        let widget = UiComponent::Widget {
+            slug: "pickleball".to_owned(),
+            title: "Pickleball".to_owned(),
+            size: Some(WidgetSize::Medium),
+        };
+        let encoded = postcard::to_stdvec(&widget).unwrap();
+        assert_eq!(encoded[0], 12);
+        assert_eq!(
+            postcard::from_bytes::<UiComponent>(&encoded).unwrap(),
+            widget
+        );
+        assert_eq!(Bots::VERSION, 23);
     }
 
     #[test]

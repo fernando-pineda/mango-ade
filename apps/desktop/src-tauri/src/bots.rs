@@ -15,6 +15,7 @@ use mango_protocol::bots::{
     WorkTaskSpec, WorkTaskStatus, present,
 };
 use mango_protocol::session::{SessionId, SessionInfo};
+use mango_protocol::widgets::WidgetSize;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 use tokio::task::JoinHandle;
@@ -408,6 +409,12 @@ pub enum UiComponentDto {
         format: u16,
         template: String,
         data: String,
+    },
+    Widget {
+        slug: String,
+        title: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        size: Option<&'static str>,
     },
 }
 
@@ -1464,6 +1471,11 @@ impl From<UiComponent> for UiComponentDto {
                 format,
                 template,
                 data,
+            },
+            UiComponent::Widget { slug, title, size } => Self::Widget {
+                slug,
+                title,
+                size: size.map(WidgetSize::as_str),
             },
         }
     }
@@ -2743,6 +2755,16 @@ mod tests {
         assert_eq!(
             card,
             serde_json::json!({"kind": "custom", "slug": "deploy-status", "name": "Deploy status", "format": 1, "template": "{\"type\":\"divider\"}", "data": "{}"})
+        );
+        let widget = serde_json::to_value(UiComponentDto::from(UiComponent::Widget {
+            slug: "pickleball".to_owned(),
+            title: "Pickleball".to_owned(),
+            size: Some(WidgetSize::Small),
+        }))
+        .unwrap();
+        assert_eq!(
+            widget,
+            serde_json::json!({"kind": "widget", "slug": "pickleball", "title": "Pickleball", "size": "small"})
         );
         let spec = CustomComponentSpec {
             slug: "deploy-status".to_owned(),

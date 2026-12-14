@@ -1,0 +1,763 @@
+{
+  "next-meeting": {
+    "title": "Next meeting",
+    "description": "Your next meeting, what to know and a join button",
+    "icon": "calendar",
+    "supported_sizes": [
+      "small",
+      "medium",
+      "large"
+    ],
+    "theme": {
+      "background": {
+        "colors": [
+          "#1E3A8A",
+          "#0B1229"
+        ],
+        "direction": "diagonal"
+      },
+      "text": "#FFFFFF",
+      "secondary": "#BFDBFE",
+      "accent": "#60A5FA"
+    },
+    "data": {
+      "meeting": {
+        "title": "Design review",
+        "starts_at": "2026-12-14T21:00:00Z",
+        "where": "Zoom",
+        "url": "https://zoom.us/j/5550101",
+        "notes": [
+          "Bring the Q1 widget mocks",
+          "Decide small vs medium layout",
+          "Ana presents metrics"
+        ]
+      }
+    },
+    "layout": {
+      "type": "vstack",
+      "spacing": 6,
+      "align": "start",
+      "children": [
+        {
+          "type": "hstack",
+          "spacing": 6,
+          "children": [
+            {
+              "type": "icon",
+              "name": "calendar",
+              "size": 13,
+              "color": "accent"
+            },
+            {
+              "type": "text",
+              "content": "NEXT MEETING",
+              "size": 11,
+              "weight": "semibold",
+              "color": "secondary"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "timer",
+              "target": "{{data.meeting.starts_at}}",
+              "style": "timer",
+              "size": 12,
+              "weight": "semibold",
+              "color": "accent",
+              "align": "end"
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "content": "{{data.meeting.title}}",
+          "size": 18,
+          "weight": "bold",
+          "max_lines": 2
+        },
+        {
+          "type": "text",
+          "content": "{{data.meeting.where}}",
+          "size": 12,
+          "color": "secondary"
+        },
+        {
+          "type": "spacer"
+        },
+        {
+          "type": "button",
+          "label": "Join",
+          "icon": "video.fill",
+          "style": "filled",
+          "color": "accent",
+          "action": {
+            "type": "open_url",
+            "url": "{{data.meeting.url}}"
+          }
+        }
+      ]
+    },
+    "layouts": {
+      "large": {
+        "type": "vstack",
+        "spacing": 10,
+        "align": "start",
+        "children": [
+          {
+            "type": "hstack",
+            "spacing": 6,
+            "children": [
+              {
+                "type": "icon",
+                "name": "calendar",
+                "size": 14,
+                "color": "accent"
+              },
+              {
+                "type": "text",
+                "content": "NEXT MEETING",
+                "size": 12,
+                "weight": "semibold",
+                "color": "secondary"
+              },
+              {
+                "type": "spacer"
+              },
+              {
+                "type": "badge",
+                "label": "{{data.meeting.where}}",
+                "tone": "accent"
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "content": "{{data.meeting.title}}",
+            "size": 24,
+            "weight": "bold"
+          },
+          {
+            "type": "hstack",
+            "spacing": 6,
+            "children": [
+              {
+                "type": "text",
+                "content": "Starts in",
+                "size": 13,
+                "color": "secondary"
+              },
+              {
+                "type": "timer",
+                "target": "{{data.meeting.starts_at}}",
+                "style": "timer",
+                "size": 13,
+                "weight": "semibold",
+                "color": "accent"
+              }
+            ]
+          },
+          {
+            "type": "divider",
+            "color": "#FFFFFF33"
+          },
+          {
+            "type": "text",
+            "content": "WHAT TO KNOW",
+            "size": 11,
+            "weight": "semibold",
+            "color": "secondary"
+          },
+          {
+            "type": "repeat",
+            "items": "data.meeting.notes",
+            "spacing": 6,
+            "child": {
+              "type": "hstack",
+              "spacing": 8,
+              "children": [
+                {
+                  "type": "icon",
+                  "name": "checkmark.circle.fill",
+                  "size": 13,
+                  "color": "accent"
+                },
+                {
+                  "type": "text",
+                  "content": "{{item}}",
+                  "size": 14,
+                  "max_lines": 1
+                }
+              ]
+            }
+          },
+          {
+            "type": "spacer"
+          },
+          {
+            "type": "hstack",
+            "spacing": 8,
+            "children": [
+              {
+                "type": "button",
+                "label": "Join",
+                "icon": "video.fill",
+                "style": "filled",
+                "color": "accent",
+                "action": {
+                  "type": "open_url",
+                  "url": "{{data.meeting.url}}"
+                }
+              },
+              {
+                "type": "button",
+                "label": "Ask agent",
+                "icon": "sparkles",
+                "style": "tinted",
+                "color": "accent",
+                "action": {
+                  "type": "open_bot",
+                  "prompt": "Prep me for {{data.meeting.title}}"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "pickleball": {
+    "title": "Pickleball",
+    "description": "Retro scoreboard with +1 and -1",
+    "icon": "figure.pickleball",
+    "supported_sizes": [
+      "small",
+      "medium"
+    ],
+    "theme": {
+      "background": "#0A0A0A",
+      "text": "#FDE68A",
+      "secondary": "#A3A3A3",
+      "accent": "#F59E0B"
+    },
+    "state": {
+      "home": 4,
+      "away": 2
+    },
+    "layout": {
+      "type": "vstack",
+      "spacing": 6,
+      "children": [
+        {
+          "type": "text",
+          "content": "PICKLEBALL",
+          "size": 11,
+          "weight": "bold",
+          "design": "monospaced",
+          "color": "secondary"
+        },
+        {
+          "type": "hstack",
+          "spacing": 10,
+          "children": [
+            {
+              "type": "vstack",
+              "spacing": 4,
+              "children": [
+                {
+                  "type": "text",
+                  "content": "HOME",
+                  "size": 10,
+                  "design": "monospaced",
+                  "color": "secondary"
+                },
+                {
+                  "type": "text",
+                  "content": "{{state.home}}",
+                  "size": 40,
+                  "weight": "black",
+                  "design": "monospaced",
+                  "color": "accent",
+                  "tabular": true
+                },
+                {
+                  "type": "hstack",
+                  "spacing": 4,
+                  "children": [
+                    {
+                      "type": "button",
+                      "label": "-1",
+                      "style": "bordered",
+                      "color": "secondary",
+                      "action": {
+                        "type": "increment",
+                        "path": "home",
+                        "delta": -1,
+                        "min": 0
+                      }
+                    },
+                    {
+                      "type": "button",
+                      "label": "+1",
+                      "style": "filled",
+                      "color": "accent",
+                      "action": {
+                        "type": "increment",
+                        "path": "home",
+                        "delta": 1
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "vstack",
+              "spacing": 4,
+              "children": [
+                {
+                  "type": "text",
+                  "content": "AWAY",
+                  "size": 10,
+                  "design": "monospaced",
+                  "color": "secondary"
+                },
+                {
+                  "type": "text",
+                  "content": "{{state.away}}",
+                  "size": 40,
+                  "weight": "black",
+                  "design": "monospaced",
+                  "color": "#FDE68A",
+                  "tabular": true
+                },
+                {
+                  "type": "hstack",
+                  "spacing": 4,
+                  "children": [
+                    {
+                      "type": "button",
+                      "label": "-1",
+                      "style": "bordered",
+                      "color": "secondary",
+                      "action": {
+                        "type": "increment",
+                        "path": "away",
+                        "delta": -1,
+                        "min": 0
+                      }
+                    },
+                    {
+                      "type": "button",
+                      "label": "+1",
+                      "style": "filled",
+                      "color": "#FDE68A",
+                      "action": {
+                        "type": "increment",
+                        "path": "away",
+                        "delta": 1
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "launch-countdown": {
+    "title": "Launch countdown",
+    "description": "Dot-matrix days to launch and the tasks left",
+    "icon": "airplane.departure",
+    "supported_sizes": [
+      "medium",
+      "large"
+    ],
+    "theme": {
+      "background": "#F5F3EE",
+      "text": "#1C1917",
+      "secondary": "#78716C",
+      "accent": "#EA580C"
+    },
+    "data": {
+      "launch_at": "2026-12-31T17:00:00Z",
+      "days_total": 30,
+      "days_done": 17
+    },
+    "state": {
+      "tasks": [
+        {
+          "title": "Freeze the release branch",
+          "done": true
+        },
+        {
+          "title": "App Store screenshots",
+          "done": false
+        },
+        {
+          "title": "Launch post draft",
+          "done": false
+        },
+        {
+          "title": "Support macros",
+          "done": false
+        }
+      ]
+    },
+    "layout": {
+      "type": "hstack",
+      "spacing": 14,
+      "align": "start",
+      "children": [
+        {
+          "type": "vstack",
+          "spacing": 6,
+          "align": "start",
+          "children": [
+            {
+              "type": "text",
+              "content": "LAUNCH",
+              "size": 11,
+              "weight": "bold",
+              "design": "monospaced",
+              "color": "secondary"
+            },
+            {
+              "type": "timer",
+              "target": "{{data.launch_at}}",
+              "style": "relative",
+              "size": 15,
+              "weight": "bold",
+              "design": "monospaced"
+            },
+            {
+              "type": "dot_grid",
+              "total": "{{data.days_total}}",
+              "filled": "{{data.days_done}}",
+              "columns": 10,
+              "dot_size": 7,
+              "spacing": 3,
+              "color": "accent",
+              "empty_color": "#D6D3D1"
+            }
+          ]
+        },
+        {
+          "type": "vstack",
+          "spacing": 6,
+          "align": "start",
+          "children": [
+            {
+              "type": "text",
+              "content": "TASKS",
+              "size": 11,
+              "weight": "bold",
+              "design": "monospaced",
+              "color": "secondary"
+            },
+            {
+              "type": "repeat",
+              "items": "state.tasks",
+              "limit": 3,
+              "spacing": 4,
+              "child": {
+                "type": "toggle",
+                "label": "{{item.title}}",
+                "state_key": "tasks.{{index}}.done",
+                "color": "accent"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "layouts": {
+      "large": {
+        "type": "vstack",
+        "spacing": 12,
+        "align": "start",
+        "children": [
+          {
+            "type": "hstack",
+            "children": [
+              {
+                "type": "text",
+                "content": "LAUNCH COUNTDOWN",
+                "size": 12,
+                "weight": "bold",
+                "design": "monospaced",
+                "color": "secondary"
+              },
+              {
+                "type": "spacer"
+              },
+              {
+                "type": "timer",
+                "target": "{{data.launch_at}}",
+                "style": "relative",
+                "size": 14,
+                "weight": "bold",
+                "design": "monospaced",
+                "color": "accent"
+              }
+            ]
+          },
+          {
+            "type": "dot_grid",
+            "total": "{{data.days_total}}",
+            "filled": "{{data.days_done}}",
+            "columns": 15,
+            "dot_size": 12,
+            "spacing": 5,
+            "color": "accent",
+            "empty_color": "#D6D3D1"
+          },
+          {
+            "type": "text",
+            "content": "{{data.days_done}} of {{data.days_total}} days",
+            "size": 12,
+            "color": "secondary"
+          },
+          {
+            "type": "divider"
+          },
+          {
+            "type": "repeat",
+            "items": "state.tasks",
+            "spacing": 8,
+            "child": {
+              "type": "toggle",
+              "label": "{{item.title}}",
+              "state_key": "tasks.{{index}}.done",
+              "color": "accent"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "weekly-signups": {
+    "title": "Weekly signups",
+    "description": "This week's signups from the product database",
+    "icon": "chart.bar.fill",
+    "supported_sizes": [
+      "small",
+      "medium",
+      "large"
+    ],
+    "theme": {
+      "background": "#FFFFFF",
+      "text": "#0F172A",
+      "secondary": "#64748B",
+      "accent": "#7C3AED"
+    },
+    "data": {
+      "total": 1284,
+      "delta": "+18%",
+      "days": [
+        "M",
+        "T",
+        "W",
+        "T",
+        "F",
+        "S",
+        "S"
+      ],
+      "counts": [
+        120,
+        180,
+        164,
+        210,
+        250,
+        190,
+        170
+      ]
+    },
+    "layout": {
+      "type": "vstack",
+      "spacing": 6,
+      "align": "start",
+      "children": [
+        {
+          "type": "hstack",
+          "children": [
+            {
+              "type": "text",
+              "content": "Signups",
+              "size": 12,
+              "weight": "semibold",
+              "color": "secondary"
+            },
+            {
+              "type": "spacer"
+            },
+            {
+              "type": "badge",
+              "label": "{{data.delta}}",
+              "tone": "success"
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "content": "{{data.total}}",
+          "size": 30,
+          "weight": "bold",
+          "tabular": true
+        },
+        {
+          "type": "bar_chart",
+          "values": "data.counts",
+          "labels": "data.days",
+          "show_labels": true,
+          "color": "accent",
+          "height": 56
+        }
+      ]
+    },
+    "layouts": {
+      "small": {
+        "type": "vstack",
+        "spacing": 4,
+        "align": "start",
+        "children": [
+          {
+            "type": "text",
+            "content": "Signups",
+            "size": 12,
+            "weight": "semibold",
+            "color": "secondary"
+          },
+          {
+            "type": "text",
+            "content": "{{data.total}}",
+            "size": 28,
+            "weight": "bold",
+            "tabular": true
+          },
+          {
+            "type": "badge",
+            "label": "{{data.delta}} this week",
+            "tone": "success"
+          },
+          {
+            "type": "spacer"
+          },
+          {
+            "type": "sparkline",
+            "values": "data.counts",
+            "color": "accent",
+            "fill": true,
+            "height": 36
+          }
+        ]
+      }
+    }
+  },
+  "airmail": {
+    "title": "Airmail",
+    "description": "Unread emails with Draft buttons",
+    "icon": "envelope.fill",
+    "supported_sizes": [
+      "medium",
+      "large"
+    ],
+    "theme": {
+      "background": "#FBFAF6",
+      "text": "#1F2937",
+      "secondary": "#6B7280",
+      "accent": "#DC2626"
+    },
+    "data": {
+      "unread": 3,
+      "emails": [
+        {
+          "from": "Lucia",
+          "subject": "Contract redlines for Friday"
+        },
+        {
+          "from": "Stripe",
+          "subject": "Your payout is on the way"
+        },
+        {
+          "from": "Marco",
+          "subject": "Dinner on Saturday?"
+        }
+      ]
+    },
+    "layout": {
+      "type": "vstack",
+      "spacing": 8,
+      "align": "start",
+      "children": [
+        {
+          "type": "hstack",
+          "spacing": 6,
+          "children": [
+            {
+              "type": "icon",
+              "name": "envelope.fill",
+              "size": 13,
+              "color": "accent"
+            },
+            {
+              "type": "text",
+              "content": "{{data.unread}} unread",
+              "size": 12,
+              "weight": "semibold",
+              "color": "secondary"
+            }
+          ]
+        },
+        {
+          "type": "repeat",
+          "items": "data.emails",
+          "limit": 3,
+          "spacing": 6,
+          "child": {
+            "type": "hstack",
+            "spacing": 8,
+            "children": [
+              {
+                "type": "vstack",
+                "spacing": 1,
+                "align": "start",
+                "children": [
+                  {
+                    "type": "text",
+                    "content": "{{item.from}}",
+                    "size": 13,
+                    "weight": "semibold",
+                    "max_lines": 1
+                  },
+                  {
+                    "type": "text",
+                    "content": "{{item.subject}}",
+                    "size": 12,
+                    "color": "secondary",
+                    "max_lines": 1
+                  }
+                ]
+              },
+              {
+                "type": "spacer"
+              },
+              {
+                "type": "button",
+                "label": "Draft",
+                "style": "tinted",
+                "color": "accent",
+                "action": {
+                  "type": "open_bot",
+                  "prompt": "Draft a reply to {{item.from}} about \"{{item.subject}}\""
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

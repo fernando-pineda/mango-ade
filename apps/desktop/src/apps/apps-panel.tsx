@@ -1,8 +1,9 @@
 import { RiAddLine, RiSearchLine } from "@remixicon/react"
-import { useMemo } from "react"
+import { lazy, Suspense, useMemo } from "react"
 
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/base/context-menu/context-menu"
 import { Input } from "@/components/base/input/input"
+import { SegmentedControl, SegmentedControlItem } from "@/components/base/segmented-control/segmented-control"
 import type { PlaceId, PlaceSnapshot } from "@/lib/ipc"
 import { isConnected } from "@/lib/place-status"
 import { ROW_GAP, ROW_HEIGHT, rowClass } from "@/sidebar/session-row"
@@ -10,7 +11,35 @@ import { placesStore } from "@/state/places"
 
 import { AppGlyph } from "./app-glyph"
 import type { App } from "./ipc"
-import { appDialogStore, appsQueryStore, appsStore, filterApps, selectApp, selectedAppStore, useAppsLive } from "./store"
+import { appDialogStore, appsQueryStore, appsSectionStore, appsStore, filterApps, selectApp, selectedAppStore, useAppsLive, type AppsSection } from "./store"
+
+const WidgetsList = lazy(() => import("@/widgets/widgets-view").then((module) => ({ default: module.WidgetsList })))
+
+const SECTIONS: readonly { id: AppsSection; label: string }[] = [
+  { id: "apps", label: "Apps" },
+  { id: "widgets", label: "Widgets" },
+]
+
+export function AppsSectionSwitch() {
+  const section = appsSectionStore.use((current) => current)
+  return (
+    <SegmentedControl
+      aria-label="Apps or widgets"
+      data-apps-section={section}
+      selectedKeys={[section]}
+      onSelectionChange={(keys) => {
+        const picked = SECTIONS.find((choice) => keys.has(choice.id))
+        if (picked !== undefined) appsSectionStore.set(picked.id)
+      }}
+    >
+      {SECTIONS.map((choice) => (
+        <SegmentedControlItem key={choice.id} data-apps-section-item={choice.id} id={choice.id}>
+          {choice.label}
+        </SegmentedControlItem>
+      ))}
+    </SegmentedControl>
+  )
+}
 
 function AppRow({ app, place, selected, onPick }: { app: App; place: PlaceId; selected: boolean; onPick?: () => void }) {
   return (
@@ -133,19 +162,30 @@ export function NewAppButton({ onPick }: { onPick?: () => void }) {
 export default function AppsPanel() {
   const places = placesStore.use((state) => state.places)
   const connected = useMemo(() => places.filter(isConnected), [places])
+  const section = appsSectionStore.use((current) => current)
   useAppsLive(connected.map((snapshot) => snapshot.place))
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-apps-panel="">
-      <header className="flex h-10 shrink-0 items-center justify-between ps-4 pe-3">
-        <span className="text-body-2-medium text-text-secondary">Apps</span>
-        <NewAppButton />
+      <header className="flex h-10 shrink-0 items-center justify-between ps-2 pe-3">
+        <AppsSectionSwitch />
+        {section === "apps" ? <NewAppButton /> : null}
       </header>
-      <div className="shrink-0 px-[7px] pb-1.5">
-        <AppsSearch />
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-[7px] pb-1">
-        <AppsList places={connected} />
-      </div>
+      {section === "apps" ? (
+        <>
+          <div className="shrink-0 px-[7px] pb-1.5">
+            <AppsSearch />
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto px-[7px] pb-1">
+            <AppsList places={connected} />
+          </div>
+        </>
+      ) : (
+        <div className="min-h-0 flex-1 overflow-y-auto px-[7px] pb-1">
+          <Suspense fallback={null}>
+            <WidgetsList places={connected} />
+          </Suspense>
+        </div>
+      )}
     </div>
   )
 }

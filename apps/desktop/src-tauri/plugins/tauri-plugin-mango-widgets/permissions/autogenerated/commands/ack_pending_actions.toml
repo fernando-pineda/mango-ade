@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-ack-pending-actions"
+description = "Enables the ack_pending_actions command without any pre-configured scope."
+commands.allow = ["ack_pending_actions"]
+
+[[permission]]
+identifier = "deny-ack-pending-actions"
+description = "Denies the ack_pending_actions command without any pre-configured scope."
+commands.deny = ["ack_pending_actions"]

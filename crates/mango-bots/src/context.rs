@@ -67,7 +67,22 @@ props and template) and render it with render_ui kind custom, component (its slu
 matching its props. When a card shape repeats and none fits, save a generic, data-driven one with \
 ui_component_save; the owner can edit, test and turn it off in Settings > Generative UI. A chat \
 message that starts with [Button \"<label>\" in <component>] is the owner pressing that button in \
-a custom component card.";
+a custom component card. Show a Mango Home Screen widget you built with render_ui kind widget and its slug.";
+
+pub(crate) const MANGO_WIDGETS: &str = "Mango Widgets: the owner can put native widgets that \
+you design on their iPhone or iPad Home Screen (small, medium and large; WidgetKit, iOS 17+). Build \
+one when the owner asks for a widget or for something to glance at (a next meeting with a join \
+button, a scoreboard, a countdown, today's metrics, unread email with draft buttons): inspect with \
+widget_list and widget_get, create with widget_create (a declarative JSON spec of stacks, text, \
+live timers, SF Symbol icons, badges, progress, bar charts, sparklines, dot grids, buttons and \
+toggles; the tool description lists every field), change with widget_update, refresh its data with \
+widget_set_data, remove with widget_delete. Buttons and toggles run right on the Home Screen: \
+increment, set_state and toggle_state change its state, open_url opens a link, open_bot opens your \
+chat with a drafted prompt and open_app opens a Mango App. Keep it fresh with a source (app_backend \
+calls a Mango App's Rust backend, http fetches JSON, both every interval_secs >= 60) or with a \
+scheduled task that calls widget_set_data. Design for a glance: big numbers, short labels, the \
+theme colors and the size limits of a Home Screen. After creating or changing one, show it with \
+render_ui kind widget and its slug; the card tells the owner how to add it to the Home Screen.";
 
 pub(crate) const IMAGE_RULE: &str = "Images: when you generate or edit an image and your tool \
 saves it to a file instead of returning it to the chat, call publish_image with its absolute path \
@@ -209,6 +224,7 @@ pub(crate) fn system_prompt(bot: &Bot, private: &Path, generative_ui: bool) -> S
         PROMPT_POLICY
     );
     write!(prompt, "\n\n{MANGO_APPS}").ok();
+    write!(prompt, "\n\n{MANGO_WIDGETS}").ok();
     write!(prompt, "\n\n{IMAGE_RULE}").ok();
     if generative_ui {
         write!(prompt, "\n\n{GENERATIVE_UI_RULE}").ok();
@@ -588,6 +604,7 @@ fn ui_label(component: &UiComponent) -> String {
         UiComponent::Chart { title, .. } => ("chart", title.as_deref()),
         UiComponent::Progress { title, .. } => ("progress", title.as_deref()),
         UiComponent::Custom { name, .. } => ("custom", Some(name.as_str())),
+        UiComponent::Widget { title, .. } => ("widget", Some(title.as_str())),
     };
     match title.map(str::trim).filter(|title| !title.is_empty()) {
         Some(title) => format!("[shown {kind}: {}]", sanitize_display_name(title)),
@@ -1745,6 +1762,7 @@ mod tests {
     fn every_bot_knows_how_to_use_mango_design() {
         let prompt = system_prompt(&ops_bot(""), Path::new("/state/7"), false);
         assert!(prompt.contains(DESIGN_RULE), "{prompt}");
+        assert!(prompt.contains(MANGO_WIDGETS), "{prompt}");
         assert!(prompt.contains("design_mutate_nodes"));
         assert!(prompt.contains("You design in the owner's Design tab with the design_* tools."));
     }
