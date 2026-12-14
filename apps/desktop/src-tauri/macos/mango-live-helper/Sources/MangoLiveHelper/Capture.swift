@@ -212,14 +212,16 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     func displayGeometry() -> JSON {
         let id = display?.displayID ?? CGMainDisplayID()
         let bounds = CGDisplayBounds(id)
-        let pixels = Double(CGDisplayPixelsWide(id))
+        let screen = NSScreen.screens.first {
+            ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == id
+        }
         return [
             "id": Int(id),
             "originX": Double(bounds.origin.x),
             "originY": Double(bounds.origin.y),
             "width": Double(bounds.width),
             "height": Double(bounds.height),
-            "scale": bounds.width > 0 ? max(1.0, pixels / Double(bounds.width)) : 1.0,
+            "scale": Double(screen?.backingScaleFactor ?? 1),
         ]
     }
 
@@ -244,7 +246,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 }
 
-final class Once {
+final class Once: @unchecked Sendable {
     private var continuation: CheckedContinuation<Void, Never>?
     private let lock = NSLock()
 

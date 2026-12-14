@@ -8,7 +8,7 @@ let package = Package(
         .executable(name: "mango-live-helper", targets: ["MangoLiveHelper"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/FluidInference/FluidAudio.git", from: "0.17.7"),
+        .package(url: "https://github.com/FluidInference/FluidAudio.git", from: "0.18.7"),
         .package(url: "https://github.com/argmaxinc/argmax-oss-swift.git", from: "0.9.0"),
     ],
     targets: [

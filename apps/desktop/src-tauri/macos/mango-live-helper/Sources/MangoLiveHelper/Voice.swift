@@ -260,7 +260,8 @@ final class Voice {
             if audio.count > Int(sampleRate * 0.3) {
                 do {
                     if engine == "parakeet_tdt_v3", let parakeet {
-                        text = try await parakeet.transcribe(audio).text
+                        var decoderState = TdtDecoderState.make(decoderLayers: await parakeet.decoderLayerCount)
+                        text = try await parakeet.transcribe(audio, decoderState: &decoderState).text
                     } else if let whisper {
                         let options = DecodingOptions(language: language)
                         text = try await whisper.transcribe(audioArray: audio, decodeOptions: options).map(\.text).joined(separator: " ")
