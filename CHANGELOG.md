@@ -2,6 +2,23 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## v2.7.0 (2026-12-14)
+
+### Features
+
+- **live-control**: Live Control drives the local desktop in real time with Cerebras `qwen-3.8-27b`, escalating one turn to `inkling-2-small` when available after a failed step or a stalled screen; the Live Control workspace (sidebar tab, palette entry, Cmd/Ctrl+Shift+Space) has the command bar, Act and Guide modes, telemetry, timeline and confirmations, and the floating HUD has steering, voice or typing, pause and stop, docking and the confirmation card; as-you-speak dispatch runs only speculative-safe actions before the utterance is final, continuations extend the goal and corrections cancel the in-flight request; the Safety Guard asks before password fields, send, delete, pay or publish actions and Enter in message fields; screen frames stay in memory, are never written to disk and are sent only to Cerebras for planning; on macOS the Swift helper `mango-live-helper` (ScreenCaptureKit, accessibility, overlay and voice) ships inside Mango.app with its resource bundles and adds on-device speech (Parakeet, Apple SpeechAnalyzer or SFSpeechRecognizer, WhisperKit), Guide annotations, takeover on physical input and a double Esc kill switch; Linux runs text-only Act mode on X11 with xdotool and ImageMagick `import`, with pointer-move takeover; the key is read from the vault entry `litellm-cerebras-api-key` and settings live in Settings > Live Control and the `[live_control]` table of `config.toml`; desktop only, with no daemon or VPS involvement (#275)
+- **design**: the Design tab is now a UI journey review canvas instead of the editor: agents publish real light and dark screenshots of built UI as journeys with decision and note nodes, labelled and error edges and collapsible branches (`design_list_journeys`, `design_get_journey`, `design_create_journey`, `design_update_journey`, `design_delete_journey`, `design_list_comments`, `design_reply_comment`, `design_resolve_comment`), with sizes, checksums and layout computed by the daemon; the canvas has inertia, pinch and focal zoom, fit and focus flights, a minimap, a quick-jump palette and a screenshot detail view; Comment pins a numbered note on a frame and Select frames sends one bulk comment or exports PNGs (native folder picker on desktop, share sheet on iOS), and each comment reaches the journey's author agent with the frame screenshots; the old projects, pages, layers, library, versions, Git and Figma tools are removed (Design protocol 2, so desktop, iOS and daemons update together) (#274)
+- **widgets**: agents build native iPhone and iPad Home Screen widgets (small, medium and large, iOS 17+) from a declarative spec with stacks, live timers, SF Symbols, charts, dot grids, buttons and toggles (`widget_list`, `widget_get`, `widget_create`, `widget_update`, `widget_set_data`, `widget_delete`); they render in chat (`render_ui` kind `widget`) and in Apps > Widgets on desktop and mobile, buttons run on the Home Screen through App Intents, `mango://` links open agent chats or Mango Apps, and data refreshes from a Mango App backend, an HTTP source or agent updates with throttled silent pushes; the WidgetKit extension is opt-in with `IOS_WIDGETS=1` (see `docs/ios-widgets.md`) (new Widgets protocol family 13, Bots protocol 23, so desktop, iOS and daemons update together) (#272)
+- **sidebar**: a Keep awake button in the desktop sidebar footer keeps the machine awake with the lid closed and on battery: `caffeinate` plus `pmset -a disablesleep 1` on macOS (one admin prompt installs a narrow sudoers rule the first time) and `systemd-inhibit` on Linux; sleep is restored on toggle off, app exit, a crash (watchdog) or the next start after a reboot, and the setting is independent of the automatic keep-alive while agents reply (#270)
+- **tasks**: the Tasks board shows the agents, Kanban cards and scheduled tasks of every connected machine together, each tagged with its machine; the machine switcher is gone, every action goes to the item's own machine, and New task picks the machine (#273)
+- **secret**: `mango secret rm <name>...` (alias `delete`) deletes vault entries; the owner and bots may delete, worker sessions are refused (#271)
+- **bots**: the agent model menu has a search box, a "No matching models" state and two-line model names (#269)
+
+### Fixes
+
+- **bots**: OpenCode agents list every provider's models: agent processes now inherit `AWS_*` and `OPENCODE_*` variables, so Amazon Bedrock models appear next to the `opencode` ones (#269)
+- **bots**: the OpenCode install command points at `curl -fsSL https://opencode.ai/v2/install | bash` (#268)
+
 ## v2.6.1 (2026-12-13)
 
 ### Features

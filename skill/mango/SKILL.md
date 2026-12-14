@@ -35,6 +35,7 @@ mango layout split right|down <s>
 mango secret ls [--json]
 mango secret run --env VAR=<name> [--env VAR=<name>]... -- <command>...
 mango secret fill <name>
+mango secret rm <name>...
 mango browser open [--profile <p>] <url>
 mango computer screenshot <file.png>
 mango computer click [--right|--middle|--double|--triple] [--modifiers <m>] [<x> <y>]
@@ -59,6 +60,7 @@ mango computer scroll up|down|left|right [--amount <n>] [--modifiers <m>] [<x> <
 - `secret ls` lists vault entries (name, user, note), never passwords.
 - `secret run` runs the command with each password in the named variable. The value never prints and never enters your context; do not echo or log it.
 - `secret fill` types the entry's user, Tab, and password into your display, where the focused field is. It does not press Enter.
+- `secret rm` (alias `delete`) deletes vault entries in order and stops at the first unknown name. Only the owner and bots may delete; inside a worker terminal session the vault refuses with `only the owner may edit the vault`.
 
 ## Display (Linux host, or a Mac)
 
@@ -138,6 +140,7 @@ When **Generative UI** is on for a machine in the desktop app's Settings > Gener
 | `places_map` | `places` (required): `{ name, lat, lng, address, category, rating, description, url, photo }`; `title` |
 | `questionnaire` | `questions` (required, 1 to 10): `{ id, question, select: "single" \| "multiple", options: [{ value, label, description }], other }`; `title` |
 | `custom` | `component` (required): the slug of a saved custom component; `data`: values for its props |
+| `widget` | `slug` (required): a Mango Home Screen widget (see Mango Widgets); `size`: `small`, `medium` or `large` |
 
 `tone` is `neutral`, `info`, `success`, `warning` or `danger`. `sky` is `sunny`, `cloudy`, `rain`, `snow`, `storm` or `fog`; a day's `condition` also allows `partly-cloudy`. Media `src` and place `photo` are absolute local file paths on the bot's machine or http(s) URLs. Local images (png, jpeg, gif, webp, svg) and videos (mp4, webm, mov, mkv, ogv) up to 12 MiB are copied into the chat, so the owner sees them on every device. A card holds at most 24 items and 128 KiB. When the owner completes a questionnaire, their answers arrive as their next chat message: wait for it instead of guessing.
 
@@ -217,53 +220,39 @@ Theme: Mango injects CSS variables on `:root` and keeps them in sync with light 
 app_create {"slug":"water-log","name":"Water log","icon":"💧","html":"<main><h1>Water</h1><button id=add>+1 glass</button><p id=n></p></main><style>button{background:var(--mango-accent);color:var(--mango-accent-text);border:0;border-radius:var(--mango-radius);padding:8px 14px}</style><script>const show=async()=>{n.textContent=(await mango.storage.get('glasses'))??0};add.onclick=async()=>{await mango.storage.set('glasses',((await mango.storage.get('glasses'))??0)+1);show()};show()</script>"}
 ```
 
+## Mango Widgets (bots)
+
+Bots build native iPhone and iPad Home Screen widgets (WidgetKit, iOS 17+, small, medium and large) that also show live in chat and in the Widgets section of the **Apps** tab on desktop and mobile. A widget is a declarative JSON spec stored by the daemon of the bot's machine; it never runs code. Bots manage them with MCP tools:
+
+| tool | does |
+|---|---|
+| `widget_list`, `widget_get` | widgets on this machine, and one widget's full spec with data, state, revision and last refresh |
+| `widget_create` | `slug` and `spec`: `title`, `layout` (a node tree of stacks, grids, text, live timers, SF Symbol icons, badges, progress, bar charts, sparklines, dot grids, buttons and toggles), optional `supported_sizes`, `layouts` per size, `theme`, `data`, `state`, `source` and `url`; the tool description lists every field |
+| `widget_update` | `patch` replaces top-level spec fields; `null` removes an optional one |
+| `widget_set_data` | replaces `data`, or merges its top-level keys with `merge: true`; use it from scheduled tasks |
+| `widget_delete` | removes a widget; its Home Screen copies show a placeholder |
+
+Strings bind `{{data.x}}`, `{{state.x}}` and, inside `repeat`, `{{item.x}}` and `{{index}}`. Buttons and toggles run on the Home Screen: `increment`, `set_state`, `toggle_state`, `open_url`, `open_bot` (opens your chat with a drafted prompt), `open_app` (opens a Mango App) and `refresh`. A `source` keeps data fresh every `interval_secs` (60 or more): `app_backend` calls a Mango App's Rust backend, `http` fetches JSON (`vault_headers` need https or loopback). Limits: 200 nodes, 12 levels, 64 KiB layout, 256 KiB data and state, 100 widgets. After creating or changing a widget, show it with `render_ui {"kind":"widget","slug":"<slug>"}` (optional `size`).
+
 ## Mango Design
 
-Mango Design is the **Design** tab (Agents | Tasks | Apps | Design) of the desktop and mobile app: an infinite canvas per design project. A project holds an ordered list of pages; each page holds frames (artboards: Desktop 1440x900, Tablet 768x1024, Mobile 390x844 or custom) and their layers. Projects, pages, library components, image assets and versions live on the daemon of each machine, so every device and every agent sees the same designs. Use it whenever the owner asks for a design, mockup, wireframe or screen layout, or for a change to one.
+Mango Design is the **Design** tab (Agents | Tasks | Apps | Design) of the desktop and mobile app: an interactive review canvas of UI journeys, not a drawing editor. A journey connects real screenshots of built UI (light and dark captures of each screen) with decision and note nodes, labelled and error edges, and collapsible branches for alternate states. Journeys, captures and review comments live on the daemon of each machine, so every device and agent sees the same canvas. Use it when the owner asks you to show or review UI you built, or to map a user flow: capture the real app (both themes when it has them; never redraw, generate or invert screens) and publish it.
 
 Both MCP servers (`mango mcp` for sessions and the bot tools) expose the `design_*` tools:
 
 | tool | does |
 |---|---|
-| `design_list_projects`, `design_get_project` | projects, and one project with every page summary |
-| `design_create_project`, `design_update_project` | create (starts with Page 1 holding a Desktop frame with node id `desktop`), rename, set the default breakpoint, canvas theme or design `tokens` (a merge patch on `{colors, spacing, radii, typography, shadows}`) |
-| `design_list_pages` | page summaries with `query`, `offset`, `limit` |
-| `design_get_page` | a page's nodes; `detail: "outline"` returns only ids, names, kinds and geometry |
-| `design_create_page`, `design_update_page`, `design_delete_page` | add (placed next to the other pages), rename or reorder, delete (an automatic version is saved first) |
-| `design_mutate_nodes` | one all-or-nothing batch of `insert`, `update`, `delete` and `move` ops |
-| `design_list_library`, `design_save_component` | reusable components; insert one as `{"kind":"instance","component":<id>}` |
-| `design_list_assets`, `design_add_asset` | PNG, JPEG, GIF, WebP or SVG images up to 12 MiB from an absolute path; show one as `{"kind":"image","asset":<id>}` |
-| `design_list_versions`, `design_create_version`, `design_restore_version` | versions of all pages and the library; a restore saves the current state first |
-| `design_repo_status` | the Git repository linked to a project (path, code folder, branch, branches, unpushed commits, changed files with `+N -M` line counts), or `null` |
+| `design_list_journeys`, `design_get_journey` | journeys with author and open comment count, and one journey with its screens, nodes, edges and branches |
+| `design_create_journey` | `title`, `screens` (key -> `{title, light, dark, platform}` with absolute PNG, JPEG or WebP capture paths up to 12 MiB), ordered main-path `nodes` (`kind: screen\|decision\|text`, `nextLabel` labels the edge to the next node) and optional `edges` and `branches`; sizes, checksums and layout are computed, and you become the author |
+| `design_update_journey` | re-captured or new `screens` merge by key (`removeScreens` drops keys), optionally a new main path or branches; the layout is recomputed |
+| `design_delete_journey` | removes a journey, its comments and captures no other journey uses |
+| `design_list_comments`, `design_reply_comment`, `design_resolve_comment` | the owner's review comments (`status` `open`, `resolved` or `all`), a reply, and resolving (or reopening with `resolved: false`) |
 
-Nodes are a flat list in z-order; `parent` links build the layer tree. Top-level nodes use canvas coordinates, children are relative to their parent. A node is `{id, parent, name, kind, x, y, width, height, visible, locked, style: {fill, stroke: {color, width}, radius, opacity}}` plus the settings of its kind: `frame: {breakpoint, clip}` for frames, `layout: {direction: row|column, gap, padding: [t, r, b, l], align, justify, wrap}` for frames and groups that lay out their children, `text: {content, fontSize, fontWeight, lineHeight, align}`, `code: {language: html|jsx, source}` (HTML renders without scripts or network), `component` or `asset`. Colors are CSS colors or theme tokens such as `var(--color-background-primary-default)`, `var(--color-text-primary)` and `var(--color-accent-500)`; tokens follow the canvas Light/Dark preview.
-
-Phase 2 node features (full format in the `design_mutate_nodes` schema):
-
-- `layout.mode`: `flex` (default), `grid` (`columns`/`rows` as a count or CSS track list, `autoFlow`, `rowGap`, `columnGap`, children set `gridItem: {colSpan, rowSpan}`) or `masonry` (`columns` 2..12, children placed in the shortest column by height).
-- `style`: gradient `fill` (`linear-gradient(...)`, `radial-gradient(...)`), `stroke.style` (`solid|dashed|dotted`), `corners: [tl, tr, br, bl]`, `shadows` (up to 8), `blur`, `backdropBlur`, `blendMode`.
-- `text`: `fontSizeUnit` (`px|rem|em|%|ch`), `lineHeightUnit`, `letterSpacing` + unit, `fontFamily`, `align: justify`, `transform`, `decoration`.
-- Project tokens become CSS variables `--ds-color-<name>`, `--ds-space-<name>`, `--ds-radius-<name>`, `--ds-shadow-<name>` and `--ds-font-<name>-family|size|weight|line-height`; `bindings: {gap|padding|radius|fontSize|...: <token>}` ties a property to a token.
-- `kind: "vector"` with `vector: {viewBox, paths: [{id, closed, points: [{x, y, inHandle, outHandle, pointType}]}], fillRule, strokeLinecap, strokeLinejoin, strokeDasharray}`.
-- `shader: {preset: glass|liquid_glass|aurora|mesh_gradient|grain|custom, refract, depth, chroma, frost, tint, opacity, speed, fragmentSource, uniforms}` (custom GLSL ES 1.00, one shared WebGL context, CSS fallback).
-- `motion: {preset, trigger: mount|hover|click|loop, durationMs, delayMs, iterations, direction, easing (incl. `bouncy`, `spring` with `overshoot`), opacity|scale|translateX|translateY|rotate|blur|svgDraw: [from, to]}`; the owner plays and scrubs it in the Motion tab.
-
-Phase 3 (Agent panel, Git and export):
-
-- The Design tab's inspector has an **Agent** tab that chats with a persistent agent. Every turn sent from there attaches `design-context.md`: project, active page, selected layers (ids, names, kinds, sizes), the active design system and the enabled skills. Act on that selection with `design_mutate_nodes`; the canvas updates live without moving the owner's camera.
-- Project settings carry `designSystem` (the preset id applied to the tokens) and `skills: {enabled: [ids], custom: [{id, name, body}]}`; follow enabled skills when you design.
-- The owner links a Git repository and a code folder per project, syncs pages to React + Tailwind `.tsx` files there, imports `.tsx`/`.jsx` pages, switches or creates branches, commits, pushes and opens pull requests from the Design top bar. Agents read the state with `design_repo_status`; repository writes are owner-only.
-- PNG, SVG, TSX and Figma (SVG + clipboard) export, and Figma paste or REST JSON import, run in the desktop app.
-
-`update` takes `set`, a JSON merge patch on the node (`null` clears a field); change the parent with `move`. Pass `expected_revision` to fail instead of overwriting edits made meanwhile. Edits appear live in the owner's open Design tab. The daemon saves automatic versions every 30 minutes of editing, before the first agent edit after the owner's, before page deletions and before restores. Only the owner deletes whole projects.
+The owner reviews a journey with two tools: **Comment** drops a numbered pin on a frame (frame id, x/y percent and theme) and **Select frames** sends one bulk comment for several frames or exports them as PNG. Each comment reaches the journey's author agent as a message with the frame screenshots. Act on it: change the real UI, re-capture the changed screens, call `design_update_journey`, then reply or resolve the comment. The daemon refuses an agent acting as another agent.
 
 ```
-design_create_project {"name":"Pricing page"}
-design_mutate_nodes {"project":3,"page":7,"ops":[
-  {"op":"insert","node":{"id":"title","parent":"desktop","kind":"text","x":120,"y":96,"width":800,"height":64,"text":{"content":"Simple pricing","fontSize":48,"fontWeight":700},"style":{"fill":"var(--color-text-primary)"}}},
-  {"op":"insert","node":{"id":"card","parent":"desktop","kind":"frame","x":120,"y":200,"width":360,"height":420,"frame":{"breakpoint":"custom"},"style":{"fill":"var(--color-background-secondary-default)","radius":24},"layout":{"direction":"column","gap":16,"padding":[32,32,32,32]}}},
-  {"op":"update","id":"desktop","set":{"style":{"fill":"var(--color-background-primary-default)"}}}
-]}
+design_create_journey {"title":"Sign in","platform":"mobile","screens":{"login":{"title":"Login","light":"/tmp/shots/login-light.png","dark":"/tmp/shots/login-dark.png"},"home":{"title":"Home","light":"/tmp/shots/home-light.png","dark":"/tmp/shots/home-dark.png"}},"nodes":[{"id":"login","screen":"login","title":"Login","nextLabel":"Sign in"},{"id":"home","screen":"home","title":"Home"}]}
+design_resolve_comment {"journey":4,"comment":2,"reply":"Raised the button contrast and re-captured both themes."}
 ```
 
 ## Exit codes
