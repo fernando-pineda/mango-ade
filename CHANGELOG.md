@@ -2,6 +2,23 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## v2.6.0 (2026-12-13)
+
+### Features
+
+- **design**: code layers whose source is a single `<svg>` render inline and transparent through an allowlist sanitizer, with ids prefixed per mount and SMIL paused on the canvas, and are included in PNG and SVG export, so icons no longer show as white squares (#265)
+- **design**: HTML code layers run in an `allow-scripts`-only sandbox served by the new `mangodesign:` scheme with its own CSP; the frame gets the bundled `@tailwindcss/browser` runtime, Lucide (loaded only when used), the project `--ds-*` tokens, the app theme variables, the light/dark class and the vetted CDNs, and the Play preview is interactive (#265)
+- **design**: up to 64 live code frames, granted by viewport priority and started 8 per frame; a frame waiting for a slot shows a neutral surface instead of raw source; the code size limit is now 256 KiB (older daemons keep rejecting code over 100 000 bytes until updated) (#265)
+- **design**: agent rules, the node format, `design-context.md` and the inspector describe the HTML, Tailwind and Lucide runtime (#265)
+
+### Fixes
+
+- **design**: culling returns pages in a stable order, so panning no longer reorders pages and reloads their frames; screens are detailed from about 32 px on screen and stay detailed down to 24 px once shown, crowded overviews (more than 16 pages) load at most 4 new pages per frame, and a page that falls back to a placeholder shows a skeleton instead of a white slab (#265)
+- **design**: wheel, pan and pinch fold into one camera update per frame, the 180 ms `will-change` toggle is gone and the zoom label no longer re-renders React on every tick (#265)
+- **design**: a resize in progress keeps the frame under the pointer when a store update lands mid-gesture (#265)
+- **design**: frame labels are sized to the frame (the name gets priority, the badge hides under 220 px and Play under 130 px) and sit 6 px above the resize handles (#265)
+- **design**: library and asset inserts go into the screen under the viewport center on any loaded page, falling back to the active page's screen; each token category has its own placeholder and dark mode labels have better contrast; the agent choice is saved per project and defaults to the agent named like the project (#265)
+
 ## v2.5.4 (2026-12-13)
 
 ### Features
