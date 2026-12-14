@@ -1,5 +1,11 @@
+import { Dialog } from "@base-ui/react/dialog"
 import { renderToStaticMarkup } from "react-dom/server"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+
+vi.mock("./user-message", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./user-message")>()),
+  useCopied: vi.fn((): { copied: boolean; copy: () => void } => ({ copied: false, copy: () => undefined })),
+}))
 
 vi.mock("./ipc", () => ({
   botAttachment: vi.fn(),
@@ -13,10 +19,11 @@ import { applyGeneration, applyGenerationRemoved, chatsStore, EMPTY_CHAT } from 
 import { imageFileName, regeneratePrompt } from "./generation-actions"
 import { dropFromGallery, galleriesStore, loadGallery, upsertGallery } from "./generations"
 import { ImageGenerationFrame } from "./image-generation-frame"
-import { ImageLightboxContent } from "./image-generation-ui"
+import { ImageLightboxContent, ImageLightboxHeader, promptToCopy } from "./image-generation-ui"
 import { capabilityNote, distribute, ImageGallery } from "./image-gallery"
 import { botGallery, rateBotGeneration, type GenerationDto, type MessageDto, type Provider } from "./ipc"
 import { botKey } from "./store"
+import { useCopied } from "./user-message"
 
 const PLACE = "host"
 const OWNER = { place: PLACE, bot: 1 }
@@ -151,10 +158,48 @@ describe("ImageGenerationFrame", () => {
 })
 
 describe("ImageLightboxContent", () => {
-  it("keeps the image at its full aspect-ratio size while the prompt scrolls beneath it", () => {
-    const html = renderToStaticMarkup(<ImageLightboxContent generation={generation(1, { prompt: "a lighthouse ".repeat(200) })} owner={OWNER} />)
+  const long = generation(1, { prompt: "a lighthouse ".repeat(200), revisedPrompt: "a revised lighthouse ".repeat(50) })
+
+  it("keeps the image at its full aspect-ratio size without showing the prompt", () => {
+    const html = renderToStaticMarkup(<ImageLightboxContent generation={long} owner={OWNER} />)
     expect(html).toMatch(/<div class="[^"]*\bshrink-0\b[^"]*" style="aspect-ratio:0.5;/)
     expect(html).toMatch(/<div class="[^"]*\boverflow-y-auto\b[^"]*" data-generation-lightbox="">/)
+    expect(html).not.toMatch(/<p[\s>]/)
+    expect(html).not.toContain("Revised:")
+  })
+
+  it("keeps the other actions at the bottom without a second copy prompt button", () => {
+    const html = renderToStaticMarkup(<ImageLightboxContent deletable generation={long} owner={OWNER} />)
+    for (const label of ["Good image", "Bad image", "Download", "Regenerate", "Delete"]) expect(html).toContain(`aria-label="${label}"`)
+    expect(html).not.toContain("Copy prompt")
+  })
+})
+
+describe("ImageLightboxHeader", () => {
+  it("shows a Copy prompt button next to the close button when there is a prompt", () => {
+    const html = renderToStaticMarkup(<Dialog.Root open><ImageLightboxHeader generation={generation(1)} /></Dialog.Root>)
+    expect(html).toMatch(/<h2[^>]*>Image<\/h2>/)
+    expect(html).toMatch(/<button[^>]*>.*Copy prompt<\/span><\/button>/)
+    expect(html).toContain('aria-label="Close"')
+  })
+
+  it("omits Copy prompt when the prompt is empty", () => {
+    const html = renderToStaticMarkup(<Dialog.Root open><ImageLightboxHeader generation={generation(1, { prompt: "" })} /></Dialog.Root>)
+    expect(html).not.toContain("Copy prompt")
+    expect(html).toContain('aria-label="Close"')
+  })
+
+  it("copies the revised prompt when there is one and the prompt otherwise", () => {
+    expect(promptToCopy(generation(1, { revisedPrompt: "a revised apple" }))).toBe("a revised apple")
+    expect(promptToCopy(generation(1))).toBe("a red apple 1")
+    vi.mocked(useCopied).mockClear()
+    renderToStaticMarkup(<Dialog.Root open><ImageLightboxHeader generation={generation(1, { revisedPrompt: "a revised apple" })} /></Dialog.Root>)
+    expect(useCopied).toHaveBeenCalledWith("a revised apple")
+  })
+
+  it("flips to Copied once the prompt is on the clipboard", () => {
+    vi.mocked(useCopied).mockReturnValueOnce({ copied: true, copy: () => undefined })
+    expect(renderToStaticMarkup(<Dialog.Root open><ImageLightboxHeader generation={generation(1)} /></Dialog.Root>)).toContain("Copied")
   })
 })
 
