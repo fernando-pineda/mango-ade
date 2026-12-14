@@ -140,7 +140,10 @@ pub fn run() -> Result<(), tauri::Error> {
             app.manage(Attachments::default());
             app.manage(Viewers::default());
             app.manage(design::Watches::default());
-            app.manage(KeepAlive::default());
+            let keep_alive = KeepAlive::default();
+            let stale = keep_alive.clone();
+            tauri::async_runtime::spawn_blocking(move || stale.restore_stale_keep_awake());
+            app.manage(keep_alive);
             app.manage(apps::AppWatchers::default());
             app.manage(apps::AppFrames::default());
             notifications::install(app.handle());
@@ -215,6 +218,8 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::vault_copy,
             commands::zoom,
             commands::zoom_level,
+            commands::keep_awake_status,
+            commands::keep_awake_set,
             commands::settings,
             commands::local_daemon_issue,
             commands::notification_permission_status,
@@ -307,5 +312,13 @@ pub fn run() -> Result<(), tauri::Error> {
             apps::app_frame_open,
             apps::app_frame_close,
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())?
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event
+                && let Some(keep_alive) = app.try_state::<KeepAlive>()
+            {
+                keep_alive.shutdown_manual_keep_awake();
+            }
+        });
+    Ok(())
 }

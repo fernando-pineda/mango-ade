@@ -142,5 +142,8 @@ describe("mobile drawer multi-host", () => {
     expect(order.every((index) => index >= 0)).toBe(true)
     expect(footer.indexOf('aria-label="Machines"')).toBeGreaterThan(order[1] ?? Infinity)
     expect(footer).toContain('data-footer-machines="bg-emerald-400"')
+    expect(footer).toContain("grid-cols-3")
+    expect(footer).not.toContain("grid-cols-4")
+    expect(footer).not.toContain('aria-label="Keep awake"')
   })
 })

@@ -16,6 +16,7 @@ import { cx } from "@/utils/cx"
 import { ModsMachines } from "@/mods/machines"
 import { requestClose } from "@/state/close-confirmation"
 import { draggedSession } from "@/state/drag"
+import { keepAwakeStore, loadKeepAwake, toggleKeepAwake } from "@/state/keep-awake"
 import { hasDisplay, placesStore, type SessionEntry, type SessionKey } from "@/state/places"
 import { toggleView, viewStore } from "@/state/view"
 import { openSession, openTab, placeSession, toggleCollapsed, togglePin, workspaceStore } from "@/state/workspace"
@@ -134,12 +135,20 @@ export function AgentsSidebar() {
 
 function SidebarFooter() {
   const places = placesStore.use((state) => state.places)
+  const keepAwake = keepAwakeStore.use((state) => state)
+  useEffect(() => {
+    void loadKeepAwake()
+  }, [])
   return (
     <SidebarFooterNav
+      keepAwake={keepAwake}
       machines={<ModsMachines places={places} />}
       places={places}
       onSelect={(view) => {
         toggleView(view)
+      }}
+      onToggleKeepAwake={() => {
+        void toggleKeepAwake()
       }}
     />
   )
