@@ -42,6 +42,7 @@ use crate::providers::{self, ProviderSpec};
 use crate::runners::{Runner, Runners};
 use crate::schedule::{self, Due};
 use crate::store::Store;
+use crate::tui_model;
 use crate::web_search;
 
 const DATABASE: &str = "bots.sqlite3";
@@ -5444,9 +5445,20 @@ impl<H: Host> Shared<H> {
         };
         let home = self.owner_home().await;
         let cwd = resolve_agent_cwd(spec.cwd, default_cwd.as_deref(), home.as_deref())?;
-        let mut command = Vec::with_capacity(1 + spec.args.len());
+        let args = match tui_model::find_model(program, &spec.args)? {
+            Some(flag) => {
+                self.ensure_worker_capacity(bot).await?;
+                let binary = providers::find_program(program, path_of(&env))
+                    .ok_or_else(|| format!("{program} is not on the login shell PATH"))?;
+                let session =
+                    tui_model::create_session(&binary, &spec.args, &flag, &cwd, &env).await?;
+                tui_model::with_session(spec.args, &flag, &session)
+            }
+            None => spec.args,
+        };
+        let mut command = Vec::with_capacity(1 + args.len());
         command.push(program.to_owned());
-        command.extend(spec.args);
+        command.extend(args);
         let trust = spec.trust.unwrap_or(true);
         let gh_user = spec
             .gh_user
@@ -5523,7 +5535,7 @@ impl<H: Host> Shared<H> {
             .map_err(BotsError::Refused)
     }
 
-    async fn spawn_worker(&self, bot: BotId, worker: NewWorker) -> Result<SessionInfo, String> {
+    async fn ensure_worker_capacity(&self, bot: BotId) -> Result<(), String> {
         let live = self
             .workers(bot)
             .await?
@@ -5536,6 +5548,11 @@ impl<H: Host> Shared<H> {
                 bot.0, self.config.max_workers
             ));
         }
+        Ok(())
+    }
+
+    async fn spawn_worker(&self, bot: BotId, worker: NewWorker) -> Result<SessionInfo, String> {
+        self.ensure_worker_capacity(bot).await?;
         self.host.create_agent(bot, worker).await
     }
 
