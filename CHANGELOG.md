@@ -13,7 +13,7 @@ All notable changes to Mango ADE are documented in this file.
 
 ### Fixes
 
-- **design**: culling returns pages in a stable order, so panning no longer reorders pages and reloads their frames; screens stay detailed down to about 32 px on screen with 24 px hysteresis, crowded overviews (more than 16 pages) load at most 4 new pages per frame, and a page that falls back to a placeholder shows a skeleton instead of a white slab (#265)
+- **design**: culling returns pages in a stable order, so panning no longer reorders pages and reloads their frames; screens are detailed from about 32 px on screen and stay detailed down to 24 px once shown, crowded overviews (more than 16 pages) load at most 4 new pages per frame, and a page that falls back to a placeholder shows a skeleton instead of a white slab (#265)
 - **design**: wheel, pan and pinch fold into one camera update per frame, the 180 ms `will-change` toggle is gone and the zoom label no longer re-renders React on every tick (#265)
 - **design**: a resize in progress keeps the frame under the pointer when a store update lands mid-gesture (#265)
 - **design**: frame labels are sized to the frame (the name gets priority, the badge hides under 220 px and Play under 130 px) and sit 6 px above the resize handles (#265)
