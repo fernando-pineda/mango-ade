@@ -4,16 +4,20 @@ import type { ActionDto, OutcomeDto, PartDto } from "./ipc"
 import {
   brandOf,
   groupParts,
+  inlineView,
   parseWebSources,
   runningTitle,
+  shellCommand,
   stackSummary,
   type StackPart,
   taskRevealed,
   taskView,
+  toolExpandable,
   toolState,
   webQuery,
   webSearchRevealed,
   webSearchView,
+  webSources,
   webToolKind,
   webUrl,
 } from "./tool-parts"
@@ -291,5 +295,70 @@ describe("runningTitle", () => {
     expect(runningTitle({ name: "web_fetch", url: "https://a.dev" })).toBe("Fetching a page")
     expect(runningTitle(call("read_file", {}))).toBe("Running read_file")
     expect(runningTitle({ name: "prompt_agent", agent: 4, text: "go" })).toBe("Prompting worker 4")
+  })
+})
+
+describe("inlineView", () => {
+  it.each<[string, ActionDto, string, string]>([
+    ["bash command", call("bash", { command: "ls -la\npwd" }), "Shell", "ls -la"],
+    ["prefixed shell", call("mcp__desk__run_command", { cmd: ["git", "status"] }), "Shell", "git status"],
+    ["read files", call("read_multiple_files", { paths: ["/a/src/surfaces.rs", "/a/src/recipes.rs"] }), "Read", "surfaces.rs, recipes.rs"],
+    ["read one", call("read_file", { file_path: "/repo/src/main.rs" }), "Read", "main.rs"],
+    ["edit", call("replace_file_content", { TargetFile: "x", target_file: "/repo/a.ts" }), "Edit", "a.ts"],
+    ["write", call("write_file", { path: "/repo/b.ts", content: "..." }), "Write", "b.ts"],
+    ["search call", call("web_search_exa", { query: "boardui" }), "Search web", "boardui"],
+    ["search action", { name: "web_search", query: "mango", max_results: 3 }, "Search web", "mango"],
+    ["generic", call("mcp__github__list_issues", { repo: "mango", state: "open" }), "List issues", "repo: mango, state: open"],
+    ["generic without args", call("ping", {}), "Ping", "{}"],
+    ["agents", { name: "agents" }, "List agents", ""],
+    ["create agent", { name: "create_agent", agent_name: "fixer", program: "claude", args: [], cwd: null, parent: null, prompt: null }, "Start agent", "fixer"],
+    ["prompt", { name: "prompt_agent", agent: 4, text: "run tests\nnow" }, "Prompt", "worker 4 · run tests"],
+    ["read agent", { name: "read_agent", agent: 4, lines: 50 }, "Read", "worker 4"],
+    ["wait", { name: "wait_agent", agent: 4, seconds: 5 }, "Wait", "worker 4 · 5 s"],
+    ["remember", { name: "remember", text: "likes tea" }, "Remember", "likes tea"],
+    ["forget", { name: "forget", number: 3 }, "Forget", "memory 3"],
+    ["browser open", { name: "browser_open", url: "https://a.dev" }, "Open", "https://a.dev"],
+    ["screenshot", { name: "screenshot" }, "Screenshot", ""],
+    ["computer", { name: "computer", summary: "click Save" }, "Computer", "click Save"],
+    ["message", { name: "message_bot", target: "Ada", text: "hi" }, "Message", "Ada · hi"],
+  ])("maps %s", (_name, action, verb, detail) => {
+    expect(inlineView(action)).toMatchObject({ verb, detail, href: null })
+  })
+
+  it("links a fetched web URL and leaves other schemes as text", () => {
+    expect(inlineView({ name: "web_fetch", url: "https://arxiv.org/abs/2409.07429" })).toEqual({ verb: "Fetch", detail: "https://arxiv.org/abs/2409.07429", href: "https://arxiv.org/abs/2409.07429" })
+    expect(inlineView(call("web_fetch_exa", { urls: ["https://a.dev/x"] })).href).toBe("https://a.dev/x")
+    expect(inlineView({ name: "web_fetch", url: "javascript:alert(1)" }).href).toBeNull()
+    expect(inlineView(call("web_fetch_exa", { urls: ["https://a.dev/x", "https://b.dev/y"] })).href).toBeNull()
+  })
+
+  it("clips a very long detail before it reaches the DOM", () => {
+    expect(inlineView(call("bash", { command: "x".repeat(900) })).detail).toHaveLength(300)
+  })
+})
+
+describe("shellCommand", () => {
+  it("unwraps the command of a shell tool and ignores other tools", () => {
+    expect(shellCommand(call("bash", { command: "echo hi\nls", cwd: "/tmp" }))).toBe("echo hi\nls")
+    expect(shellCommand(call("read_file", { path: "/a" }))).toBeNull()
+    expect(shellCommand(call("bash", { other: 1 }))).toBeNull()
+  })
+})
+
+describe("toolExpandable", () => {
+  it("needs an input or an outcome to reveal", () => {
+    expect(toolExpandable({ name: "agents" }, null)).toBe(false)
+    expect(toolExpandable({ name: "agents" }, text("ok"))).toBe(true)
+    expect(toolExpandable(call("bash", { command: "ls" }), null)).toBe(true)
+  })
+})
+
+describe("webSources", () => {
+  it("parses links for searches only, so a fetched page keeps its output", () => {
+    const out = text("Title: A\nURL: https://a.dev/x")
+    expect(webSources({ name: "web_search", query: "q", max_results: 1 }, out)).toHaveLength(1)
+    expect(webSources({ name: "web_fetch", url: "https://a.dev" }, out)).toEqual([])
+    expect(webSources(call("bash", { command: "ls" }), out)).toEqual([])
+    expect(webSources({ name: "web_search", query: "q", max_results: 1 }, { type: "failed", reason: "x" })).toEqual([])
   })
 })

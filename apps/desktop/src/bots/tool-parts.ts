@@ -30,9 +30,16 @@ type Args = Readonly<Record<string, unknown>>
 type Glyph = ComponentType<{ className?: string }>
 
 const SUMMARY_LIMIT = 140
+const INLINE_LIMIT = 300
 const CHIP_LIMIT = 4
 const SEARCH_TOOL = /^(web_?search|search_web)(_|$)/
 const FETCH_TOOL = /^(web_?fetch|fetch_web)(_|$)/
+const SHELL_TOOL = /^(bash|shell|sh|exec|exec_command|execute|execute_bash|execute_command|run_bash|run_command|run_shell_command|run_terminal_cmd|shell_command|terminal)$/
+const READ_TOOL = /^(read|read_file|read_files|read_text_file|read_multiple_files|view|view_file|open_file)$/
+const EDIT_TOOL = /^(edit|edit_file|multi_edit|multiedit|replace_file_content|str_replace|str_replace_editor|apply_patch|update_file)$/
+const WRITE_TOOL = /^(write|write_file|create_file|write_to_file)$/
+const COMMAND_KEYS = ["command", "cmd", "script", "shell_command"]
+const FILE_KEY = /(^|_)(path|paths|file|files|filename|file_name)$/
 const QUERY_KEYS = ["query", "q", "search_query", "queries"]
 const URL_KEYS = ["url", "urls", "uri", "link"]
 const PATH_KEY = /(^|_)(path|paths|file|files|dir|cwd|folder)$/
@@ -124,6 +131,10 @@ export function toolInput(action: ActionDto): string {
     case "tool_call":
       return action.input
   }
+}
+
+export function toolExpandable(action: ActionDto, outcome: OutcomeDto | null): boolean {
+  return toolInput(action) !== "" || outcome !== null
 }
 
 export function toolState(outcome: OutcomeDto | null, live: boolean): ToolState {
@@ -301,6 +312,14 @@ function failureStep(outcome: OutcomeDto | null): WebSearchStep[] {
   return reason === "" ? [] : [{ label: reason, icon: RiGlobalLine }]
 }
 
+export function webSources(action: ActionDto, outcome: OutcomeDto | null): WebSearchSource[] {
+  return webToolKind(action) !== "search" || outcome?.type !== "text" ? [] : parseWebSources(outcome.text)
+}
+
+export function firstLine(text: string): string {
+  return oneLine(text, INLINE_LIMIT)
+}
+
 export type WebSearchView = { steps: WebSearchStep[]; live: boolean }
 
 export function webSearchView(action: ActionDto, outcome: OutcomeDto | null, live: boolean): WebSearchView | null {
@@ -410,15 +429,115 @@ function chipsFor(action: ActionDto): TaskListChip[] {
   }
 }
 
-function describeInput(action: ActionDto): string {
+function describeInput(action: ActionDto, limit = SUMMARY_LIMIT): string {
   if (action.name === "tool_call") {
     const pairs = Object.entries(parseArgs(action)).flatMap(([key, value]) => {
       const text = firstText(value)
       return text === undefined ? [] : [`${key}: ${oneLine(text, 60)}`]
     })
-    if (pairs.length > 0) return oneLine(pairs.join(", "))
+    if (pairs.length > 0) return oneLine(pairs.join(", "), limit)
   }
-  return oneLine(toolInput(action))
+  return oneLine(toolInput(action), limit)
+}
+
+function commandText(args: Args): string | undefined {
+  for (const key of COMMAND_KEYS) {
+    const value = args[key]
+    if (typeof value === "string" && value.trim() !== "") return value
+    if (Array.isArray(value) && value.length > 0 && value.every((part) => typeof part === "string")) return value.join(" ")
+  }
+  return undefined
+}
+
+export function shellCommand(action: ActionDto): string | null {
+  if (action.name !== "tool_call" || !SHELL_TOOL.test(toolSlug(action.tool))) return null
+  return commandText(parseArgs(action)) ?? null
+}
+
+function fileTargets(args: Args): string {
+  const names = Object.entries(args).flatMap(([key, value]) => {
+    if (!FILE_KEY.test(key)) return []
+    const paths = Array.isArray(value) ? value : [value]
+    return paths.flatMap((path) => (typeof path === "string" && path.trim() !== "" ? [basename(path.trim())] : []))
+  })
+  return [...new Set(names)].join(", ")
+}
+
+export function webHref(url: string): string | null {
+  return /^https?:\/\/\S+$/i.test(url) ? url : null
+}
+
+export type InlineView = { verb: string; detail: string; href: string | null }
+
+function humanize(tool: string): string {
+  const words = toolSlug(tool).replaceAll("_", " ").trim()
+  return words === "" ? tool : `${words.charAt(0).toUpperCase()}${words.slice(1)}`
+}
+
+function plain(verb: string, detail = ""): InlineView {
+  return { verb, detail: oneLine(detail, INLINE_LIMIT), href: null }
+}
+
+function fetchInline(url: string): InlineView {
+  return { verb: "Fetch", detail: oneLine(url, INLINE_LIMIT), href: webHref(url) }
+}
+
+function genericInline(action: Extract<ActionDto, { name: "tool_call" }>): InlineView {
+  const kind = webToolKind(action)
+  if (kind === "search") return plain("Search web", webQuery(action))
+  if (kind === "fetch") return fetchInline(webUrl(action) ?? "")
+  const slug = toolSlug(action.tool)
+  const args = parseArgs(action)
+  const command = SHELL_TOOL.test(slug) ? commandText(args) : undefined
+  if (command !== undefined) return plain("Shell", command)
+  const targets = fileTargets(args)
+  const fileVerb = READ_TOOL.test(slug) ? "Read" : EDIT_TOOL.test(slug) ? "Edit" : WRITE_TOOL.test(slug) ? "Write" : null
+  if (fileVerb !== null && targets !== "") return plain(fileVerb, targets)
+  return plain(humanize(action.tool), describeInput(action, INLINE_LIMIT))
+}
+
+export function inlineView(action: ActionDto): InlineView {
+  switch (action.name) {
+    case "agents":
+      return plain("List agents")
+    case "create_agent":
+      return plain("Start agent", action.agent_name)
+    case "prompt_agent":
+      return plain("Prompt", `worker ${String(action.agent)} · ${oneLine(action.text, 120)}`)
+    case "read_agent":
+      return plain("Read", `worker ${String(action.agent)}`)
+    case "wait_agent":
+      return plain("Wait", `worker ${String(action.agent)} · ${String(action.seconds)} s`)
+    case "remember":
+      return plain("Remember", action.text)
+    case "forget":
+      return plain("Forget", `memory ${String(action.number)}`)
+    case "browser_open":
+      return plain("Open", action.url)
+    case "browser_snapshot":
+      return plain("Snapshot", action.diff ? "changes only" : "")
+    case "browser_act":
+    case "browser_flow":
+      return plain("Browser", action.summary)
+    case "browser_fetch":
+      return plain("Request", `${action.method} ${action.url}`)
+    case "browser_network":
+      return plain("Network", action.filter ?? "")
+    case "browser_page_tools":
+      return plain("Page tool", action.tool ?? "list")
+    case "screenshot":
+      return plain("Screenshot")
+    case "computer":
+      return plain("Computer", action.summary)
+    case "message_bot":
+      return plain("Message", `${action.target} · ${oneLine(action.text, 120)}`)
+    case "tool_call":
+      return genericInline(action)
+    case "web_search":
+      return plain("Search web", action.query)
+    case "web_fetch":
+      return fetchInline(action.url)
+  }
 }
 
 function resultLabel(outcome: OutcomeDto): string {

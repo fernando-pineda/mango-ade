@@ -71,19 +71,60 @@ describe("ToolStack", () => {
     expect(html([tool(1, failed), tool(2, failed), tool(3)])).toContain("2 failed")
   })
 
-  it("lists every row in a bounded scrolling panel once opened, each row still collapsed", () => {
+  it("lists every row on a cardless vertical rail once opened, each row still collapsed", () => {
     open(STACK_KEY)
     const out = html([thought(), tool(1), tool(2)])
+    const list = out.slice(out.indexOf("<ul"), out.indexOf("</ul>"))
     expect(out).toContain('aria-expanded="true"')
-    expect(out).toContain("data-tool-stack-list")
-    expect(out).toContain("max-h-80")
-    expect(out).toContain("overflow-y-auto")
-    expect(out).toContain("border-separator-border")
+    expect(list).toContain("data-tool-stack-list")
+    expect(list).toContain("border-s border-separator-border")
+    for (const chrome of ["max-h-80", "overflow-y-auto", "divide-y", "rounded-xl", "bg-background-primary-default"]) expect(list).not.toContain(chrome)
     expect(out.match(/data-tool="tool_call"/g)).toHaveLength(2)
     expect(out).toContain('data-part="reasoning"')
     expect(out).not.toContain("data-tool-details")
-    expect(out).not.toContain("cmd-1")
-    expect(out).not.toContain("weighing the options")
+    expect(out).toContain("cmd-1")
+    expect(out).not.toContain("<pre")
+  })
+
+  it("shows each collapsed row as a muted verb beside a brighter single-line detail", () => {
+    open(STACK_KEY)
+    const out = html([thought(), tool(1)])
+    expect(out).toContain('<span class="block truncate text-text-secondary">Shell</span>')
+    expect(out).toContain('<span class="block truncate text-text-secondary">Thought</span>')
+    expect(out).toContain("whitespace-nowrap text-text-primary [mask-image:linear-gradient(to_right")
+    expect(out).toContain("min-w-0 flex-1 overflow-hidden")
+    expect(out).toContain('aria-label="Shell cmd-1"')
+  })
+
+  it("shimmers the verb of a running row and tints a failed one", () => {
+    open(STACK_KEY)
+    const running = html([tool(1, null)], true)
+    expect(running).toContain('data-tool-state="running"')
+    expect(running).toContain('class="agent-progress-loading-text"')
+    const failed = html([tool(1), tool(2, { type: "failed", reason: "boom" })])
+    expect(failed).toContain('data-tool-state="failed"')
+    expect(failed).toContain('<span class="block truncate text-text-destructive">Shell</span>')
+  })
+
+  it("does not make a running call without input or output expandable", () => {
+    open(STACK_KEY)
+    const out = html([{ type: "tool", call: 5, action: { name: "agents" }, outcome: null }, tool(1)], true)
+    expect(out).toContain("List agents")
+    expect(out.match(/aria-expanded/g)).toHaveLength(2)
+  })
+
+  it("renders a fetch URL as an underlined link beside the toggle, not inside it", () => {
+    open(STACK_KEY)
+    const fetch: Extract<PartDto, { type: "tool" }> = { type: "tool", call: 9, action: { name: "web_fetch", url: "https://arxiv.org/abs/2409.07429" }, outcome: { type: "text", text: "Title: Paper" } }
+    const out = html([tool(1), fetch])
+    expect(out).toContain('<a class="relative z-10 underline" href="https://arxiv.org/abs/2409.07429">https://arxiv.org/abs/2409.07429</a>')
+    expect(out).toContain('aria-label="Fetch https://arxiv.org/abs/2409.07429"')
+  })
+
+  it("keeps a non-web fetch target as plain text", () => {
+    open(STACK_KEY)
+    const fetch: Extract<PartDto, { type: "tool" }> = { type: "tool", call: 9, action: { name: "web_fetch", url: "file:///etc/passwd" }, outcome: null }
+    expect(html([tool(1), fetch])).not.toContain("<a ")
   })
 
   it("mounts the inner rows settled, without the entrance stretch or blur", () => {
@@ -93,14 +134,69 @@ describe("ToolStack", () => {
     expect(out).not.toContain("height:0px;filter")
   })
 
-  it("expands one inner tool in place with its input and output", () => {
+  it("expands one inner tool in place as a flat recessed block with the unwrapped command", () => {
     open(STACK_KEY)
     open("host:1:2")
     const out = html([tool(1), tool(2)])
+    const block = out.slice(out.indexOf("data-tool-details"))
     expect(out.match(/data-tool-details/g)).toHaveLength(1)
-    expect(out).toContain("cmd-2")
-    expect(out).toContain("out-2")
-    expect(out).not.toContain("cmd-1")
+    expect(out).toContain("rounded-lg border border-separator-border bg-background-secondary-default")
+    expect(block).toContain(">cmd-2</pre>")
+    expect(block).not.toContain("command")
+    expect(block).not.toContain("Input")
+    expect(block).toContain("Output")
+    expect(block).toContain("out-2")
+    expect(out.match(/>cmd-1</g)).toHaveLength(1)
+  })
+
+  it("replaces the inline preview with a right-aligned chevron once a row is open", () => {
+    open(STACK_KEY)
+    open("host:1:2")
+    const out = html([tool(1), tool(2)])
+    expect(out).toContain('aria-expanded="true" aria-label="Shell cmd-2"')
+    expect(out.match(/data-inline-detail/g)).toHaveLength(1)
+    expect(out).toContain("ms-auto size-4")
+  })
+
+  it("marks an expanded failed row as failed", () => {
+    open(STACK_KEY)
+    open("host:1:2")
+    expect(html([tool(1), tool(2, { type: "failed", reason: "boom" })])).toContain(">Failed<")
+  })
+
+  it("shows web sources as links and the raw output only when there are none", () => {
+    open(STACK_KEY)
+    open("host:1:3")
+    const search = (text: string): Extract<PartDto, { type: "tool" }> => ({
+      type: "tool",
+      call: 3,
+      action: { name: "web_search", query: "boardui", max_results: 3 },
+      outcome: { type: "text", text },
+    })
+    const linked = html([tool(1), search("Title: Task list\nURL: https://www.boardui.com/components/task-list")])
+    expect(linked).toContain("Sources")
+    expect(linked).toContain('href="https://www.boardui.com/components/task-list"')
+    expect(linked).not.toContain("Output")
+    const raw = html([tool(1), search("nothing useful")])
+    expect(raw).toContain("Output")
+    expect(raw).not.toContain("Sources")
+  })
+
+  it("keeps a fetched page's output even when it contains links", () => {
+    open(STACK_KEY)
+    open("host:1:3")
+    const fetch: Extract<PartDto, { type: "tool" }> = { type: "tool", call: 3, action: { name: "web_fetch", url: "https://a.dev" }, outcome: { type: "text", text: "see https://b.dev/page" } }
+    const out = html([tool(1), fetch])
+    expect(out).toContain("Output")
+    expect(out).toContain("see https://b.dev/page")
+    expect(out).not.toContain("Sources")
+  })
+
+  it("renders an image outcome inside the detail block", () => {
+    open(STACK_KEY)
+    open("host:1:2")
+    const out = html([tool(1), tool(2, { type: "image", data: "AAAA" })])
+    expect(out).toContain('src="data:image/png;base64,AAAA"')
   })
 
   it("expands a failed inner tool with its error", () => {
@@ -111,11 +207,23 @@ describe("ToolStack", () => {
     expect(out).toContain("exit 1: no such file")
   })
 
-  it("expands one inner thought in place", () => {
+  it("expands one inner thought in place with its full text", () => {
     open(STACK_KEY)
     open(`${STACK_KEY}:1`)
-    const out = html([tool(1), thought("weighing the options")])
-    expect(out).toContain("weighing the options")
+    const out = html([tool(1), thought("weighing the options\nthen deciding")])
+    expect(out).toContain("whitespace-pre-wrap")
+    expect(out).toContain("then deciding")
+    expect(out).toContain("ms-auto size-4")
+    expect(out.match(/data-inline-detail/g)).toHaveLength(1)
+  })
+
+  it("never lets a long unbroken string widen a row", () => {
+    open(STACK_KEY)
+    const long = tool(1)
+    long.action = { name: "tool_call", tool: "bash", input: JSON.stringify({ command: "x".repeat(400) }) }
+    const out = html([long, tool(2)])
+    expect(out).toContain("whitespace-nowrap")
+    expect(out).not.toContain("x".repeat(301))
   })
 
   it("renders the same open state again after a remount", () => {

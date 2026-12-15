@@ -854,7 +854,7 @@ describe("MobileBotView header actions menu", () => {
         {
           role: "assistant",
           parts: [
-            { type: "reasoning", text: "Plan the check" },
+            { type: "reasoning", text: "Plan the check\nthen run it" },
             {
               type: "tool",
               call: 11,
@@ -898,7 +898,8 @@ describe("MobileBotView header actions menu", () => {
       expect(harness.container.querySelector("[data-tool-stack-list]")).not.toBeNull()
       expect(harness.container.querySelectorAll("[data-tool]")).toHaveLength(2)
       expect(harness.container.querySelector("[data-tool-details]")).toBeNull()
-      expect(harness.container.textContent).not.toContain("Plan the check")
+      expect(harness.container.textContent).toContain("Plan the check")
+      expect(harness.container.textContent).not.toContain("then run it")
 
       await act(async () => {
         rowButton("[data-tool]", 0)?.click()
@@ -908,7 +909,7 @@ describe("MobileBotView header actions menu", () => {
 
       expect(harness.container.querySelectorAll("[data-tool-details]")).toHaveLength(1)
       expect(harness.container.querySelector("[data-tool-details]")?.textContent).toContain("run the unit tests")
-      expect(harness.container.textContent).toContain("Plan the check")
+      expect(harness.container.textContent).toContain("then run it")
 
       await act(async () => {
         first.unmount()
@@ -920,7 +921,7 @@ describe("MobileBotView header actions menu", () => {
       expect(trigger()?.getAttribute("aria-expanded")).toBe("true")
       expect(harness.container.querySelectorAll("[data-tool]")).toHaveLength(2)
       expect(harness.container.querySelectorAll("[data-tool-details]")).toHaveLength(1)
-      expect(harness.container.textContent).toContain("Plan the check")
+      expect(harness.container.textContent).toContain("then run it")
 
       await act(async () => {
         rowButton("[data-tool]", 0)?.click()
