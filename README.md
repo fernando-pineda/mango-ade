@@ -81,7 +81,7 @@ Tagged releases (`v*`) publish the following assets on [GitHub Releases](https:/
 - `Mango-macos-aarch64.app.zip`: Native macOS Apple Silicon Tauri desktop application.
 - `mango-macos-aarch64`: macOS Apple Silicon CLI and daemon binary.
 - `mango-linux-x86_64`: Linux x86_64 CLI and daemon binary.
-- `mango-tools.tgz`: `@mango-ade/tools` from the same commit, installed by `install.sh`.
+- `mango-tools.tgz`: `@mango-ade/tools` from the same commit, installed by `install.sh` and reinstalled by every Mango update when mango-tools is installed.
 - `SKILL.md`: Agent skill instructions for driving Mango from inside a session.
 
 ### iOS Companion App (TestFlight / Local Build)
@@ -197,7 +197,7 @@ mango secret rm old-token other-token
 mango doctor
 mango doctor --json
 
-# Update the mango CLI and skill from GitHub Releases
+# Update the mango CLI, the installed mango-tools and the mango skill from GitHub Releases
 mango update
 ```
 

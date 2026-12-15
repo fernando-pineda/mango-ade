@@ -2,6 +2,8 @@ pub mod family;
 mod machine;
 mod run;
 mod skill;
+#[cfg(not(target_os = "ios"))]
+pub mod tools_update;
 
 pub use skill::is_skill_folder;
 

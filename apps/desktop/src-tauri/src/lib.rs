@@ -94,6 +94,8 @@ pub fn run() -> Result<(), tauri::Error> {
             {
                 let bundled_mango = app.path().resolve_external_bin("mango")?;
                 app_update::set_bundled_daemon_path(bundled_mango.clone());
+                #[cfg(target_os = "macos")]
+                tauri::async_runtime::spawn(app_update::sync_cli_on_launch(bundled_mango.clone()));
                 let diagnostics = local_daemon::ensure_running(
                     app.handle().clone(),
                     &bundled_mango,
