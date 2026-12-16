@@ -56,6 +56,8 @@ npx @mango-ade/tools@latest --all          # Node shim (still requires bun >= 1.
 
 The Mango `install.sh` installs this package from the release's `mango-tools.tgz` with `--add mango-mem,mango-wiki,mango-orchestration`, so a fresh Mango install has the three CLIs on `PATH` and the worker rules in every detected provider.
 
+Every Mango update (the macOS app's Install and relaunch, the daemon's in-client update and `mango update`) reinstalls an installed mango-tools from the same release's SHA-256 verified `mango-tools.tgz` with `bun`, keeping the selected tools, their on/off state, providers and saved memories, and refreshes `~/.claude/skills/mango/SKILL.md` when it exists. A missing `bun`, checksum or archive leaves the installed tools as they were and never blocks the update itself.
+
 From a local checkout of `mango-ade`, `tools/setup.sh` accepts the same arguments:
 
 ```bash

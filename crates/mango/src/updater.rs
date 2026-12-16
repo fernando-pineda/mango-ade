@@ -3,9 +3,12 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use mango_daemon::{Caller, EventSink, RestartSignal, Service};
+use mango_host::tools_update::{
+    MAX_TOOLS_BYTES, ScratchDir, TOOLS_ASSET, ToolsEnv, ToolsUpdate, install_tools_tarball,
+};
 use mango_protocol::update::{Update, UpdateRequest, UpdateResponse};
 use serde::Deserialize;
 use tokio::sync::Mutex;
@@ -19,6 +22,8 @@ const RESTART_DELAY: Duration = Duration::from_millis(80);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(180);
+const TOOLS_TIMEOUT: Duration = Duration::from_secs(150);
+const REQUEST_BUDGET: Duration = Duration::from_secs(185);
 const MAX_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_METADATA_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
@@ -69,8 +74,10 @@ impl UpdateService {
                 message: "an update is already in progress".to_owned(),
             };
         };
+        let started = Instant::now();
         match tokio::time::timeout(INSTALL_TIMEOUT, self.install_inner(&tag)).await {
-            Ok(Ok(())) => {
+            Ok(Ok(installed)) => {
+                update_tools(&installed, tools_budget(started.elapsed())).await;
                 self.schedule_restart();
                 UpdateResponse::Restarting {
                     from_version: self.current_version.clone(),
@@ -84,7 +91,7 @@ impl UpdateService {
         }
     }
 
-    async fn install_inner(&self, tag: &str) -> Result<(), String> {
+    async fn install_inner(&self, tag: &str) -> Result<Installed, String> {
         let target = self.target_exe()?;
         let asset_name = platform_daemon_asset()?;
         let custom_base = custom_api_base();
@@ -117,8 +124,13 @@ impl UpdateService {
             .parent()
             .ok_or_else(|| format!("{} has no parent directory", target.display()))?;
         let mut staged = StagedFile::create(parent)?;
-        let actual =
-            download_and_hash(&client, &asset.browser_download_url, staged.writer()).await?;
+        let actual = download_and_hash(
+            &client,
+            &asset.browser_download_url,
+            staged.writer(),
+            MAX_DOWNLOAD_BYTES,
+        )
+        .await?;
         staged.close()?;
         if actual != expected {
             return Err(format!(
@@ -137,7 +149,13 @@ impl UpdateService {
             )
         })?;
         staged.keep = true;
-        Ok(())
+        Ok(Installed {
+            client,
+            release,
+            sums,
+            custom_base,
+            bin_dir: parent.to_owned(),
+        })
     }
 
     fn target_exe(&self) -> Result<PathBuf, String> {
@@ -354,6 +372,74 @@ struct GitHubAsset {
     browser_download_url: String,
 }
 
+struct Installed {
+    client: reqwest::Client,
+    release: GitHubRelease,
+    sums: Option<String>,
+    custom_base: Option<String>,
+    bin_dir: PathBuf,
+}
+
+fn tools_budget(elapsed: Duration) -> Duration {
+    REQUEST_BUDGET.saturating_sub(elapsed).min(TOOLS_TIMEOUT)
+}
+
+async fn update_tools(installed: &Installed, budget: Duration) {
+    match tokio::time::timeout(budget, install_tools(installed)).await {
+        Ok(Ok(update)) if !update.is_empty() => eprintln!("mango: updated {update}"),
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => {
+            eprintln!("mango: mango-tools and the mango skill stay as they were: {error}")
+        }
+        Err(_) => eprintln!(
+            "mango: mango-tools and the mango skill stay as they were: the update timed out"
+        ),
+    }
+}
+
+async fn install_tools(installed: &Installed) -> Result<ToolsUpdate, String> {
+    let env =
+        ToolsEnv::from_process(Some(&installed.bin_dir)).map_err(|error| error.to_string())?;
+    if !env.wants_update() {
+        return Ok(ToolsUpdate::default());
+    }
+    let asset = installed
+        .release
+        .assets
+        .iter()
+        .find(|asset| asset.name == TOOLS_ASSET)
+        .ok_or_else(|| format!("the release does not include {TOOLS_ASSET}"))?;
+    allowed_download_url(
+        &asset.browser_download_url,
+        installed.custom_base.as_deref(),
+    )?;
+    let expected = find_checksum(
+        installed.sums.as_deref(),
+        installed.release.body.as_deref(),
+        TOOLS_ASSET,
+    )
+    .ok_or_else(|| format!("the release has no SHA-256 checksum for {TOOLS_ASSET}"))?;
+    let scratch = ScratchDir::create().map_err(|error| error.to_string())?;
+    let tgz = scratch.path().join(TOOLS_ASSET);
+    let mut file =
+        File::create_new(&tgz).map_err(|error| format!("cannot stage {TOOLS_ASSET}: {error}"))?;
+    let actual = download_and_hash(
+        &installed.client,
+        &asset.browser_download_url,
+        &mut file,
+        MAX_TOOLS_BYTES,
+    )
+    .await?;
+    if actual != expected {
+        return Err(format!(
+            "SHA-256 mismatch for {TOOLS_ASSET}: expected {expected}, got {actual}"
+        ));
+    }
+    install_tools_tarball(&tgz, &env)
+        .await
+        .map_err(|error| error.to_string())
+}
+
 fn custom_api_base() -> Option<String> {
     #[cfg(debug_assertions)]
     {
@@ -462,6 +548,7 @@ async fn download_and_hash(
     client: &reqwest::Client,
     url: &str,
     file: &mut File,
+    max_bytes: u64,
 ) -> Result<String, String> {
     let mut response = client
         .get(url)
@@ -471,10 +558,7 @@ async fn download_and_hash(
     if !response.status().is_success() {
         return Err(format!("cannot download {url}: HTTP {}", response.status()));
     }
-    if response
-        .content_length()
-        .is_some_and(|len| len > MAX_DOWNLOAD_BYTES)
-    {
+    if response.content_length().is_some_and(|len| len > max_bytes) {
         return Err(format!("download from {url} exceeds maximum allowed size"));
     }
     let mut hasher = ring::digest::Context::new(&ring::digest::SHA256);
@@ -485,7 +569,7 @@ async fn download_and_hash(
         .map_err(|error| format!("cannot read {url}: {error}"))?
     {
         written = written.saturating_add(chunk.len() as u64);
-        if written > MAX_DOWNLOAD_BYTES {
+        if written > max_bytes {
             return Err(format!("download from {url} exceeds maximum allowed size"));
         }
         file.write_all(&chunk)
@@ -627,6 +711,10 @@ impl Drop for StagedFile {
     }
 }
 
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    hex_encode(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref())
+}
+
 fn hex_encode(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     let mut encoded = String::with_capacity(bytes.len() * 2);
@@ -717,6 +805,17 @@ mod tests {
         assert!(parse_checksums(&malformed).is_empty());
         let non_hex = format!("{}  mango-linux-x86_64\n", "g".repeat(64));
         assert!(parse_checksums(&non_hex).is_empty());
+    }
+
+    #[test]
+    fn the_tools_step_never_outlasts_the_clients_wait_for_the_install() {
+        assert_eq!(tools_budget(Duration::from_secs(5)), TOOLS_TIMEOUT);
+        assert_eq!(
+            tools_budget(Duration::from_secs(100)),
+            Duration::from_secs(85)
+        );
+        assert_eq!(tools_budget(INSTALL_TIMEOUT), Duration::from_secs(5));
+        assert_eq!(tools_budget(Duration::from_secs(400)), Duration::ZERO);
     }
 
     #[test]

@@ -1328,6 +1328,8 @@ fn update_replaces_the_binary_and_keeps_it_on_failure() {
         Command::new(&installed)
             .args(["update", "--from"])
             .arg(format!("file://{}", assets.display()))
+            .env("HOME", host.dir.join("home"))
+            .env_remove("XDG_CONFIG_HOME")
             .output()
             .unwrap()
     };
@@ -1371,6 +1373,269 @@ fn update_replaces_the_binary_and_keeps_it_on_failure() {
     );
     assert_eq!(std::fs::read(&installed).unwrap(), newer);
     assert_eq!(bin_entries(), ["mango"]);
+}
+
+struct ToolsRelease {
+    assets: PathBuf,
+    home: PathBuf,
+    fakebin: PathBuf,
+    log: PathBuf,
+}
+
+impl ToolsRelease {
+    fn new(host: &Host) -> Self {
+        let release = Self {
+            assets: host.dir.join("assets"),
+            home: host.dir.join("home"),
+            fakebin: host.dir.join("fakebin"),
+            log: host.dir.join("bun.log"),
+        };
+        std::fs::create_dir_all(&release.assets).unwrap();
+        std::fs::create_dir_all(&release.fakebin).unwrap();
+        executable(
+            &release.fakebin.join("bun"),
+            format!(
+                "#!/bin/sh\necho \"$1\" >> {log}\necho \"$PATH\" >> {log}\nexit 0\n",
+                log = release.log.display()
+            )
+            .as_bytes(),
+        );
+        release
+    }
+
+    fn install_tools(&self) {
+        let config = self.home.join(".config/mango-tools");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("tools.json"), r#"{"mango-mem":"on"}"#).unwrap();
+    }
+
+    fn skill(&self) -> PathBuf {
+        self.home.join(".claude/skills/mango/SKILL.md")
+    }
+
+    fn install_skill(&self, contents: &str) {
+        std::fs::create_dir_all(self.skill().parent().unwrap()).unwrap();
+        std::fs::write(self.skill(), contents).unwrap();
+    }
+
+    fn publish(&self, skill: &str) -> String {
+        let stage = self.assets.join("package-stage");
+        std::fs::create_dir_all(stage.join("package/core")).unwrap();
+        std::fs::create_dir_all(stage.join("package/mango-ade")).unwrap();
+        std::fs::write(stage.join("package/core/setup.ts"), "setup").unwrap();
+        std::fs::write(stage.join("package/mango-ade/SKILL.md"), skill).unwrap();
+        let tgz = self.assets.join("mango-tools.tgz");
+        let packed = Command::new("tar")
+            .arg("-czf")
+            .arg(&tgz)
+            .arg("-C")
+            .arg(&stage)
+            .arg("package")
+            .status()
+            .unwrap();
+        assert!(packed.success());
+        std::fs::remove_dir_all(&stage).unwrap();
+        sha256_hex(&std::fs::read(tgz).unwrap())
+    }
+
+    fn sums(&self, tools_sha: &str) {
+        std::fs::write(
+            self.assets.join("SHA256SUMS.txt"),
+            format!("{tools_sha}  mango-tools.tgz\n"),
+        )
+        .unwrap();
+    }
+
+    fn update(&self, installed: &Path) -> Output {
+        let path = std::env::join_paths(
+            std::iter::once(self.fakebin.clone())
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
+        Command::new(installed)
+            .args(["update", "--from"])
+            .arg(format!("file://{}", self.assets.display()))
+            .env("HOME", &self.home)
+            .env_remove("XDG_CONFIG_HOME")
+            .env("PATH", path)
+            .output()
+            .unwrap()
+    }
+
+    fn bun_runs(&self) -> String {
+        std::fs::read_to_string(&self.log).unwrap_or_default()
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    ring::digest::digest(&ring::digest::SHA256, bytes)
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn installed_mango(host: &Host) -> PathBuf {
+    let installed = host.dir.join("home/.local/bin/mango");
+    std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+    executable(&installed, &std::fs::read(MANGO).unwrap());
+    installed
+}
+
+#[test]
+fn update_also_updates_the_installed_tools_and_the_skill() {
+    let host = Host::start();
+    let release = ToolsRelease::new(&host);
+    release.install_tools();
+    release.install_skill("old skill");
+    release.sums(&release.publish("new skill"));
+    executable(
+        &release.assets.join(release_asset()),
+        b"#!/bin/sh\necho 'mango 9.9.9'\n",
+    );
+    let installed = installed_mango(&host);
+
+    let updated = release.update(&installed);
+
+    assert!(updated.status.success(), "{updated:?}");
+    let stdout = String::from_utf8(updated.stdout).unwrap();
+    assert!(stdout.contains("-> mango 9.9.9"), "{stdout}");
+    assert!(
+        stdout.contains("updated mango-tools and the mango skill"),
+        "{stdout}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(release.skill()).unwrap(),
+        "new skill"
+    );
+    let runs = release.bun_runs();
+    let mut lines = runs.lines();
+    assert!(lines.next().unwrap().ends_with("/package/core/setup.ts"));
+    let path = lines.next().unwrap();
+    assert!(
+        path.starts_with(&format!("{}:", installed.parent().unwrap().display())),
+        "{path}"
+    );
+}
+
+#[test]
+fn update_refreshes_the_tools_even_when_the_binary_is_current() {
+    let host = Host::start();
+    let release = ToolsRelease::new(&host);
+    release.install_skill("old skill");
+    release.sums(&release.publish("new skill"));
+    executable(
+        &release.assets.join(release_asset()),
+        &std::fs::read(MANGO).unwrap(),
+    );
+    let installed = installed_mango(&host);
+
+    let current = release.update(&installed);
+
+    assert!(current.status.success(), "{current:?}");
+    let stdout = String::from_utf8(current.stdout).unwrap();
+    assert!(stdout.contains("is up to date"), "{stdout}");
+    assert!(stdout.contains("updated the mango skill"), "{stdout}");
+    assert_eq!(
+        std::fs::read_to_string(release.skill()).unwrap(),
+        "new skill"
+    );
+    assert_eq!(release.bun_runs(), "");
+}
+
+#[test]
+fn update_leaves_the_tools_alone_when_the_checksum_does_not_match() {
+    let host = Host::start();
+    let release = ToolsRelease::new(&host);
+    release.install_tools();
+    release.install_skill("old skill");
+    release.publish("new skill");
+    release.sums(&"0".repeat(64));
+    let newer = b"#!/bin/sh\necho 'mango 9.9.9'\n";
+    executable(&release.assets.join(release_asset()), newer);
+    let installed = installed_mango(&host);
+
+    let updated = release.update(&installed);
+
+    assert!(updated.status.success(), "{updated:?}");
+    assert_eq!(std::fs::read(&installed).unwrap(), newer);
+    let stderr = String::from_utf8(updated.stderr).unwrap();
+    assert!(
+        stderr.contains("SHA-256 mismatch for mango-tools.tgz"),
+        "{stderr}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(release.skill()).unwrap(),
+        "old skill"
+    );
+    assert_eq!(release.bun_runs(), "");
+}
+
+#[test]
+fn update_without_a_tools_archive_in_the_release_still_updates_the_binary() {
+    let host = Host::start();
+    let release = ToolsRelease::new(&host);
+    release.install_tools();
+    release.install_skill("old skill");
+    let newer = b"#!/bin/sh\necho 'mango 9.9.9'\n";
+    executable(&release.assets.join(release_asset()), newer);
+    let installed = installed_mango(&host);
+
+    let updated = release.update(&installed);
+
+    assert!(updated.status.success(), "{updated:?}");
+    assert_eq!(std::fs::read(&installed).unwrap(), newer);
+    let stderr = String::from_utf8(updated.stderr).unwrap();
+    assert!(
+        stderr.contains("this release has no usable mango-tools.tgz"),
+        "{stderr}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(release.skill()).unwrap(),
+        "old skill"
+    );
+    assert_eq!(release.bun_runs(), "");
+}
+
+#[test]
+fn update_does_not_fetch_tools_for_a_user_who_has_none() {
+    let host = Host::start();
+    let release = ToolsRelease::new(&host);
+    release.sums(&release.publish("new skill"));
+    executable(
+        &release.assets.join(release_asset()),
+        b"#!/bin/sh\necho 'mango 9.9.9'\n",
+    );
+    let installed = installed_mango(&host);
+
+    let updated = release.update(&installed);
+
+    assert!(updated.status.success(), "{updated:?}");
+    assert_eq!(String::from_utf8(updated.stderr).unwrap(), "");
+    assert!(!release.skill().exists());
+    assert_eq!(release.bun_runs(), "");
+}
+
+#[test]
+fn update_reports_a_failing_tools_setup_without_undoing_the_binary() {
+    let host = Host::start();
+    let release = ToolsRelease::new(&host);
+    release.install_tools();
+    release.sums(&release.publish("new skill"));
+    executable(
+        &release.fakebin.join("bun"),
+        b"#!/bin/sh\necho 'doctor: bun too old' >&2\nexit 1\n",
+    );
+    let newer = b"#!/bin/sh\necho 'mango 9.9.9'\n";
+    executable(&release.assets.join(release_asset()), newer);
+    let installed = installed_mango(&host);
+
+    let updated = release.update(&installed);
+
+    assert!(updated.status.success(), "{updated:?}");
+    assert_eq!(std::fs::read(&installed).unwrap(), newer);
+    let stderr = String::from_utf8(updated.stderr).unwrap();
+    assert!(stderr.contains("doctor: bun too old"), "{stderr}");
 }
 
 fn session_env_line(host: &Host) -> String {
