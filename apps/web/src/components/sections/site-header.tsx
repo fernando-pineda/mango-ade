@@ -7,8 +7,10 @@ import { cn } from "@/lib/cn"
 const NAV_ITEMS = [
   { label: "Meet Mango", href: "#meet-mango", external: false },
   { label: "Agents", href: "#workspace", external: false },
+  { label: "Apps", href: "#apps", external: false },
+  { label: "Design", href: "#design", external: false },
   { label: "Tasks", href: "#tasks", external: false },
-  { label: "Vault & iOS", href: "#companion", external: false },
+  { label: "iOS", href: "#companion", external: false },
   { label: "Docs", href: DOCS_URL, external: true },
 ] as const
 

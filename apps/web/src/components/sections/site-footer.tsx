@@ -14,10 +14,12 @@ interface FooterLink {
 const PRODUCT_LINKS: readonly FooterLink[] = [
   { label: "Meet Mango", href: "#meet-mango" },
   { label: "Persistent Agents", href: "#workspace" },
+  { label: "Generative UI", href: "#generative-ui" },
+  { label: "Apps & Widgets", href: "#apps" },
+  { label: "UI Review Canvas", href: "#design" },
   { label: "Tasks Kanban", href: "#tasks" },
   { label: "Agent Browser", href: "#browser" },
-  { label: "Vault Secrets", href: "#companion" },
-  { label: "iOS Companion", href: "#companion" },
+  { label: "iOS & Vault", href: "#companion" },
   { label: "CLI & MCP", href: DOCS_URL, external: true },
 ]
 

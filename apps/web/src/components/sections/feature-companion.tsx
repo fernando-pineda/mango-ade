@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react"
 import { AnimatePresence, motion } from "motion/react"
+import { Folder } from "@/components/animate-ui/icons/folder"
 import { Key } from "@/components/animate-ui/icons/key"
 import { Layers } from "@/components/animate-ui/icons/layers"
 import { Terminal } from "@/components/animate-ui/icons/terminal"
@@ -23,28 +24,29 @@ interface ChipItem {
 
 const CHIPS: readonly ChipItem[] = [
   { label: "iOS App", tab: "ios", tone: "sky", icon: <SmartphoneIcon className="size-2.5" /> },
-  { label: "Terminals", tab: "agents", tone: "orange", icon: <Terminal size={11} /> },
+  { label: "Agents", tab: "agents", tone: "orange", icon: <Terminal size={11} /> },
   { label: "Tasks", tab: "tasks", tone: "violet", icon: <Layers size={11} /> },
+  { label: "Apps", tab: "apps", tone: "rose", icon: <Folder size={11} /> },
   { label: "Vault", tab: "ios", tone: "fuchsia", icon: <Key size={11} /> },
 ]
 
 const SCREEN_SHORT_LABELS: Record<string, string> = {
-  "ios-terminal": "Live Terminal",
+  "ios-agent": "Agent Chat",
+  "ios-genui": "Generative UI",
   "ios-tasks": "Tasks Board",
-  "ios-drawer": "Agents Drawer",
-  "ios-agent": "Agent",
-  "ios-tasks-light": "Light Theme",
+  "ios-apps": "Mango Apps",
+  "ios-widgets": "Widgets",
 }
 
-interface FeatureSecurityProps {
+interface FeatureCompanionProps {
   readonly onInspectTab: (tab: HeroTabId) => void
   readonly onInspect: (items: readonly ScreenshotAsset[], index?: number) => void
 }
 
-export function FeatureSecurity({
+export function FeatureCompanion({
   onInspectTab,
   onInspect,
-}: FeatureSecurityProps) {
+}: FeatureCompanionProps) {
   const [activeIndex, setActiveIndex] = useState(0)
   const total = IOS_SCREENSHOTS.length
   const prevIndex = (activeIndex - 1 + total) % total
@@ -57,7 +59,7 @@ export function FeatureSecurity({
   return (
     <section
       id="companion"
-      aria-labelledby="security-heading"
+      aria-labelledby="companion-heading"
       className="mx-auto grid w-full max-w-7xl items-center gap-10 px-5 py-16 sm:px-8 sm:py-24 lg:grid-cols-[1fr_2fr] lg:gap-16"
     >
       <motion.div
@@ -88,14 +90,14 @@ export function FeatureSecurity({
         </ul>
 
         <h2
-          id="security-heading"
+          id="companion-heading"
           className="font-display text-3xl leading-[1.12] font-[450] tracking-tight text-balance sm:text-4xl"
         >
-          Safe secrets, pocket control
+          Your whole workspace, in your pocket
         </h2>
 
         <p className="mt-4 text-base leading-relaxed text-muted-foreground text-pretty">
-          Vault secrets inject without touching agent context, while the native Mango iOS app gives you live terminals, the Tasks board, your agents, and instant handoff over Tailscale QUIC.
+          The native Mango iOS app mirrors the desktop: agent chat with Generative UI, the unified Tasks board, Mango Apps, and widget previews. Check machine health and reach the encrypted Vault, all over Tailscale QUIC.
         </p>
 
         <div className="mt-6 flex flex-wrap gap-1.5">

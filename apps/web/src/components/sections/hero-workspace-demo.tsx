@@ -1,10 +1,12 @@
 import type { ReactNode } from "react"
 import { AnimatePresence, motion } from "motion/react"
 import { Eye } from "@/components/animate-ui/icons/eye"
+import { Folder } from "@/components/animate-ui/icons/folder"
 import { Globe } from "@/components/animate-ui/icons/globe"
 import { Layers } from "@/components/animate-ui/icons/layers"
+import { Sparkles } from "@/components/animate-ui/icons/sparkles"
 import { Terminal } from "@/components/animate-ui/icons/terminal"
-import { SmartphoneIcon, SunIcon } from "@/components/icons/brand-icons"
+import { SmartphoneIcon } from "@/components/icons/brand-icons"
 import { DesktopFrame, PhoneFrame } from "@/components/ui/device-frames"
 import { FeatureBadge } from "@/components/ui/feature-badge"
 import {
@@ -28,7 +30,7 @@ interface HeroTabSpec {
 
 const DEFAULT_HERO_TAB: HeroTabSpec = {
   id: "agents",
-  label: "Agents & Terminals",
+  label: "Agent Chat",
   tone: "orange",
   icon: <Terminal size={12} />,
   desktop: DESKTOP_SCREENSHOTS.agent,
@@ -38,8 +40,32 @@ const DEFAULT_HERO_TAB: HeroTabSpec = {
 const HERO_TABS: readonly HeroTabSpec[] = [
   DEFAULT_HERO_TAB,
   {
+    id: "generative",
+    label: "Generative UI",
+    tone: "fuchsia",
+    icon: <Sparkles size={12} />,
+    desktop: DESKTOP_SCREENSHOTS.generative,
+    companionIos: IOS_SCREENS.generative,
+  },
+  {
+    id: "apps",
+    label: "Apps & Widgets",
+    tone: "rose",
+    icon: <Folder size={12} />,
+    desktop: DESKTOP_SCREENSHOTS.apps,
+    companionIos: IOS_SCREENS.apps,
+  },
+  {
+    id: "design",
+    label: "Design",
+    tone: "amber",
+    icon: <Eye size={12} />,
+    desktop: DESKTOP_SCREENSHOTS.design,
+    companionIos: IOS_SCREENS.widgets,
+  },
+  {
     id: "tasks",
-    label: "Tasks Kanban",
+    label: "Tasks",
     tone: "violet",
     icon: <Layers size={12} />,
     desktop: DESKTOP_SCREENSHOTS.tasks,
@@ -51,36 +77,30 @@ const HERO_TABS: readonly HeroTabSpec[] = [
     tone: "emerald",
     icon: <Globe size={12} />,
     desktop: DESKTOP_SCREENSHOTS.browser,
-    companionIos: IOS_SCREENS.terminal,
-  },
-  {
-    id: "themes",
-    label: "Light & Dark",
-    tone: "amber",
-    icon: <SunIcon className="size-3" />,
-    desktop: DESKTOP_SCREENSHOTS.agentLight,
-    companionIos: IOS_SCREENS.tasksLight,
+    companionIos: IOS_SCREENS.agent,
   },
   {
     id: "ios",
     label: "iOS App",
     tone: "sky",
     icon: <SmartphoneIcon className="size-3" />,
-    companionIos: IOS_SCREENS.terminal,
+    companionIos: IOS_SCREENS.agent,
   },
 ]
 
 const DESKTOP_GALLERY: readonly ScreenshotAsset[] = [
   DESKTOP_SCREENSHOTS.agent,
+  DESKTOP_SCREENSHOTS.generative,
+  DESKTOP_SCREENSHOTS.apps,
+  DESKTOP_SCREENSHOTS.design,
   DESKTOP_SCREENSHOTS.tasks,
   DESKTOP_SCREENSHOTS.browser,
-  DESKTOP_SCREENSHOTS.agentLight,
 ]
 
 const IOS_HERO_TRIO: readonly ScreenshotAsset[] = [
-  IOS_SCREENS.terminal,
-  IOS_SCREENS.tasks,
-  IOS_SCREENS.drawer,
+  IOS_SCREENS.agent,
+  IOS_SCREENS.generative,
+  IOS_SCREENS.widgets,
 ]
 
 interface HeroWorkspaceDemoProps {
@@ -212,7 +232,6 @@ export function HeroWorkspaceDemo({
                   <PhoneFrame
                     asset={current.companionIos}
                     priority={activeTab === "agents"}
-                    showIsland={false}
                     onInspect={(asset) => {
                       const idx = IOS_SCREENSHOTS.findIndex((item) => item.id === asset.id)
                       onInspect(IOS_SCREENSHOTS, Math.max(0, idx))
@@ -278,7 +297,7 @@ export function HeroWorkspaceDemo({
             <p className="text-xs font-medium text-foreground">
               {desktopAsset
                 ? desktopAsset.title
-                : "Native Mango iOS app with live terminals, the Tasks board, and your agents"}
+                : "Native Mango iOS app with agent chat, Generative UI, Mango Apps, widgets, and the unified Tasks board"}
             </p>
             <p className="mt-0.5 text-xs text-muted-foreground">
               {desktopAsset
@@ -287,7 +306,7 @@ export function HeroWorkspaceDemo({
             </p>
           </div>
           <span className="font-mono text-[11px] text-muted-foreground">
-            {desktopAsset ? desktopAsset.subtitle : "1170×2532 Retina"}
+            {desktopAsset ? desktopAsset.subtitle : "1206×2622 Retina"}
           </span>
         </div>
       </div>
