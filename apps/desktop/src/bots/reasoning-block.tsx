@@ -5,9 +5,8 @@ import { cx } from "@/utils/cx"
 
 const THINKING_TONE: CSSProperties & { "--bui-agent-thinking-tone": string } = { "--bui-agent-thinking-tone": "var(--color-text-tertiary)" }
 
-export function ReasoningBlock({ text, live, open, onOpenChange }: { text: string; live: boolean; open?: boolean; onOpenChange?: (open: boolean) => void }) {
-  const [localOpen, setLocalOpen] = useState(false)
-  const expanded = open ?? localOpen
+export function ReasoningBlock({ text, live }: { text: string; live: boolean }) {
+  const [expanded, setExpanded] = useState(false)
   return (
     <div className="flex max-w-full min-w-0 flex-col" data-part="reasoning">
       <button
@@ -15,8 +14,7 @@ export function ReasoningBlock({ text, live, open, onOpenChange }: { text: strin
         className="flex w-fit items-center gap-1.5 rounded-md text-caption-1-medium text-text-tertiary outline-none transition-colors hover:text-text-secondary focus-visible:ring-2 focus-visible:ring-border-focus-ring"
         type="button"
         onClick={() => {
-          setLocalOpen(!expanded)
-          onOpenChange?.(!expanded)
+          setExpanded(!expanded)
         }}
       >
         <RiBrainLine aria-hidden className="size-3.5" />

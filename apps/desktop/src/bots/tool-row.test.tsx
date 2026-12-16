@@ -125,6 +125,23 @@ describe("ToolRow", () => {
     expect(out).toContain("min-w-0")
   })
 
+  it("shows a standalone call's details on a quiet rail in a flat recessed block, not a floating card", () => {
+    openCall(1)
+    const out = html({ name: "tool_call", tool: "bash", input: JSON.stringify({ command: "ls -la" }) }, { type: "text", text: "total 0" })
+    const rail = out.slice(out.indexOf("ms-2 border-s"))
+    expect(rail).toContain("ms-2 border-s border-separator-border ps-3.5")
+    expect(rail).toContain("rounded-lg border border-separator-border bg-background-secondary-default")
+    expect(rail).toContain(">ls -la</pre>")
+    expect(rail).toContain("total 0")
+    expect(out).not.toContain("bg-background-primary-default px-2.5")
+    expect(out).not.toContain("ms-6")
+  })
+
+  it("shows no rail for a call with nothing to reveal", () => {
+    openCall(1)
+    expect(html({ name: "agents" }, null, true)).not.toContain("data-tool-details")
+  })
+
   it("keeps source links out of the page until the search is expanded", () => {
     const out = html(
       { name: "tool_call", tool: "web_search_exa", input: JSON.stringify({ query: "q" }) },
