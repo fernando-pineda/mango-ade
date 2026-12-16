@@ -311,7 +311,7 @@ describe("inlineView", () => {
     ["generic", call("mcp__github__list_issues", { repo: "mango", state: "open" }), "List issues", "repo: mango, state: open"],
     ["generic without args", call("ping", {}), "Ping", "{}"],
     ["agents", { name: "agents" }, "List agents", ""],
-    ["create agent", { name: "create_agent", agent_name: "fixer", program: "claude", args: [], cwd: null, parent: null, prompt: null }, "Start agent", "fixer"],
+    ["create agent", { name: "create_agent", agent_name: "fixer", program: "demo", args: [], cwd: null, parent: null, prompt: null }, "Start agent", "fixer"],
     ["prompt", { name: "prompt_agent", agent: 4, text: "run tests\nnow" }, "Prompt", "worker 4 · run tests"],
     ["read agent", { name: "read_agent", agent: 4, lines: 50 }, "Read", "worker 4"],
     ["wait", { name: "wait_agent", agent: 4, seconds: 5 }, "Wait", "worker 4 · 5 s"],
