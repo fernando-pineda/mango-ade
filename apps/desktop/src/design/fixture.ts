@@ -1,4 +1,4 @@
-import type { DesignComment, Journey, JourneyNode } from "./types"
+import type { DesignComment, Journey, JourneyNode, JourneySummary } from "./types"
 
 const variant = (assetId: string, width = 390, height = 844) => ({ assetId, mime: "image/png", width, height, sha256: assetId })
 
@@ -43,6 +43,10 @@ export function sampleJourney(): Journey {
     createdAtMs: 1,
     updatedAtMs: 2,
   }
+}
+
+export function sampleSummary(id: number): JourneySummary {
+  return { id, title: `Journey ${String(id)}`, subtitle: null, platform: "mobile", authorBotId: null, authorPlace: null, screenCount: 1, openComments: 0, createdAtMs: 5, updatedAtMs: 5 }
 }
 
 export function sampleComment(extra: Partial<DesignComment> = {}): DesignComment {

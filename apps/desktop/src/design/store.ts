@@ -80,18 +80,51 @@ export function setPlace(place: PlaceId | null) {
   if (place !== null) void loadJourneys()
 }
 
+let opening = 0
+let openingId: number | null = null
+
+function missingJourneyMessage(id: number): string {
+  return `no journey ${String(id)}`
+}
+
+function isMissingJourney(id: number, error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error)
+  return message === missingJourneyMessage(id)
+}
+
+function clearActive(): Partial<DesignState> {
+  return { journey: null, comments: [], selection: [], expanded: [], draft: null, thread: null, drawer: false, detail: null, palette: false }
+}
+
 export async function loadJourneys() {
   const place = designStore.get().place
   if (place === null) return
   try {
     const journeys = await ipc.listJourneys(place)
-    if (designStore.get().place === place) update(() => ({ journeys }))
+    if (designStore.get().place !== place) return
+    const active = designStore.get().journey
+    if (active === null || journeys.some((item) => item.id === active.id)) {
+      update(() => ({ journeys }))
+      return
+    }
+    if (openingId === active.id) opening += 1
+    update((current) => ({ journeys, ...clearActive(), error: current.error === missingJourneyMessage(active.id) ? null : current.error }))
   } catch (error) {
     reportError(error)
   }
 }
 
-let opening = 0
+export async function resync() {
+  const place = designStore.get().place
+  if (place === null) return
+  const ticket = opening
+  const id = designStore.get().journey?.id ?? null
+  await loadJourneys()
+  const state = designStore.get()
+  const active = state.journey
+  if (opening !== ticket || state.place !== place || active?.id !== id || state.journeys?.some((item) => item.id === id) !== true) return
+  await openJourney(id)
+}
 
 function mergeComments(local: readonly DesignComment[], fetched: readonly DesignComment[], since: number): DesignComment[] {
   const merged = fetched.map((comment) => {
@@ -116,6 +149,7 @@ export async function openJourney(id: number) {
   const place = designStore.get().place
   if (place === null) return
   opening += 1
+  openingId = id
   const ticket = opening
   const since = Date.now()
   try {
@@ -127,7 +161,9 @@ export async function openJourney(id: number) {
         : { journey, comments, selection: [], expanded: [], draft: null, thread: null, detail: null },
     )
   } catch (error) {
-    if (ticket === opening) reportError(error)
+    if (ticket !== opening || designStore.get().place !== place) return
+    if (isMissingJourney(id, error)) dropJourney(id)
+    else reportError(error)
   }
 }
 
@@ -136,16 +172,20 @@ export async function removeJourney(id: number) {
   if (place === null) return
   try {
     await ipc.deleteJourney(place, id)
+    if (designStore.get().place !== place) return
     dropJourney(id)
   } catch (error) {
-    reportError(error)
+    if (designStore.get().place !== place) return
+    if (isMissingJourney(id, error)) dropJourney(id)
+    else reportError(error)
   }
 }
 
 function dropJourney(id: number) {
+  if (openingId === id) opening += 1
   update((state) => ({
     journeys: state.journeys?.filter((item) => item.id !== id) ?? null,
-    ...(state.journey?.id === id ? { journey: null, comments: [], selection: [], draft: null, thread: null, detail: null } : {}),
+    ...(state.journey?.id === id ? { ...clearActive(), error: state.error === missingJourneyMessage(id) ? null : state.error } : {}),
   }))
 }
 
@@ -166,8 +206,7 @@ export function applyComment(comment: DesignComment) {
 export function handleEvent(event: DesignEvent) {
   const state = designStore.get()
   if (event === "resync") {
-    void loadJourneys()
-    if (state.journey !== null) void openJourney(state.journey.id)
+    void resync()
     return
   }
   if ("journey_created" in event) update((current) => ({ journeys: upsertSummary(current.journeys, event.journey_created) }))
