@@ -12,7 +12,7 @@ use mango_protocol::session::{
 };
 use mango_vault::{Entry, EntryChange, EntrySummary};
 use serde::Serialize;
-#[cfg(not(target_os = "ios"))]
+#[cfg(desktop)]
 use tauri::WebviewWindow;
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request, Response};
 use tauri::{AppHandle, State};
@@ -45,7 +45,7 @@ use crate::place::{
 use crate::push::{self, PushEnvironment, PushStatusDto};
 use crate::timeline::{self, TimelineEntryDto};
 use crate::vault::{self, CopyOutcome};
-#[cfg(not(target_os = "ios"))]
+#[cfg(desktop)]
 use crate::zoom;
 use crate::zoom::{Zoom, ZoomChange, ZoomError};
 
@@ -204,7 +204,7 @@ pub async fn attach(
 ) -> Result<u64, CommandError> {
     let size = terminal_size(cols, rows)?;
     let connector = places.connector(place.clone())?;
-    let is_mobile = mobile.unwrap_or(cfg!(target_os = "ios"));
+    let is_mobile = mobile.unwrap_or(cfg!(mobile));
     let sink = Arc::new(move |frame: Vec<u8>| output.send(InvokeResponseBody::Raw(frame)).is_ok());
     Ok(attachments.attach(place, connector, SessionId(session), size, is_mobile, sink))
 }
@@ -549,7 +549,7 @@ pub async fn vault_copy(
     vault::copy(&from, &to, name, replace).await
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(desktop)]
 #[tauri::command]
 pub fn zoom(
     window: WebviewWindow,
@@ -561,7 +561,7 @@ pub fn zoom(
     Ok(percent)
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(mobile)]
 #[tauri::command]
 pub fn zoom(zoom: State<'_, Zoom>, change: ZoomChange) -> Result<u16, ZoomError> {
     zoom.change(change)
@@ -612,7 +612,7 @@ pub async fn request_notification_permission() -> NotificationPermission {
     permissions::request_notification_permission().await
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(desktop)]
 #[tauri::command]
 pub fn local_daemon_issue(
     diagnostics: State<'_, crate::local_daemon::Diagnostics>,
@@ -620,7 +620,7 @@ pub fn local_daemon_issue(
     diagnostics.current()
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(mobile)]
 #[tauri::command]
 pub fn local_daemon_issue() -> Option<()> {
     None
@@ -677,7 +677,7 @@ pub async fn remove_remote_host(
     places.remove_remote_host(&attachments, &id).await
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(desktop)]
 #[tauri::command]
 pub async fn set_local_remote_access(
     app: AppHandle,
@@ -700,7 +700,7 @@ pub async fn set_local_remote_access(
     Ok(changed)
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(mobile)]
 #[tauri::command]
 pub async fn set_local_remote_access(
     _app: AppHandle,
@@ -710,7 +710,7 @@ pub async fn set_local_remote_access(
     places.save_local_remote_access(enabled).await
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(desktop)]
 #[tauri::command]
 pub async fn local_tailscale_address() -> Option<String> {
     use mango_transport::IdentitySource;
@@ -722,7 +722,7 @@ pub async fn local_tailscale_address() -> Option<String> {
         .map(|node| node.ipv4.to_string())
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(mobile)]
 #[tauri::command]
 pub fn local_tailscale_address() -> Option<String> {
     None

@@ -12,7 +12,7 @@ mod input;
 mod keep_alive;
 mod links;
 mod live_control;
-#[cfg(not(target_os = "ios"))]
+#[cfg(desktop)]
 mod local_daemon;
 mod media;
 mod mods;
@@ -33,7 +33,7 @@ mod widgets;
 mod zoom;
 
 use std::sync::Arc;
-#[cfg(not(target_os = "ios"))]
+#[cfg(desktop)]
 use std::sync::Mutex;
 
 use tauri::{Emitter, Manager};
@@ -88,9 +88,9 @@ pub fn run() -> Result<(), tauri::Error> {
         .plugin(tauri_plugin_mango_open::init())
         .plugin(tauri_plugin_mango_media::init())
         .setup(|app| {
-            #[cfg(target_os = "ios")]
+            #[cfg(mobile)]
             config::set_config_dir(app.path().app_config_dir()?);
-            #[cfg(not(target_os = "ios"))]
+            #[cfg(desktop)]
             {
                 let bundled_mango = app.path().resolve_external_bin("mango")?;
                 app_update::set_bundled_daemon_path(bundled_mango.clone());
@@ -163,12 +163,12 @@ pub fn run() -> Result<(), tauri::Error> {
                 app.handle(),
             )?));
             let zoom = Zoom::load(app.path().app_config_dir()?.join("zoom"));
-            #[cfg(not(target_os = "ios"))]
+            #[cfg(desktop)]
             if let Some(window) = app.get_webview_window("main") {
                 window.set_zoom(zoom::factor(zoom.percent()))?;
             }
             app.manage(zoom);
-            #[cfg(not(target_os = "ios"))]
+            #[cfg(desktop)]
             {
                 let handle = app.handle().clone();
                 let changed = move || {

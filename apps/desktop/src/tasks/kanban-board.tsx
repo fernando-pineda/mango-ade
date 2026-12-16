@@ -129,7 +129,7 @@ export function KanbanBoard({
   }
 
   const startDrag = (event: React.PointerEvent<HTMLElement>, entry: PlacedTask) => {
-    if (event.button !== 0) return
+    if (event.button !== 0 || event.pointerType === "touch") return
     const startX = event.clientX
     const startY = event.clientY
     let dragging = false

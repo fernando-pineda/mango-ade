@@ -4,15 +4,15 @@ use std::path::{Path, PathBuf};
 
 use mango_client::ClientError;
 use mango_host::is_skill_folder;
-#[cfg(target_os = "ios")]
+#[cfg(mobile)]
 use std::net::Ipv4Addr;
-#[cfg(target_os = "ios")]
+#[cfg(mobile)]
 use std::sync::OnceLock;
 
 use mango_transport::{HostCredentialPaths, QUIC_PORT, QuicConnection, connect_quic};
-#[cfg(target_os = "ios")]
+#[cfg(mobile)]
 use mango_transport::{IdentityError, IdentitySource, LocalNode, UserId};
-#[cfg(not(target_os = "ios"))]
+#[cfg(desktop)]
 use mango_transport::{TailscaleCli, default_config_path, default_socket_path};
 use serde::{Deserialize, Serialize};
 use toml::Table;
@@ -128,7 +128,7 @@ impl<'de> Deserialize<'de> for PlaceId {
 
 #[derive(Debug, Clone)]
 pub enum Target {
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(desktop)]
     Unix(PathBuf),
     Quic {
         address: SocketAddr,
@@ -136,19 +136,19 @@ pub enum Target {
     },
 }
 
-#[cfg(target_os = "ios")]
-static IOS_CONFIG_DIR: OnceLock<PathBuf> = OnceLock::new();
+#[cfg(mobile)]
+static MOBILE_CONFIG_DIR: OnceLock<PathBuf> = OnceLock::new();
 
-#[cfg(target_os = "ios")]
+#[cfg(mobile)]
 pub fn set_config_dir(dir: PathBuf) {
-    let _ = IOS_CONFIG_DIR.set(dir);
+    let _ = MOBILE_CONFIG_DIR.set(dir);
 }
 
-#[cfg(target_os = "ios")]
-struct IosTailscaleIdentity;
+#[cfg(mobile)]
+struct MobileTailscaleIdentity;
 
-#[cfg(target_os = "ios")]
-impl IdentitySource for IosTailscaleIdentity {
+#[cfg(mobile)]
+impl IdentitySource for MobileTailscaleIdentity {
     async fn local(&self) -> Result<LocalNode, IdentityError> {
         Ok(LocalNode {
             user: UserId(1),
@@ -161,7 +161,7 @@ impl IdentitySource for IosTailscaleIdentity {
     }
 }
 
-#[cfg(any(target_os = "ios", test))]
+#[cfg(any(mobile, test))]
 pub fn is_tailscale_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
@@ -179,11 +179,11 @@ pub async fn open_quic(
     address: SocketAddr,
     credential: &HostCredentialPaths,
 ) -> Result<QuicConnection, ClientError> {
-    #[cfg(target_os = "ios")]
+    #[cfg(mobile)]
     {
-        Ok(connect_quic(&IosTailscaleIdentity, address, credential).await?)
+        Ok(connect_quic(&MobileTailscaleIdentity, address, credential).await?)
     }
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(desktop)]
     {
         Ok(connect_quic(&TailscaleCli, address, credential).await?)
     }
@@ -226,6 +226,7 @@ struct ConfigFile {
     local: Option<LocalSection>,
     skill: Option<SkillSection>,
     mods: Option<Table>,
+    #[cfg_attr(mobile, allow(dead_code))]
     live_control: Option<Table>,
 }
 
@@ -304,27 +305,27 @@ pub enum ConfigError {
 }
 
 pub fn config_path() -> Result<PathBuf, ConfigError> {
-    #[cfg(target_os = "ios")]
+    #[cfg(mobile)]
     {
-        IOS_CONFIG_DIR
+        MOBILE_CONFIG_DIR
             .get()
             .map(|dir| dir.join("config.toml"))
             .ok_or(ConfigError::ConfigPath(mango_transport::ConfigPathError))
     }
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(desktop)]
     {
         Ok(default_config_path()?)
     }
 }
 
 fn credential_paths() -> Result<HostCredentialPaths, ConfigError> {
-    #[cfg(target_os = "ios")]
+    #[cfg(mobile)]
     {
         Ok(HostCredentialPaths::beside(
             &config_path()?.with_file_name("mango.sock"),
         ))
     }
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(desktop)]
     {
         Ok(HostCredentialPaths::beside(&default_socket_path()?))
     }
@@ -368,7 +369,7 @@ fn load_from(file: Result<ConfigFile, ConfigError>) -> Vec<PlaceConfig> {
         }
         Err(error) => places.push(invalid_host(&error)),
     }
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(desktop)]
     places.push(PlaceConfig {
         id: PlaceId::local(),
         label: local_label().to_owned(),
@@ -434,10 +435,12 @@ pub fn mod_configs() -> Result<Table, ConfigError> {
     read().map(|file| file.mods.unwrap_or_default())
 }
 
+#[cfg(desktop)]
 pub fn live_control() -> Result<Table, ConfigError> {
     read().map(|file| file.live_control.unwrap_or_default())
 }
 
+#[cfg(desktop)]
 pub fn save_live_control(values: &Table) -> Result<(), ConfigError> {
     let path = config_path()?;
     let parsed = values
@@ -639,7 +642,7 @@ pub(crate) fn remove_remote_host_at(path: &Path, id: &PlaceId) -> Result<(), Con
     })
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(desktop)]
 pub fn local_remote_access() -> bool {
     read()
         .ok()
@@ -702,7 +705,7 @@ pub fn save_usage_command(name: &str, command: Option<&UsageCommand>) -> Result<
     write_usage_command(&config_path()?, name, command)
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(desktop)]
 fn local_label() -> &'static str {
     if cfg!(target_os = "macos") {
         "mac"

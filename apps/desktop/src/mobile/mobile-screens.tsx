@@ -338,7 +338,7 @@ export function MobileVaultScreen({ onOpenDrawer }: { onOpenDrawer: () => void }
 
       <MobileOfflineBanner message={offlineMessage} />
 
-      <div className="flex shrink-0 items-center px-4 pt-3">
+      <div className="flex shrink-0 items-center px-4 pt-3 tablet:px-[max(1rem,calc((100%-48rem)/2))]">
         <RemotePlaceSwitch remotes={remotes} place={place} onChange={setPlace} />
       </div>
 
@@ -351,7 +351,7 @@ export function MobileVaultScreen({ onOpenDrawer }: { onOpenDrawer: () => void }
               : "Connect a machine to view Vault."}
         </p>
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col gap-3 p-3.5">
+        <div className="flex min-h-0 flex-1 flex-col gap-3 p-3.5 tablet:px-[max(1rem,calc((100%-48rem)/2))]">
           <Input aria-label="Search entries" leadingIcon={RiSearchLine} placeholder="Search entries" value={query} onChange={setQuery} />
 
           {notice ? (
@@ -482,11 +482,11 @@ export function MobileSettingsScreen({
       </div>
 
       {tab === "machines" ? (
-        <div className="mobile-scroll mobile-safe-bottom min-h-0 flex-1 overflow-y-auto px-4 py-4">
+        <div className="mobile-scroll mobile-safe-bottom min-h-0 flex-1 overflow-y-auto px-4 py-4 tablet:px-[max(1rem,calc((100%-48rem)/2))]">
           {settings === null ? <p className="text-text-tertiary">Loading…</p> : <MachinesSection settings={settings} onSaved={onSaved} />}
         </div>
       ) : (
-        <div className="mobile-scroll mobile-safe-bottom min-h-0 flex-1 overflow-y-auto px-4 py-4">
+        <div className="mobile-scroll mobile-safe-bottom min-h-0 flex-1 overflow-y-auto px-4 py-4 tablet:px-[max(1rem,calc((100%-48rem)/2))]">
           {settings === null ? (
             <p className="text-text-tertiary">Loading…</p>
           ) : tab === "skill" ? (

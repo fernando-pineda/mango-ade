@@ -1,6 +1,8 @@
 @import "./styles/globals.css";
 @import "@xterm/xterm/css/xterm.css";
 
+@custom-variant tablet (&:where([data-mobile-layout="tablet"] *));
+
 @font-face {
   font-family: "Inter Variable";
   font-style: normal;

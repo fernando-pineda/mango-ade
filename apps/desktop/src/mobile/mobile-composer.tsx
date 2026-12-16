@@ -159,7 +159,7 @@ export function MobileComposer({
 
   return (
     <div
-      className="relative shrink-0 bg-background-full px-3 pt-2"
+      className="relative shrink-0 bg-background-full px-3 pt-2 tablet:px-[max(0.75rem,calc((100%-48rem)/2))]"
       data-slot="mobile-composer"
       style={{ paddingBottom }}
     >

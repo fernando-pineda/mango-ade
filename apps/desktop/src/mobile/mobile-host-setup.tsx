@@ -8,6 +8,7 @@ import { PendingGlyph } from "@/components/pending-glyph"
 import { Input } from "@/components/base/input/input"
 import { keepPlaces, shownBotStore } from "@/bots/store"
 import { saveHost, type PlaceSnapshot, type Settings } from "@/lib/ipc"
+import { MOBILE_OS_NAME } from "@/lib/platform"
 import { placeDot, placeText } from "@/lib/place-status"
 import { cx } from "@/utils/cx"
 import { pruneGone } from "@/state/workspace"
@@ -62,7 +63,7 @@ export function MobileHostSetup({
           </div>
           <div className="min-w-0 flex-1">
             <h1 className="text-title-3-semibold text-text-primary">Connect to Host</h1>
-            <p className="text-body-2-regular text-text-secondary">Mango on iOS connects directly to your Host over Tailscale.</p>
+            <p className="text-body-2-regular text-text-secondary">Mango on {MOBILE_OS_NAME} connects directly to your Host over Tailscale.</p>
           </div>
         </div>
 

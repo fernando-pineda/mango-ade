@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+prepare_only=0
+debug=0
+out_dir="${ANDROID_APK_OUT:-}"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --prepare-only)
+      prepare_only=1
+      shift
+      ;;
+    --debug)
+      debug=1
+      shift
+      ;;
+    --out)
+      out_dir="$2"
+      shift 2
+      ;;
+    *)
+      echo "usage: $0 [--prepare-only] [--debug] [--out <dir>]" >&2
+      exit 1
+      ;;
+  esac
+done
+
+export ANDROID_HOME="${ANDROID_HOME:-$HOME/android-sdk}"
+if [[ -z "${NDK_HOME:-}" ]]; then
+  NDK_HOME="$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+fi
+export NDK_HOME
+build_tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+targets="${ANDROID_TARGETS:-aarch64}"
+
+if [[ ! -d src-tauri/gen/android ]]; then
+  pnpm tauri android init --ci --skip-targets-install
+fi
+python3 scripts/android_project.py overlay src-tauri/android src-tauri/icons/android src-tauri/gen/android
+if [[ "$prepare_only" -eq 1 ]]; then
+  exit 0
+fi
+
+read -r -a target_args <<<"$targets"
+build_args=(--apk --ci)
+for target in "${target_args[@]}"; do
+  build_args+=(--target "$target")
+done
+
+apk_root="src-tauri/gen/android/app/build/outputs/apk/universal"
+if [[ "$debug" -eq 1 ]]; then
+  pnpm tauri android build --debug "${build_args[@]}"
+  apk="$apk_root/debug/app-universal-debug.apk"
+else
+  pnpm tauri android build "${build_args[@]}"
+  unsigned="$apk_root/release/app-universal-release-unsigned.apk"
+  keystore="${ANDROID_KEYSTORE:-$HOME/.config/mango/android/mango-release.jks}"
+  password_file="${ANDROID_KEYSTORE_PASSWORD_FILE:-$keystore.password}"
+  alias="${ANDROID_KEY_ALIAS:-mango}"
+  if [[ ! -f "$keystore" ]]; then
+    if [[ -n "${ANDROID_KEYSTORE:-}" || -n "${ANDROID_KEYSTORE_PASSWORD_FILE:-}" ]]; then
+      echo "keystore not found: $keystore" >&2
+      exit 1
+    fi
+    if [[ -e "$password_file" ]]; then
+      echo "refusing to replace $password_file without its keystore" >&2
+      exit 1
+    fi
+    mkdir -p "$(dirname "$keystore")"
+    chmod 700 "$(dirname "$keystore")"
+    (umask 077 && head -c 32 /dev/urandom | base64 | tr -d '/+=' >"$password_file")
+    keytool -genkeypair -keystore "$keystore" -alias "$alias" -keyalg RSA -keysize 4096 -validity 10000 \
+      -storepass:file "$password_file" -keypass:file "$password_file" -dname "CN=Mango" >/dev/null
+    chmod 600 "$keystore"
+  fi
+  apk="$apk_root/release/app-universal-release.apk"
+  "$build_tools/zipalign" -f -p 4 "$unsigned" "$apk"
+  "$build_tools/apksigner" sign --ks "$keystore" --ks-key-alias "$alias" \
+    --ks-pass "file:$password_file" "$apk"
+  "$build_tools/apksigner" verify "$apk"
+fi
+
+badging="$("$build_tools/aapt2" dump badging "$apk")"
+entries="$(unzip -Z1 "$apk")"
+grep -q "package: name='app.mango.android'" <<<"$badging"
+grep -qx "assets/tauri.conf.json" <<<"$entries"
+if [[ "$targets" == *aarch64* ]]; then
+  grep -q "native-code: .*'arm64-v8a'" <<<"$badging"
+  grep -qx "lib/arm64-v8a/libmango_desktop.so" <<<"$entries"
+fi
+grep -E "^(package|minSdkVersion|targetSdkVersion|native-code|supports-screens)" <<<"$badging"
+
+if [[ -n "$out_dir" ]]; then
+  mkdir -p "$out_dir"
+  version="$(python3 -c 'import json; print(json.load(open("src-tauri/tauri.android.conf.json"))["version"])')"
+  flavor="$([[ "$debug" -eq 1 ]] && echo debug || echo release)"
+  cp "$apk" "$out_dir/Mango-$version-android-$flavor.apk"
+  apk="$out_dir/Mango-$version-android-$flavor.apk"
+fi
+echo "$apk"

@@ -59,6 +59,15 @@ describe("startHomeScreenWidgets", () => {
     vi.useRealTimers()
   })
 
+  it("never touches the iOS Home Screen bridge on Android", async () => {
+    stop = startHomeScreenWidgets(true)
+    placesStore.set({ places: [STUDIO] as never, sessions: new Map(), displays: new Set() })
+    await vi.runAllTimersAsync()
+    expect(mocks.pendingActions).not.toHaveBeenCalled()
+    expect(mocks.syncHomeScreen).not.toHaveBeenCalled()
+    expect(mocks.takeLink).not.toHaveBeenCalled()
+  })
+
   it("replays each Home Screen tap once even when drains overlap, then syncs the loaded machine", async () => {
     stop = startHomeScreenWidgets()
     placesStore.set({ places: [STUDIO] as never, sessions: new Map(), displays: new Set() })
