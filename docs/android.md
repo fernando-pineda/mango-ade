@@ -57,7 +57,7 @@ For Google Play, upload an Android App Bundle signed with your upload key instea
 ## Install
 
 ```sh
-adb install -r ~/mango-apk/Mango-2.7.0-android-release.apk
+adb install -r ~/mango-apk/Mango-2.8.0-android-release.apk
 ```
 
 Or copy the APK to the device and open it (allow installs from that app once). Identifier `app.mango.android`, minimum Android 8.0 (API 26), target API 37.
