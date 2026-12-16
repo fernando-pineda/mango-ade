@@ -12,6 +12,7 @@ mod runners;
 mod schedule;
 mod service;
 mod store;
+mod tui_model;
 mod web_search;
 
 pub use peers::{ConfiguredPeer, local_hostname, read_configured_peers, read_local_place_name};

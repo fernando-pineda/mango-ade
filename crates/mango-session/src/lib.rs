@@ -25,7 +25,10 @@ mod wire;
 
 pub use holder::{HolderError, run_holder};
 pub use launch::HolderCommand;
-pub use launch_alias::{LaunchAliasError, LaunchAliases};
+pub use launch_alias::{
+    LaunchAliasError, LaunchAliases, OpencodeArg, is_opencode, opencode_args, opencode_directory,
+    opencode_root_tui,
+};
 pub use login_env::{LoginEnvStatus, read_login_env_status};
 pub use prompt_gate::{
     InteractivePrompt, PromptKind, detect as detect_interactive_prompt,

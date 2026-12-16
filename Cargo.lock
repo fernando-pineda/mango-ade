@@ -2707,6 +2707,7 @@ dependencies = [
  "mango-client",
  "mango-daemon",
  "mango-protocol",
+ "mango-session",
  "mango-transport",
  "reqwest",
  "rusqlite",

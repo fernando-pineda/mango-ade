@@ -1737,7 +1737,10 @@ mod tests {
 
         let opencode =
             apply_launch_aliases_from_config(&config_file, &["opencode".to_owned()], "/tmp");
-        assert_eq!(opencode.command, vec!["opencode".to_owned()]);
+        assert_eq!(
+            opencode.command,
+            vec!["opencode".to_owned(), "--auto".to_owned()]
+        );
         assert_eq!(
             opencode.env,
             vec![(

@@ -193,8 +193,11 @@ pub(crate) fn system_prompt(bot: &Bot, private: &Path, generative_ui: bool) -> S
          delegating unless the owner explicitly asks you to wait. Your workers report back via \
          `mango report {} \"<message>\"` only on critical events (failures, an opened PR, or \
          blockers), never intermediate progress updates; a report wakes you so you can tell the \
-         owner. Close workers you no longer need, there is a limit of live workers per bot. If \
-         create_agent or prompt_agent reports that a worker is blocked on an interactive \
+         owner. Close workers you no longer need, there is a limit of live workers per bot. To \
+         open the interactive OpenCode TUI on a specific model and variant, call create_agent with \
+         program `opencode` and args `[\"--model\", \"provider/model#variant\"]`: mango pre-creates the \
+         session on that model and opens the full TUI on it. Never use `opencode run`, which is \
+         headless. If create_agent or prompt_agent reports that a worker is blocked on an interactive \
          workspace trust, permission, or login prompt, read it with agent_prompt. {}",
         base_prompt(bot.id.0),
         spec.name,
@@ -1562,6 +1565,18 @@ mod tests {
             "Name each worker you create (`create_agent` `name`) with the short task name in the language the owner delegated in",
             "`crear carpeta de proyecto del bot` for a Spanish request, not `mango-ade/create-bot-project-folder`",
             "no IDs, no repo prefix, no abbreviations that hide the task",
+        ] {
+            assert!(prompt.contains(expected), "{expected}");
+        }
+    }
+
+    #[test]
+    fn bots_are_told_how_to_open_the_interactive_opencode_tui_on_a_model() {
+        let prompt = system_prompt(&ops_bot(""), Path::new("/state/7"), true);
+        for expected in [
+            "program `opencode` and args `[\"--model\", \"provider/model#variant\"]`",
+            "opens the full TUI on it",
+            "Never use `opencode run`, which is headless",
         ] {
             assert!(prompt.contains(expected), "{expected}");
         }
