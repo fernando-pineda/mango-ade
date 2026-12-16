@@ -16,7 +16,7 @@ export function MeetMangoSection() {
         className="mb-6 flex flex-wrap items-end justify-between gap-4"
       >
         <div>
-          <p className="font-mono text-xs tracking-[0.18em] text-muted-foreground uppercase">Mango 2.0</p>
+          <p className="font-mono text-xs tracking-[0.18em] text-muted-foreground uppercase">Mango 2.0 tour</p>
           <h2
             id="meet-mango-heading"
             className="font-display mt-2 text-3xl leading-[1.12] font-[450] tracking-tight text-balance sm:text-4xl"
@@ -25,7 +25,7 @@ export function MeetMangoSection() {
           </h2>
         </div>
         <p className="max-w-md text-base leading-relaxed text-muted-foreground text-pretty">
-          A one-minute tour of persistent agents, the Tasks Kanban, the floating agent browser, and the iOS app, recorded from the real app.
+          A one-minute tour of persistent agents, the Tasks Kanban, the agent browser, and the iOS app, recorded from the real app.
         </p>
       </motion.div>
 
@@ -43,7 +43,7 @@ export function MeetMangoSection() {
           poster={MEET_MANGO_VIDEO.poster}
           width={MEET_MANGO_VIDEO.width}
           height={MEET_MANGO_VIDEO.height}
-          aria-label="Meet Mango, the Mango 2.0 product video"
+          aria-label="Meet Mango, a product tour"
           className="block aspect-video h-auto w-full bg-black"
         >
           <source src={MEET_MANGO_VIDEO.src} type="video/mp4" />

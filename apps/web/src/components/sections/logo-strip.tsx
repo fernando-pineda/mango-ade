@@ -4,6 +4,7 @@ const ECOSYSTEM_MARKS = [
   { name: "Claude Code", className: "font-display text-lg font-semibold tracking-tight" },
   { name: "CODEX", className: "text-base font-black tracking-[0.14em]" },
   { name: "Antigravity", className: "text-[17px] font-semibold tracking-tight" },
+  { name: "OpenCode", className: "font-mono text-[15px] font-medium tracking-tight" },
   { name: "TAILSCALE", className: "font-mono text-sm tracking-[0.22em]" },
   { name: "tauri 2", className: "font-mono text-base font-medium tracking-tight" },
   { name: "RUST", className: "text-base font-extrabold tracking-[0.08em]" },
