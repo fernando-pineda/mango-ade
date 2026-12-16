@@ -11,8 +11,8 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } 
 import { DropdownMenuItem } from "@/components/base/dropdown-menu/dropdown-menu"
 import { useNow } from "@/lib/clock"
 import { isConnected } from "@/lib/place-status"
-import { IS_MAC } from "@/lib/platform"
 import { cx } from "@/utils/cx"
+import { sidebarHeaderInset } from "@/shell/mac-window-chrome"
 import { ModsMachines } from "@/mods/machines"
 import { requestClose } from "@/state/close-confirmation"
 import { draggedSession } from "@/state/drag"
@@ -91,9 +91,7 @@ export function AgentsSidebar() {
       <div
         className={cx(
           "flex shrink-0 items-center gap-2 pr-3",
-          IS_MAC
-            ? "h-[calc(44px/var(--app-zoom,1))] pl-[calc(72px/var(--app-zoom,1))] transition-[padding] duration-200 in-data-fullscreen:pl-3.5 motion-reduce:transition-none"
-            : "h-11 pl-3.5",
+          sidebarHeaderInset(),
         )}
         data-brand="mango"
         data-tauri-drag-region

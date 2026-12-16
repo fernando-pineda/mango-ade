@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from "react"
 
 import { IS_MOBILE } from "@/lib/platform"
+import { cx } from "@/utils/cx"
 import { MobileApp } from "@/mobile/mobile-app"
 
 import { BotDialogs } from "@/bots/bot-dialogs"
@@ -15,6 +16,7 @@ import { DaemonStartupBanner } from "@/components/daemon-startup-banner"
 import { ConnectionBanner } from "@/shell/connection-banner"
 import { ZoomToast } from "@/shell/zoom-toast"
 import { installShortcuts } from "@/install-shortcuts"
+import { shellPadding } from "@/shell/mac-window-chrome"
 import { AgentsSidebar } from "@/sidebar/agents-sidebar"
 import { closeSettings, viewStore, workspaceViewStore } from "@/state/view"
 import { ShownTab, useShownTab } from "@/tabs/shown-tab"
@@ -48,7 +50,7 @@ function DesktopApp() {
   )
 
   return (
-    <div className="flex h-full gap-3 bg-background-full p-3" data-tauri-drag-region>
+    <div className={cx("flex h-full gap-3 bg-background-full", shellPadding())} data-tauri-drag-region>
       <AgentsSidebar />
       <main className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-3xl border border-separator-border bg-background-secondary-default">
         <DaemonStartupBanner />
