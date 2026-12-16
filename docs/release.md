@@ -68,7 +68,7 @@ pnpm --dir apps/desktop ios:testflight
 
 ### 3. Android APK
 
-From a Linux or macOS checkout with the Android SDK, NDK, JDK 21 and the `aarch64-linux-android` Rust target, build and sign the release APK with `pnpm --dir apps/desktop android:build --out <dir>`. See [`docs/android.md`](android.md) for prerequisites, signing and the checks the script runs.
+From a Linux or macOS checkout with the Android SDK, NDK, JDK 21 and the `aarch64-linux-android` Rust target, build and sign the release APK with `pnpm --dir apps/desktop android:build --out <dir>`. See [`docs/android.md`](android.md) for prerequisites, signing and the checks the script runs. The release workflow does not build it: attach `Mango-X.Y.Z-android-release.apk` to the GitHub Release by hand and include it in `SHA256SUMS.txt`.
 
 ### 4. `@mango-ade/tools` npm Publish
 

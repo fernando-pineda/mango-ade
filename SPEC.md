@@ -258,7 +258,7 @@ A bot is a terminal running a coding-agent CLI (claude, codex, vibe, ...), opene
 - UI mods in `~/.config/mango/mods/<name>/` (JS or TS). No limits: a mod may replace any view, including the terminal renderer. Performance of a mod is the user's responsibility. Reloaded on save; `mango mod check` validates.
 - Daemon hooks: executables in any language run on events.
 - Built-in views use the same mod API.
-- `mango app --no-mods` starts without mods.
+- The desktop app started with `--no-mods` runs without mods.
 - Bundled mods: host usage (CPU, RAM, disk, per agent) and subscription usage (footer).
 - Config, mods and templates are plain files that can be versioned.
 - Launch aliases: the `[launch]` table of `config.toml` has one entry per program file name, `[launch.<program>]` with `args` (added right after the program; an argument already in the command is not added twice) and `env` (set for the session; mango's own session variables and PATH take precedence). The daemon of each place reads its own file at every session launch (create and relaunch), so an edit applies to the next launch without a restart; the stored and listed command stays what the caller sent. Only the program matches (`/usr/bin/x` matches `x`); a command run through a shell wrapper (`sh -c "..."`) is left alone. A missing file or table changes nothing; a malformed table starts sessions unchanged, is logged by the daemon and is shown by `mango doctor`. No entry ships with mango. `env` is for mode switches, not secrets (secrets go to the vault).

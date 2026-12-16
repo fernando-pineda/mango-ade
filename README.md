@@ -81,7 +81,7 @@ Tagged releases (`v*`) publish the following assets on [GitHub Releases](https:/
 - `Mango-macos-aarch64.app.zip`: Native macOS Apple Silicon Tauri desktop application.
 - `mango-macos-aarch64`: macOS Apple Silicon CLI and daemon binary.
 - `mango-linux-x86_64`: Linux x86_64 CLI and daemon binary.
-- `Mango-<version>-android-release.apk`: signed Android arm64 app for phones and tablets (`app.mango.android`, Android 8.0 or newer).
+- `Mango-<version>-android-release.apk`: signed Android arm64 app for phones and tablets (`app.mango.android`, Android 8.0 or newer), built with `android:build` and attached by hand (the release workflow does not build it).
 - `mango-tools.tgz`: `@mango-ade/tools` from the same commit, installed by `install.sh` and reinstalled by every Mango update when mango-tools is installed.
 - `SKILL.md`: Agent skill instructions for driving Mango from inside a session.
 
@@ -223,6 +223,7 @@ mango app update map --dir ./bundle --replace-files
 mango app get map --out ./map-export
 mango app list --json
 mango app backend-call map ping '{}'
+mango app backend-restart map
 mango app delete map
 ```
 
