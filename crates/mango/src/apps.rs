@@ -535,6 +535,7 @@ pub(crate) mod tests {
         assert!(read_bundle(&scratch.0).is_err());
         assert!(read_source(&scratch.0.join("escape")).is_err());
         assert!(read_source(&scratch.0).is_err());
+        fs::remove_file(scratch.0.join("escape")).unwrap();
         assert_eq!(read_source(&secret).unwrap(), b"secret");
         let fifo = scratch.0.join("pipe");
         std::process::Command::new("mkfifo")
