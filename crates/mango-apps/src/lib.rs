@@ -1,6 +1,7 @@
 mod backend;
 mod service;
 mod store;
+mod uploads;
 
 pub use backend::{BackendEnv, Env, InheritedEnv};
 pub use service::{AppsService, OpenError};

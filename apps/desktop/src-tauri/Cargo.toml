@@ -64,6 +64,7 @@ ring.workspace = true
 rustls.workspace = true
 
 [dev-dependencies]
+mango-apps.workspace = true
 mango-bus.workspace = true
 mango-daemon.workspace = true
 mango-session = { path = "../../../crates/mango-session" }

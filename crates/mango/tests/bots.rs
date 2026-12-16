@@ -979,7 +979,35 @@ async fn a_bot_builds_and_updates_a_mango_app_with_its_tools() {
             .await,
     );
     assert!(updated.contains("\\\"file_count\\\":2"), "{updated}");
+    let dist = host.dir.join("tea-dist");
+    std::fs::create_dir_all(dist.join("assets")).unwrap();
+    std::fs::write(dist.join("index.html"), "<h1>Built</h1>").unwrap();
+    let font: Vec<u8> = (0..=255).collect();
+    std::fs::write(dist.join("assets/tea.woff2"), &font).unwrap();
+    let published = said(
+        &host
+            .turn(
+                bot,
+                &format!(
+                    "tool app_update {{\"slug\":\"tea-timer\",\"source_dir\":\"{}\",\"replace_files\":true}}",
+                    dist.display()
+                ),
+            )
+            .await,
+    );
+    assert!(published.contains("\\\"file_count\\\":2"), "{published}");
     let mut client = host.client().await;
+    let AppsResponse::File(served) = client
+        .request::<Apps>(AppsRequest::File {
+            slug: "tea-timer".to_owned(),
+            path: "assets/tea.woff2".to_owned(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected the font");
+    };
+    assert_eq!(served.content, font);
     let AppsResponse::Apps(apps) = client.request::<Apps>(AppsRequest::List).await.unwrap() else {
         panic!("expected apps");
     };
@@ -991,7 +1019,7 @@ async fn a_bot_builds_and_updates_a_mango_app_with_its_tools() {
             .turn(bot, "tool app_get {\"slug\":\"tea-timer\"}")
             .await,
     );
-    assert!(fetched.contains("<h1>Tea</h1>"), "{fetched}");
+    assert!(fetched.contains("<h1>Built</h1>"), "{fetched}");
     let deleted = said(
         &host
             .turn(bot, "tool app_delete {\"slug\":\"tea-timer\"}")

@@ -94,7 +94,10 @@ self-contained web apps stored on this machine, such as dashboards, trackers, ca
 small tools. Build or change one when the owner asks for an app or a tool that would serve them \
 better than a chat reply: inspect with app_list and app_get, create with app_create (html for a \
 single file, or files with relative paths and an index.html entry), change with app_update, \
-remove with app_delete. An open app reloads by itself after an update. Apps run in a sandboxed \
+remove with app_delete. For a compiled bundle, large files or binary assets, never paste their \
+bytes: pass source_dir (absolute folder path, backend/ included) or a file's source_path, or run \
+mango app create|update <slug> --dir <folder> in a shell; add replace_files to make the app match \
+the folder exactly. An open app reloads by itself after an update. Apps run in a sandboxed \
 frame with no network and no build step, so inline or bundle every script, style and asset, \
 and keep a single HTML document (the entry) with in-page or hash routing. \
 Inside the app, window.mango gives async persistent storage (await mango.storage.get(key), \

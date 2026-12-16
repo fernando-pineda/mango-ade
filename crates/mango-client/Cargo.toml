@@ -15,4 +15,4 @@ mango-protocol.workspace = true
 mango-transport.workspace = true
 postcard.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["net"] }
+tokio = { workspace = true, features = ["net", "time"] }

@@ -654,6 +654,135 @@ fn secret_names(host: &Host) -> Vec<String> {
 }
 
 #[test]
+fn mango_app_publishes_a_large_folder_and_exports_it_byte_for_byte() {
+    let host = Host::start();
+    let bundle = host.dir.join("bundle");
+    let put = |relative: &str, content: &[u8]| {
+        let path = bundle.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    };
+    let video: Vec<u8> = (0..17 * 1024 * 1024 + 11)
+        .map(|index: usize| (index % 241) as u8)
+        .collect();
+    let script = "let tick = 0;\n".repeat(400_000);
+    put("index.html", b"<script src=assets/app.js></script>");
+    put("assets/app.js", script.as_bytes());
+    put("assets/intro.mp4", &video);
+    put("node_modules/react/index.js", b"junk");
+    put(".git/HEAD", b"ref");
+    let notes = host.dir.join("notes.txt");
+    std::fs::write(&notes, "release notes").unwrap();
+    let dir = bundle.to_str().unwrap();
+
+    let forged = mango(&host.dir, None)
+        .env("MANGO_BOT_ID", "5")
+        .args(["app", "create", "clip", "--name", "Clip", "--dir", dir])
+        .output()
+        .unwrap();
+    assert!(!forged.status.success());
+    assert!(
+        String::from_utf8_lossy(&forged.stderr)
+            .contains("only agent 5 may create an app as itself")
+    );
+
+    let created = json(&host.ok(
+        None,
+        &[
+            "app", "create", "clip", "--name", "Clip", "--icon", "🎬", "--tag", "media", "--dir",
+            dir, "--json",
+        ],
+    ));
+    assert_eq!(created["file_count"], 3);
+    assert_eq!(
+        created["total_bytes"],
+        (video.len() + script.len() + 35) as u64
+    );
+    assert_eq!(created["tags"], serde_json::json!(["media"]));
+
+    let file = format!("docs/notes.txt={}", notes.display());
+    let updated = host.ok(
+        None,
+        &[
+            "app",
+            "update",
+            "clip",
+            "--file",
+            &file,
+            "--remove",
+            "assets/app.js",
+        ],
+    );
+    assert!(
+        updated.starts_with("Updated app clip (3 files,"),
+        "{updated}"
+    );
+
+    let out = host.dir.join("export");
+    let exported = host.ok(
+        None,
+        &["app", "get", "clip", "--out", out.to_str().unwrap()],
+    );
+    assert_eq!(
+        exported.trim(),
+        format!("Wrote 3 files to {}.", out.display())
+    );
+    assert_eq!(std::fs::read(out.join("assets/intro.mp4")).unwrap(), video);
+    assert_eq!(
+        std::fs::read_to_string(out.join("docs/notes.txt")).unwrap(),
+        "release notes"
+    );
+    assert!(!out.join("assets/app.js").exists());
+    let occupied = host.run(
+        None,
+        &["app", "get", "clip", "--out", out.to_str().unwrap()],
+    );
+    assert!(!occupied.status.success());
+
+    let replaced = json(&host.ok(
+        None,
+        &[
+            "app",
+            "update",
+            "clip",
+            "--dir",
+            dir,
+            "--replace-files",
+            "--json",
+        ],
+    ));
+    assert_eq!(replaced["file_count"], 3);
+    let listed = json(&host.ok(None, &["app", "list", "--json"]));
+    assert_eq!(listed[0]["slug"], "clip");
+    let detail = host.ok(None, &["app", "get", "clip"]);
+    assert!(detail.contains("assets/app.js\t"), "{detail}");
+    assert!(!detail.contains("docs/notes.txt"), "{detail}");
+
+    let ambiguous = host.run(
+        None,
+        &[
+            "app",
+            "update",
+            "clip",
+            "--dir",
+            dir,
+            "--file",
+            &format!("index.html={}", notes.display()),
+        ],
+    );
+    assert!(!ambiguous.status.success());
+    assert!(String::from_utf8_lossy(&ambiguous.stderr).contains("more than once"));
+
+    assert_eq!(
+        host.ok(None, &["app", "delete", "clip"]).trim(),
+        "Deleted app clip."
+    );
+    let missing = host.run(None, &["app", "get", "clip"]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("no app named \"clip\""));
+}
+
+#[test]
 fn the_owner_removes_vault_entries_by_name() {
     let host = Host::start();
     for name in ["alpha", "beta", "gamma"] {
