@@ -15,7 +15,7 @@ use crate::place::{CommandError, Connector};
 
 pub const MAX_CLIPBOARD_TEXT_BYTES: usize = 4 * 1024 * 1024;
 
-#[cfg_attr(target_os = "ios", allow(dead_code))]
+#[cfg_attr(mobile, allow(dead_code))]
 pub enum Clipboard {
     Files(Vec<PathBuf>),
     Text(String),
@@ -86,7 +86,7 @@ pub fn normalize_clipboard_text(text: String) -> Option<String> {
     if text.is_empty() { None } else { Some(text) }
 }
 
-#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+#[cfg_attr(desktop, allow(dead_code))]
 pub fn is_empty_clipboard_message(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     lower.contains("clipboard is empty")
@@ -106,7 +106,7 @@ pub fn write_clipboard_text<R: Runtime>(
     }
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(mobile)]
 pub fn read_clipboard<R: Runtime>(app: &AppHandle<R>) -> Result<Clipboard, CommandError> {
     Ok(match read_clipboard_text(app)? {
         Some(text) => Clipboard::Text(text),
@@ -114,7 +114,7 @@ pub fn read_clipboard<R: Runtime>(app: &AppHandle<R>) -> Result<Clipboard, Comma
     })
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(mobile)]
 pub fn read_clipboard_text<R: Runtime>(app: &AppHandle<R>) -> Result<Option<String>, CommandError> {
     match app.clipboard().read_text() {
         Ok(text) => Ok(normalize_clipboard_text(text)),
@@ -123,7 +123,7 @@ pub fn read_clipboard_text<R: Runtime>(app: &AppHandle<R>) -> Result<Option<Stri
     }
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(desktop)]
 pub fn read_clipboard_text<R: Runtime>(
     _app: &AppHandle<R>,
 ) -> Result<Option<String>, CommandError> {
@@ -135,7 +135,7 @@ pub fn read_clipboard_text<R: Runtime>(
     }
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(desktop)]
 pub fn read_clipboard<R: Runtime>(_app: &AppHandle<R>) -> Result<Clipboard, CommandError> {
     let mut clipboard = arboard::Clipboard::new().map_err(unavailable)?;
     match clipboard.get().file_list() {
@@ -390,12 +390,12 @@ fn plugin_unavailable(error: tauri_plugin_clipboard_manager::Error) -> CommandEr
     CommandError::Refused(format!("the clipboard is unavailable: {error}"))
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(desktop)]
 fn unavailable(error: arboard::Error) -> CommandError {
     CommandError::Refused(format!("the clipboard is unavailable: {error}"))
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(desktop)]
 fn too_large() -> CommandError {
     CommandError::Refused("the clipboard image is too large".to_owned())
 }

@@ -19,7 +19,7 @@ pub const SCHEME: &str = "mangodesign";
 const ASSET_TIMEOUT: Duration = Duration::from_secs(20);
 const OUTDATED: &str =
     "Mango on this machine is too old for Design; update it from Settings > Updates";
-#[cfg(desktop)]
+#[cfg(not(target_os = "ios"))]
 const MAX_EXPORT_FRAMES: usize = 200;
 
 #[derive(Debug, Clone, Serialize)]
@@ -194,7 +194,7 @@ pub struct PngFrame {
     data: String,
 }
 
-#[cfg_attr(not(desktop), allow(dead_code))]
+#[cfg_attr(target_os = "ios", allow(dead_code))]
 fn file_stem(name: &str) -> String {
     let mut stem = String::with_capacity(name.len());
     for character in name.trim().chars() {
@@ -212,7 +212,7 @@ fn file_stem(name: &str) -> String {
     }
 }
 
-#[cfg_attr(not(desktop), allow(dead_code))]
+#[cfg_attr(target_os = "ios", allow(dead_code))]
 fn png_bytes(frame: &PngFrame) -> Result<Vec<u8>, CommandError> {
     use base64::Engine;
     let bytes = base64::engine::general_purpose::STANDARD
@@ -224,7 +224,15 @@ fn png_bytes(frame: &PngFrame) -> Result<Vec<u8>, CommandError> {
     Ok(bytes)
 }
 
-#[cfg_attr(not(desktop), allow(dead_code))]
+#[cfg(not(target_os = "ios"))]
+fn check_export_count(frames: &[PngFrame]) -> Result<(), CommandError> {
+    if frames.is_empty() || frames.len() > MAX_EXPORT_FRAMES {
+        return Err(CommandError::BadInput("export 1 to 200 frames at a time"));
+    }
+    Ok(())
+}
+
+#[cfg_attr(target_os = "ios", allow(dead_code))]
 fn write_frames(dir: &std::path::Path, frames: &[PngFrame]) -> Result<Vec<String>, CommandError> {
     use std::io::Write;
     let mut saved = Vec::with_capacity(frames.len());
@@ -274,9 +282,7 @@ fn write_frames(dir: &std::path::Path, frames: &[PngFrame]) -> Result<Vec<String
 pub async fn design_export_frames_png(
     frames: Vec<PngFrame>,
 ) -> Result<Option<Vec<String>>, CommandError> {
-    if frames.is_empty() || frames.len() > MAX_EXPORT_FRAMES {
-        return Err(CommandError::BadInput("export 1 to 200 frames at a time"));
-    }
+    check_export_count(&frames)?;
     let Some(folder) = rfd::AsyncFileDialog::new()
         .set_title("Export frames as PNG")
         .pick_folder()
@@ -291,7 +297,37 @@ pub async fn design_export_frames_png(
         .map(Some)
 }
 
-#[cfg(mobile)]
+#[cfg(target_os = "android")]
+#[tauri::command]
+pub async fn design_export_frames_png(
+    app: AppHandle,
+    frames: Vec<PngFrame>,
+) -> Result<Option<Vec<String>>, CommandError> {
+    use tauri_plugin_mango_open::MangoOpenExt;
+    check_export_count(&frames)?;
+    let dir = crate::open_file::opened_dir(&app)?.join("design");
+    let saved = tauri::async_runtime::spawn_blocking(move || {
+        let refused = |error: std::io::Error| {
+            CommandError::Refused(format!("could not save frames: {error}"))
+        };
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(refused(error)),
+        }
+        std::fs::create_dir_all(&dir).map_err(refused)?;
+        write_frames(&dir, &frames)
+    })
+    .await
+    .map_err(|error| CommandError::Refused(error.to_string()))??;
+    let paths: Vec<std::path::PathBuf> = saved.iter().map(std::path::PathBuf::from).collect();
+    app.mango_open()
+        .share_files(&paths)
+        .map_err(|error| CommandError::Refused(error.to_string()))?;
+    Ok(None)
+}
+
+#[cfg(target_os = "ios")]
 #[tauri::command]
 pub async fn design_export_frames_png(
     frames: Vec<PngFrame>,

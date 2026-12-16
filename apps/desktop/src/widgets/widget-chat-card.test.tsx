@@ -9,7 +9,7 @@ import type { Widget } from "./ipc"
 import type { JsonObject } from "./schema"
 import { upsertWidget, widgetsStore } from "./store"
 import { WidgetChatCard } from "./widget-chat-card"
-import { HOME_SCREEN_HINT } from "./widget-parts"
+import { HOME_SCREEN_HINT, SetupSteps } from "./widget-parts"
 
 function widget(slug: string, spec: JsonObject): Widget {
   return { slug, spec, createdByBot: 7, createdAtMs: 1, updatedAtMs: 2, revision: 1, lastRefreshMs: null, lastError: null }
@@ -34,5 +34,16 @@ describe("WidgetChatCard", () => {
     expect(renderToStaticMarkup(<WidgetChatCard place="host" slug="gone" title="Gone" />)).toContain("Loading Gone...")
     widgetsStore.set(new Map([["host", { widgets: [], loaded: true, error: null, unsupported: false }]]))
     expect(renderToStaticMarkup(<WidgetChatCard place="host" slug="gone" title="Gone" />)).toContain("The widget Gone was deleted.")
+  })
+})
+
+describe("SetupSteps", () => {
+  it("gives iPhone and iPad Home Screen steps on iOS and an accurate note on Android", () => {
+    const ios = renderToStaticMarkup(<SetupSteps android={false} />)
+    expect(ios).toContain("On your iPhone or iPad")
+    const android = renderToStaticMarkup(<SetupSteps android />)
+    expect(android).toContain('data-widget-setup="android"')
+    expect(android).toContain("On Android, your widgets stay live here in Mango.")
+    expect(android).not.toContain("touch and hold the Home Screen")
   })
 })

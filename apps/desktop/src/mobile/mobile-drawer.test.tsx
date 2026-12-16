@@ -146,4 +146,21 @@ describe("mobile drawer multi-host", () => {
     expect(footer).not.toContain("grid-cols-4")
     expect(footer).not.toContain('aria-label="Keep awake"')
   })
+
+  it("renders as a persistent tablet rail without a backdrop that collapses instead of closing", () => {
+    const sessions = new Map<string, SessionEntry>([["host:1", entry("host", 1, "VPS agent")]])
+    const html = renderToStaticMarkup(
+      <MobileDrawer activeSessionKey={null} open places={[HOST, MAC]} rail sessions={sessions} onClose={() => {}} onSelectSession={() => {}} />,
+    )
+
+    expect(html).toContain("data-mobile-sidebar-rail")
+    expect(html).toContain('aria-label="Collapse sidebar"')
+    expect(html).toContain('data-mobile-session="host:1"')
+    expect(html).toContain('aria-label="Primary sections"')
+    expect(html).not.toContain("data-mobile-drawer-backdrop")
+    expect(html).not.toContain("data-mobile-drawer-panel")
+    expect(renderToStaticMarkup(
+      <MobileDrawer activeSessionKey={null} open={false} places={[HOST]} rail sessions={sessions} onClose={() => {}} onSelectSession={() => {}} />,
+    )).toBe("")
+  })
 })

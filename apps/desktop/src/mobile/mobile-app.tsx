@@ -18,9 +18,11 @@ import { TaskDialog } from "@/tasks/task-dialog"
 import { TimelineDialog } from "@/timeline/timeline-dialog"
 
 import { MobileAgentView } from "./mobile-agent-view"
+import { useAndroidBackButton } from "./mobile-back"
 import { MobileCompatibilityNotice } from "./mobile-compatibility-notice"
 import { MobileDrawer } from "./mobile-drawer"
 import { MobileHostSetup } from "./mobile-host-setup"
+import { useIsTabletLayout } from "./mobile-layout"
 import {
   needsHostSetup,
   primaryRemotePlace,
@@ -40,7 +42,10 @@ const MobileAppsView = lazy(() => import("@/apps/mobile-apps-view"))
 const MobileDesignView = lazy(() => import("@/design/mobile-design-view"))
 
 export function MobileApp() {
-  const [drawerOpen, setDrawerOpen] = useState(false)
+  const tablet = useIsTabletLayout()
+  const [drawerState, setDrawerOpen] = useState(false)
+  const [railOpen, setRailOpen] = useState(true)
+  const drawerOpen = drawerState && !tablet
   const newTerminal = newTerminalStore.use((current) => current)
   const workerRequest = botWorkerStore.use((current) => current)
   const [selection, setSelection] = useState<{ key: SessionKey; workspaceKey: SessionKey | null } | null>(null)
@@ -62,11 +67,16 @@ export function MobileApp() {
   const terminalCovered = drawerOpen || newTerminal || workerRequest !== null || closeOpen || timelineOpen || quickReplyOpen
 
   const openDrawer = useCallback(() => {
-    setDrawerOpen(true)
-  }, [])
+    if (tablet) setRailOpen((open) => !open)
+    else setDrawerOpen(true)
+  }, [tablet])
 
   const closeDrawer = useCallback(() => {
     setDrawerOpen(false)
+  }, [])
+
+  const toggleRail = useCallback(() => {
+    setRailOpen((open) => !open)
   }, [])
 
   const selectSession = useCallback((entry: SessionEntry) => {
@@ -90,7 +100,8 @@ export function MobileApp() {
   }, [])
 
   useMobileViewportLock()
-  useLeftEdgeSwipe(!drawerOpen, openDrawer)
+  useLeftEdgeSwipe(!drawerOpen && !tablet, openDrawer)
+  useAndroidBackButton()
 
   useEffect(() => {
     let lastActive = document.visibilityState !== "hidden"
@@ -120,49 +131,53 @@ export function MobileApp() {
 
   return (
     <div className="mobile-surface relative flex h-full w-full flex-col overflow-hidden bg-background-full text-text-primary" data-mobile-app>
-      {onboarding ? (
-        <MobileHostSetup host={host} settings={settings} onSaved={reloadSettings} />
-      ) : view === "terminals" ? (
-        <MobileAgentView
-          active={activeSession}
+      <div className="flex min-h-0 flex-1" data-mobile-layout={tablet ? "tablet" : "phone"}>
+        <MobileDrawer
+          activeSessionKey={activeSession?.key ?? null}
+          hostConfigured={settings === null || settings.hosts.length > 0 || settings.host !== null}
+          open={tablet ? railOpen && !onboarding : drawerOpen}
           places={remotes}
-          resizePaused={terminalCovered}
+          rail={tablet}
           sessions={sessions}
-          onOpenDrawer={openDrawer}
-          onOpenSettings={() => {
-            viewStore.set("settings")
-          }}
+          onClose={tablet ? toggleRail : closeDrawer}
           onSelectSession={selectSession}
         />
-      ) : view === "bots" ? (
-        <Suspense fallback={<div className="flex-1 bg-background-full" />}>
-          <MobileBotView restoring={restoring} onOpenDrawer={openDrawer} />
-        </Suspense>
-      ) : view === "tasks" ? (
-        <MobileTasksView places={remotes} onOpenDrawer={openDrawer} onSelectSession={selectSession} />
-      ) : view === "apps" ? (
-        <Suspense fallback={<div className="flex-1 bg-background-full" />}>
-          <MobileAppsView places={remotes} onOpenDrawer={openDrawer} />
-        </Suspense>
-      ) : view === "design" ? (
-        <Suspense fallback={<div className="flex-1 bg-background-full" />}>
-          <MobileDesignView onOpenDrawer={openDrawer} />
-        </Suspense>
-      ) : view === "vault" ? (
-        <MobileVaultScreen onOpenDrawer={openDrawer} />
-      ) : (
-        <MobileSettingsScreen places={remotes} settings={settings} onOpenDrawer={openDrawer} onSaved={reloadSettings} />
-      )}
-
-      <MobileDrawer
-        activeSessionKey={activeSession?.key ?? null}
-        hostConfigured={settings === null || settings.hosts.length > 0 || settings.host !== null}
-        open={drawerOpen}
-        places={remotes}
-        sessions={sessions}
-        onClose={closeDrawer}
-        onSelectSession={selectSession}
-      />
+        <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {onboarding ? (
+            <MobileHostSetup host={host} settings={settings} onSaved={reloadSettings} />
+          ) : view === "terminals" ? (
+            <MobileAgentView
+              active={activeSession}
+              places={remotes}
+              resizePaused={terminalCovered}
+              sessions={sessions}
+              onOpenDrawer={openDrawer}
+              onOpenSettings={() => {
+                viewStore.set("settings")
+              }}
+              onSelectSession={selectSession}
+            />
+          ) : view === "bots" ? (
+            <Suspense fallback={<div className="flex-1 bg-background-full" />}>
+              <MobileBotView restoring={restoring} onOpenDrawer={openDrawer} />
+            </Suspense>
+          ) : view === "tasks" ? (
+            <MobileTasksView places={remotes} onOpenDrawer={openDrawer} onSelectSession={selectSession} />
+          ) : view === "apps" ? (
+            <Suspense fallback={<div className="flex-1 bg-background-full" />}>
+              <MobileAppsView places={remotes} onOpenDrawer={openDrawer} />
+            </Suspense>
+          ) : view === "design" ? (
+            <Suspense fallback={<div className="flex-1 bg-background-full" />}>
+              <MobileDesignView onOpenDrawer={openDrawer} />
+            </Suspense>
+          ) : view === "vault" ? (
+            <MobileVaultScreen onOpenDrawer={openDrawer} />
+          ) : (
+            <MobileSettingsScreen places={remotes} settings={settings} onOpenDrawer={openDrawer} onSaved={reloadSettings} />
+          )}
+        </main>
+      </div>
 
       <MobileNewSessionDialog
         open={newTerminal || workerRequest !== null}

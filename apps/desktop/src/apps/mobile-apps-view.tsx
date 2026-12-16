@@ -197,7 +197,7 @@ function MobileAppsList({ places, onOpenDrawer }: { places: readonly PlaceSnapsh
           </EmptyState>
         </div>
       ) : (
-        <div className="mobile-scroll flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-3 py-2.5">
+        <div className="mobile-scroll flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-3 py-2.5 tablet:px-[max(1rem,calc((100%-48rem)/2))]">
           <UnsupportedNotices byPlace={byPlace} places={places} />
           <AppsSearch />
           <ul className="flex flex-col gap-1.5">

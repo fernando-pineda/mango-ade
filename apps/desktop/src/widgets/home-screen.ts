@@ -2,6 +2,7 @@ import { isTauri, type PluginListener } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
 
 import { isLocalPlace, type PlaceId } from "@/lib/ipc"
+import { IS_ANDROID } from "@/lib/platform"
 import { isConnected } from "@/lib/place-status"
 import { report } from "@/lib/report"
 import { subscribeMobileForeground } from "@/mobile/mobile-lifecycle"
@@ -58,8 +59,8 @@ async function followPendingLink() {
   if (link !== null) await followLink(link)
 }
 
-export function startHomeScreenWidgets(): () => void {
-  if (!isTauri()) return () => undefined
+export function startHomeScreenWidgets(android = IS_ANDROID): () => void {
+  if (android || !isTauri()) return () => undefined
   const stops: (() => void)[] = []
   const releases = new Map<PlaceId, () => void>()
   let timer: ReturnType<typeof setTimeout> | null = null

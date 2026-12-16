@@ -15,6 +15,9 @@
     "ios:dev": "tauri ios dev",
     "ios:build": "tauri ios build",
     "ios:testflight": "scripts/ios-testflight",
+    "android:init": "scripts/android-build --prepare-only",
+    "android:dev": "tauri android dev",
+    "android:build": "scripts/android-build",
     "bundle": "scripts/bundle",
     "check": "pnpm typecheck && pnpm lint && pnpm test && pnpm build"
   },

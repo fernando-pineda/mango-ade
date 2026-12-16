@@ -192,14 +192,14 @@ fn io_refused(error: &std::io::Error) -> CommandError {
 }
 
 fn on_device<R: Runtime>(app: &AppHandle<R>, path: &Path) -> Result<(), CommandError> {
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(desktop)]
     let opened = {
         use tauri_plugin_opener::OpenerExt;
         app.opener()
             .open_path(path.to_string_lossy(), None::<&str>)
             .map_err(|error| error.to_string())
     };
-    #[cfg(target_os = "ios")]
+    #[cfg(mobile)]
     let opened = {
         use tauri_plugin_mango_open::MangoOpenExt;
         app.mango_open()

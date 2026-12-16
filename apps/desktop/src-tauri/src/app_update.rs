@@ -1,8 +1,8 @@
 #[cfg(any(target_os = "macos", test))]
 use std::collections::HashMap;
-#[cfg(not(target_os = "ios"))]
-use std::path::Path;
-use std::path::PathBuf;
+#[cfg(desktop)]
+use std::path::{Path, PathBuf};
+#[cfg(desktop)]
 use std::sync::OnceLock;
 
 #[cfg(target_os = "macos")]
@@ -24,9 +24,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use ring::rand::{SecureRandom, SystemRandom};
 #[cfg(target_os = "macos")]
 use serde::Deserialize;
+#[cfg(desktop)]
 use serde::Serialize;
 use tauri::AppHandle;
-#[cfg(not(target_os = "ios"))]
+#[cfg(desktop)]
 use tauri::Emitter;
 
 #[cfg(target_os = "macos")]
@@ -56,18 +57,20 @@ const ALLOWED_GITHUB_HOSTS: &[&str] = &[
 
 #[cfg(target_os = "macos")]
 static INSTALL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+#[cfg(desktop)]
 static BUNDLED_DAEMON_PATH: OnceLock<PathBuf> = OnceLock::new();
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(desktop)]
 pub fn set_bundled_daemon_path(path: PathBuf) {
     let _ = BUNDLED_DAEMON_PATH.set(path);
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(desktop)]
 pub fn bundled_daemon_path() -> Option<&'static Path> {
     BUNDLED_DAEMON_PATH.get().map(PathBuf::as_path)
 }
 
+#[cfg(desktop)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppUpdateProgress {
@@ -423,7 +426,7 @@ fn allowed_download_url(url: &str, custom_api_base: Option<&str>) -> Result<(), 
     Err(format!("refusing untrusted download host: {host}"))
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(desktop)]
 fn emit_progress(app: &AppHandle, progress: AppUpdateProgress) {
     if let Err(error) = app.emit("app-update-progress", &progress) {
         eprintln!("app-update-progress not delivered: {error}");
@@ -884,10 +887,12 @@ pub async fn install_app_update(app: AppHandle, tag: String) -> Result<(), Strin
     let valid_tag = validate_tag(&tag)?.to_owned();
     let message = if cfg!(target_os = "ios") {
         "iOS app updates are installed through TestFlight or the App Store.".to_owned()
+    } else if cfg!(target_os = "android") {
+        "Android app updates are installed from a new Mango APK.".to_owned()
     } else {
         "In-app bundle update is only supported in the macOS Mango.app build.".to_owned()
     };
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(desktop)]
     emit_progress(
         &app,
         AppUpdateProgress {
@@ -899,7 +904,7 @@ pub async fn install_app_update(app: AppHandle, tag: String) -> Result<(), Strin
             message: Some(message.clone()),
         },
     );
-    #[cfg(target_os = "ios")]
+    #[cfg(mobile)]
     let _ = (app, valid_tag);
     Err(message)
 }
