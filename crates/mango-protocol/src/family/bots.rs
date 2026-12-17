@@ -10,7 +10,7 @@ pub enum Bots {}
 
 impl Family for Bots {
     const ID: FamilyId = FamilyId::BOTS;
-    const VERSION: u16 = 24;
+    const VERSION: u16 = 25;
     type Request = BotsRequest;
     type Response = BotsResponse;
     type Event = BotEvent;
@@ -820,10 +820,11 @@ pub enum PromptKind {
     Permission,
     #[serde(rename = "login")]
     Auth,
+    Question,
 }
 
 impl PromptKind {
-    pub const ALL: [Self; 3] = [Self::Trust, Self::Permission, Self::Auth];
+    pub const ALL: [Self; 4] = [Self::Trust, Self::Permission, Self::Auth, Self::Question];
 
     pub fn all() -> Vec<Self> {
         Self::ALL.to_vec()
@@ -834,6 +835,7 @@ impl PromptKind {
             Self::Trust => "workspace trust",
             Self::Permission => "permission/approval",
             Self::Auth => "login/authentication",
+            Self::Question => "question/input",
         }
     }
 }
@@ -2342,7 +2344,7 @@ mod tests {
             postcard::from_bytes::<UiComponent>(&encoded).unwrap(),
             widget
         );
-        assert_eq!(Bots::VERSION, 24);
+        assert_eq!(Bots::VERSION, 25);
     }
 
     #[test]
