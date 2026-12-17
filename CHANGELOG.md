@@ -2,6 +2,17 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## v2.8.1 (2026-12-17)
+
+### Features
+
+- **bots**: owner messages sent while a persistent agent is mid-turn get a reply in the same thread without interrupting the turn: the first one starts a read-only ACP side session on the agent's own provider (no MCP servers, an empty private directory, every permission request cancelled, Claude's `tools = []` or the provider's `read-only`/`plan` mode, a fast model and `low`/`minimal` effort when offered) that answers messages one at a time on one warm session; status and clarification questions get an answer labeled "Replied while working", new work gets a short acknowledgement and stays queued (the main turn is told it was acknowledged), and messages with attachments always queue; a side reply that errors, tries a tool, runs on a provider with no read-only lockdown or exceeds `[bots] side_reply_timeout_seconds` (default 15, `0` turns side replies off) falls back to the plain queue; Stop, Steer, Clear and the end of a turn move pending side messages into the queue in order, and side questions are not editable (Bots protocol 24, so desktop, mobile and daemons update together) (#288)
+
+### Fixes
+
+- **bots**: the `mango report` policy now covers findings, owner decisions, investigation results, deliverables, opened PRs, failures, blockers and questions that need the bot or the owner, the same in every bot prompt, tool description and the mango skill; workers are told to report when in doubt and never leave a question only in their terminal, and progress chatter stays banned (#287)
+- **session**: each line of a worker's permission prompt excerpt is capped at 200 characters, so one long line below the prompt no longer pushes the `Allow ... (y/n)` line out of the excerpt a bot sees (#287)
+
 ## v2.8.0 (2026-12-16)
 
 ### Features
