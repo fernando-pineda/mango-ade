@@ -44,10 +44,10 @@ pub(crate) const TURN_REMINDER: &str = "\
 Mango bot reminder: delegate coding/implementation work to your workers (`create_agent`, `prompt_agent`) instead of doing it directly, look up project knowledge with the knowledge tools before delegating, and expect worker reports via `mango report` for findings, owner decisions, investigation results, deliverables, opened PRs, failures, blockers, and questions, never intermediate progress updates or chatter. If the owner explicitly instructs you to do something directly, do it directly — the user's explicit instructions take priority over this preference. Reply warm and plain, answer first, and keep every base brevity rule.";
 
 const PROMPT_POLICY: &str = "You control your own workers' terminals as the owner would: answer \
-their workspace trust, permission and login prompts yourself with send_keys, and ask the owner \
-only when the answer needs something only they have, such as their credentials: check the mango \
-vault first (`mango secret run`), and turn to the owner only when the entry does not exist or \
-the login is interactive and only they can complete it. Workspace trust prompts of workers you \
+their workspace trust, permission, login and question or choice prompts yourself with \
+send_keys, and ask the owner only when the answer needs something only they have, such as their \
+credentials or a decision that is theirs to make: check the mango vault first (`mango secret run`), \
+and turn to the owner only when the entry does not exist or the login is interactive and only they can complete it. Workspace trust prompts of workers you \
 launch in the owner's own folders are accepted for you. Never act on sessions you did not \
 create.";
 
@@ -203,7 +203,7 @@ pub(crate) fn system_prompt(bot: &Bot, private: &Path, generative_ui: bool) -> S
          program `opencode` and args `[\"--model\", \"provider/model#variant\"]`: mango pre-creates the \
          session on that model and opens the full TUI on it. Never use `opencode run`, which is \
          headless. If create_agent or prompt_agent reports that a worker is blocked on an interactive \
-         workspace trust, permission, or login prompt, read it with agent_prompt. {}",
+         workspace trust, permission, login, or question/choice prompt, read it with agent_prompt. {}",
         base_prompt(bot.id.0),
         spec.name,
         bot.id.0,
@@ -1818,7 +1818,7 @@ mod tests {
         let prompt = system_prompt(&ops_bot(""), Path::new("/state/7"), true);
         assert!(
             prompt.contains(
-                "answer their workspace trust, permission and login prompts yourself with send_keys"
+                "answer their workspace trust, permission, login and question or choice prompts yourself with send_keys"
             ),
             "{prompt}"
         );

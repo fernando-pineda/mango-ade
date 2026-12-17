@@ -1,0 +1,13 @@
+• Committed. The repo's push gate requires an explicit approval before pushing.
+
+────────────────────────────────────────────────────
+Ask · Push branch
+
+│ Push branch feat/pcm-3497-pq-tls (commit dddb47885, PCM-3497 post-quantum TLS on ALB) and open the PR against develop?
+> 1. Push (Recommended)
+     Pushes the branch and opens the PR against develop with the drafted Evidence and Checks tables.
+  2. Hold
+     No push; I stop here and report the local commit as blocked.
+  3. Type something else
+
+↑/↓ to navigate · enter to select · esc to cancel

@@ -5672,6 +5672,174 @@ exec cat
     );
 }
 
+const ASK_QUESTION_MENU: &str = r#"#!/bin/bash
+echo "AGENT_READY"
+while IFS= read -r -t 1 _task; do :; done
+stty -echo -icanon
+selected=1
+draw() {
+  printf '\033[H\033[J'
+  printf '────────────────────────────────────────\nAsk · Push branch\n\n'
+  printf '| Push the branch and open the PR against develop?\n'
+  for n in 1 2 3; do
+    desc=''
+    case $n in
+      1) label='Push (Recommended)'; desc='Pushes the branch and opens the PR.' ;;
+      2) label='Hold'; desc='No push; stop here and report.' ;;
+      3) label='Type something else' ;;
+    esac
+    if [ "$selected" = "$n" ]; then printf '> %s. %s\n' "$n" "$label"; else printf '  %s. %s\n' "$n" "$label"; fi
+    if [ -n "$desc" ]; then printf '     %s\n' "$desc"; fi
+  done
+  printf '\n↑/↓ to navigate · enter to select · esc to cancel\n'
+}
+key() {
+  dd bs=1 count="$1" 2>/dev/null | od -An -tx1 | tr -d ' \n'
+}
+draw
+while :; do
+  case "$(key 1)" in
+    1b)
+      case "$(key 2)" in
+        5b42) [ "$selected" -lt 3 ] && selected=$((selected + 1)) ;;
+        5b41) [ "$selected" -gt 1 ] && selected=$((selected - 1)) ;;
+      esac
+      draw
+      ;;
+    0a | 0d) break ;;
+  esac
+done
+printf '\033[H\033[J'
+echo "CHOSE_$selected"
+exec cat
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mid_run_question_menu_marks_session_waiting_wakes_the_bot_and_takes_keys() {
+    let host = Host::start();
+    let bot = create(&host).await;
+    let workdir = host.dir.join("ask-project");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let bin = host.dir.join("ask-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let ask_agent = bin.join("claude");
+    executable(&ask_agent, ASK_QUESTION_MENU);
+
+    let mut watch_client = host.client().await;
+    let (watch_response, mut watch_events) = watch_client
+        .request_stream::<Bots>(BotsRequest::Watch)
+        .await
+        .unwrap();
+    assert_eq!(watch_response, BotsResponse::Accepted);
+
+    let created = host
+        .turn(
+            bot,
+            &format!(
+                "tool create_agent {}",
+                serde_json::json!({
+                    "name": "ask-worker",
+                    "program": ask_agent.to_string_lossy(),
+                    "dir": workdir.to_string_lossy(),
+                    "prompt": "push the branch",
+                    "trust": false,
+                })
+            ),
+        )
+        .await;
+    assert_eq!(failed_tool(&created), None, "{created:?}");
+
+    let listed: Vec<mango_protocol::session::SessionInfo> =
+        serde_json::from_str(&host.mango(&["session", "ls", "--json"])).unwrap();
+    let agent = listed
+        .iter()
+        .find(|info| info.name == "ask-worker")
+        .expect("ask-worker in session ls");
+
+    let report_event = next_report(&mut watch_events, Duration::from_secs(12)).await;
+    match report_event {
+        BotEvent::Report {
+            bot: reported_bot,
+            message:
+                mango_protocol::bots::ChatMessage {
+                    role: Role::Agent { session, name, .. },
+                    parts,
+                    ..
+                },
+        } => {
+            assert_eq!(reported_bot, bot);
+            assert_eq!(session, agent.id);
+            assert_eq!(name, "ask-worker");
+            let text = parts
+                .iter()
+                .find_map(|part| match part {
+                    Part::Text(text) => Some(text.as_str()),
+                    _ => None,
+                })
+                .unwrap_or("");
+            assert!(text.contains("Waiting for question/input"), "{text}");
+            assert!(text.contains("Ask · Push branch"), "{text}");
+        }
+        other => panic!("unexpected live event: {other:?}"),
+    }
+
+    let listed_after: Vec<mango_protocol::session::SessionInfo> =
+        serde_json::from_str(&host.mango(&["session", "ls", "--json"])).unwrap();
+    let status = listed_after
+        .iter()
+        .find(|info| info.id == agent.id)
+        .and_then(|info| info.status.as_ref())
+        .expect("waiting status set");
+    assert_eq!(status.state, mango_protocol::session::AgentState::Waiting);
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while host.replying(bot).await {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "bot wake turn for the question did not finish"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let described = host
+        .turn(
+            bot,
+            &format!(
+                "tool agent_prompt {}",
+                serde_json::json!({ "agent": agent.id.0 })
+            ),
+        )
+        .await;
+    assert_eq!(failed_tool(&described), None, "{described:?}");
+    let report: serde_json::Value = serde_json::from_str(&tool_text(&described)).unwrap();
+    assert_eq!(report["blocked"], true, "{report}");
+    assert_eq!(report["prompt"]["kind"], "question", "{report}");
+    assert_eq!(
+        report["prompt"]["options"],
+        serde_json::json!([
+            { "index": 1, "label": "Push (Recommended)", "selected": true },
+            { "index": 2, "label": "Hold", "selected": false },
+            { "index": 3, "label": "Type something else", "selected": false },
+        ]),
+        "{report}"
+    );
+
+    let answered = host
+        .turn(
+            bot,
+            &format!(
+                "tool send_keys {}",
+                serde_json::json!({ "agent": agent.id.0, "keys": ["down", "enter"] })
+            ),
+        )
+        .await;
+    assert_eq!(failed_tool(&answered), None, "{answered:?}");
+    let report: serde_json::Value = serde_json::from_str(&tool_text(&answered)).unwrap();
+    assert_eq!(report["answered"], "question", "{report}");
+    assert_eq!(report["prompt"], serde_json::Value::Null, "{report}");
+    host.wait_for_text(agent.id, "CHOSE_2");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bot_tracks_its_work_on_the_tasks_board_through_mcp() {
     let host = Host::start();

@@ -3,6 +3,9 @@ const EXCERPT_LINES: usize = 10;
 const MAX_EXCERPT_CHARS: usize = 600;
 const MAX_EXCERPT_LINE_CHARS: usize = 200;
 const OPTION_SCAN_LINES: usize = 25;
+const OPTION_BRIDGE_LINES: usize = 3;
+const HINT_BAR_LINES: usize = 8;
+const HINT_SEGMENT_WORDS: usize = 4;
 const MAX_OPTION_CHARS: usize = 120;
 const CURSORS: &[char] = &['❯', '▸', '►', '›', '●', '>'];
 
@@ -61,13 +64,19 @@ pub fn detect_excluding(
         return None;
     }
 
+    let options = options(screen_text);
     let trust = is_trust_prompt(&eligible, tail.len());
     let kind = if trust && !has_permission_header(&eligible) {
         PromptKind::Trust
-    } else if trust || is_permission_prompt(&eligible, tail.len()) {
+    } else if trust
+        || is_permission_prompt(&eligible, tail.len())
+        || is_plan_approval(&eligible, &options)
+    {
         PromptKind::Permission
     } else if is_auth_prompt(&eligible) {
         PromptKind::Auth
+    } else if has_hint_bar(&eligible, tail.len()) && options.len() > 1 {
+        PromptKind::Question
     } else {
         return None;
     };
@@ -75,7 +84,7 @@ pub fn detect_excluding(
     Some(InteractivePrompt {
         kind,
         excerpt: excerpt(&raw_lines),
-        options: options(screen_text),
+        options,
     })
 }
 
@@ -131,15 +140,55 @@ fn options(screen_text: &str) -> Vec<PromptOption> {
                 .as_ref()
                 .is_some_and(|found| Some(found.column) == column)
         };
-        let mut first = anchor;
-        while first > 0 && aligned(first - 1) && !selected(&choices, first - 1) {
-            first -= 1;
+        let heading = |index: usize| {
+            choices[index]
+                .as_ref()
+                .is_some_and(|found| found.number.is_none() && found.label.ends_with([':', '?']))
+        };
+        let continuation = |index: usize| {
+            choices[index].as_ref().is_some_and(|found| {
+                Some(found.column) > column && !found.selected && found.number.is_none()
+            })
+        };
+        let neighbor = |from: usize, forward: bool| {
+            let mut index = from;
+            for _ in 0..=OPTION_BRIDGE_LINES {
+                index = if forward {
+                    index.checked_add(1).filter(|next| *next < choices.len())?
+                } else {
+                    index.checked_sub(1)?
+                };
+                if aligned(index) {
+                    return (!selected(&choices, index) && !heading(index)).then_some(index);
+                }
+                if !continuation(index) {
+                    return None;
+                }
+            }
+            None
+        };
+        let mut members = vec![anchor];
+        while let Some(previous) = neighbor(members[0], false) {
+            members.insert(0, previous);
         }
         let mut last = anchor;
-        while last + 1 < choices.len() && aligned(last + 1) && !selected(&choices, last + 1) {
-            last += 1;
+        while let Some(next) = neighbor(last, true) {
+            members.push(next);
+            last = next;
         }
-        first..=last
+        let numbered = |index: &usize| {
+            choices[*index]
+                .as_ref()
+                .is_some_and(|found| found.number.is_some())
+        };
+        if let (Some(first), Some(last)) = (
+            members.iter().position(numbered),
+            members.iter().rposition(numbered),
+        ) {
+            members.truncate(last + 1);
+            members.drain(..first);
+        }
+        members
     };
     let anchor = (0..choices.len())
         .rev()
@@ -149,11 +198,12 @@ fn options(screen_text: &str) -> Vec<PromptOption> {
                 .as_ref()
                 .is_some_and(|found| found.number == Some(1))
         }))
-        .find(|&index| block(index).count() > 1);
+        .find(|&index| block(index).len() > 1);
     let Some(anchor) = anchor else {
         return Vec::new();
     };
     block(anchor)
+        .into_iter()
         .filter_map(|index| choices[index].as_ref())
         .zip(1..)
         .map(|(found, index)| PromptOption {
@@ -364,6 +414,7 @@ fn is_permission_prompt(lines: &[(usize, &str, &str)], total: usize) -> bool {
         "reject",
         "esc to cancel",
         "enter to confirm",
+        "enter to select",
         "press enter",
         "yes / no",
         "allow / deny",
@@ -451,6 +502,58 @@ fn is_auth_prompt(lines: &[(usize, &str, &str)]) -> bool {
     })
 }
 
+fn is_plan_approval(lines: &[(usize, &str, &str)], options: &[PromptOption]) -> bool {
+    let header = lines.iter().find(|(_, raw, norm)| {
+        !is_quoted_literal(raw) && norm.contains("would you like to proceed")
+    });
+    let Some(&(header_idx, _, _)) = header else {
+        return false;
+    };
+    options.len() > 1
+        && lines.iter().any(|&(idx, raw, norm)| {
+            idx > header_idx
+                && norm.contains("yes")
+                && choice(raw).is_some_and(|found| found.selected && found.number.is_some())
+        })
+}
+
+fn has_hint_bar(lines: &[(usize, &str, &str)], total: usize) -> bool {
+    lines.last().is_some_and(|&(idx, raw, norm)| {
+        total.saturating_sub(idx) <= HINT_BAR_LINES
+            && !is_quoted_literal(raw)
+            && !raw.starts_with('|')
+            && is_hint_bar(norm)
+    })
+}
+
+fn is_hint_bar(norm: &str) -> bool {
+    const HINTS: &[(&str, &[&str])] = &[
+        ("navigate", &["to navigate"]),
+        (
+            "select",
+            &["enter to select", "enter to confirm", "enter to submit"],
+        ),
+        ("cancel", &["esc to cancel", "esc to exit"]),
+        ("toggle", &["space to toggle"]),
+    ];
+    let segments: Vec<&str> = norm.split(['·', '|', '•']).collect();
+    if segments
+        .iter()
+        .any(|segment| segment.split_whitespace().count() > HINT_SEGMENT_WORDS)
+    {
+        return false;
+    }
+    let found = HINTS
+        .iter()
+        .filter(|(_, cues)| {
+            segments
+                .iter()
+                .any(|segment| cues.iter().any(|cue| segment.contains(cue)))
+        })
+        .count();
+    found >= 2
+}
+
 fn has_unquoted_yn(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     for token in ["(y/n)", "[y/n]", "(yes/no)", "[yes/no]"] {
@@ -477,8 +580,19 @@ fn has_cursor_choice(raw: &str, norm: &str, words: &[&str]) -> bool {
         || trimmed.starts_with('▸')
         || trimmed.starts_with('►')
         || trimmed.starts_with("1.")
-        || trimmed.starts_with("2.");
+        || trimmed.starts_with("2.")
+        || is_numbered_cursor(trimmed);
     has_marker && words.iter().any(|word| norm.contains(word))
+}
+
+fn is_numbered_cursor(trimmed: &str) -> bool {
+    trimmed
+        .strip_prefix(['>', '›'])
+        .map(str::trim_start)
+        .is_some_and(|rest| {
+            let digits = rest.chars().take_while(char::is_ascii_digit).count();
+            digits > 0 && rest[digits..].starts_with(['.', ')'])
+        })
 }
 
 fn is_quoted_literal(raw: &str) -> bool {
@@ -686,6 +800,293 @@ warning: unused variable `trust`
 error[E0308]: mismatched types
 test prompt_gate::tests::detects_permission_and_approval_prompts ... ok";
         assert_eq!(detect(compiler), None);
+    }
+
+    #[test]
+    fn the_captured_ask_question_dialog_is_a_question_with_every_option() {
+        let prompt = detect(include_str!("fixtures/prompts/claude-ask-question.txt")).unwrap();
+        assert_eq!(prompt.kind, PromptKind::Question);
+        assert_eq!(
+            labels(&prompt),
+            [
+                (1, "Push (Recommended)", true),
+                (2, "Hold", false),
+                (3, "Type something else", false)
+            ]
+        );
+        assert!(prompt.excerpt.contains("Ask · Push branch"));
+        assert!(
+            prompt
+                .status_summary()
+                .starts_with("Waiting for question/input:")
+        );
+    }
+
+    #[test]
+    fn a_moved_cursor_keeps_the_same_question_options() {
+        let screen = include_str!("fixtures/prompts/claude-ask-question.txt")
+            .replace("> 1. Push", "  1. Push")
+            .replace("  2. Hold", "> 2. Hold");
+        let prompt = detect(&screen).unwrap();
+        assert_eq!(prompt.kind, PromptKind::Question);
+        assert_eq!(
+            labels(&prompt),
+            [
+                (1, "Push (Recommended)", false),
+                (2, "Hold", true),
+                (3, "Type something else", false)
+            ]
+        );
+    }
+
+    #[test]
+    fn tabbed_and_multi_select_questions_are_questions() {
+        let tabbed = "\
+ ← ☐ Scope  ☐ Targets  ✔ Submit →
+
+ Which targets should the build cover?
+
+ ❯ 1. [ ] linux-x64
+      Builds the Linux binary
+   2. [✔] macos-arm64
+      Builds the macOS binary
+   3. [ ] windows
+   4. Type something else
+
+ Enter to select · Tab/Arrow keys to navigate · Esc to cancel";
+        let prompt = detect(tabbed).unwrap();
+        assert_eq!(prompt.kind, PromptKind::Question);
+        assert_eq!(
+            labels(&prompt),
+            [
+                (1, "[ ] linux-x64", true),
+                (2, "[✔] macos-arm64", false),
+                (3, "[ ] windows", false),
+                (4, "Type something else", false)
+            ]
+        );
+
+        let toggle = "\
+ Pick the checks to run
+
+ ❯ 1. [ ] lint
+   2. [ ] unit tests
+
+ Space to toggle · Enter to confirm · Esc to cancel";
+        assert_eq!(detect(toggle).unwrap().kind, PromptKind::Question);
+    }
+
+    #[test]
+    fn generic_choice_menus_with_a_hint_bar_are_questions() {
+        let navigate = "\
+ Select a deployment target
+
+ ❯ staging
+   production
+   canary
+
+ ↑↓ to navigate · enter to confirm · esc to cancel";
+        let prompt = detect(navigate).unwrap();
+        assert_eq!(prompt.kind, PromptKind::Question);
+        assert_eq!(
+            labels(&prompt),
+            [
+                (1, "staging", true),
+                (2, "production", false),
+                (3, "canary", false)
+            ]
+        );
+
+        let select_cancel =
+            "Pick a model\n › 1. fast\n   2. deep\n\n enter to select | esc to cancel";
+        assert_eq!(detect(select_cancel).unwrap().kind, PromptKind::Question);
+    }
+
+    #[test]
+    fn plan_approval_is_a_permission_prompt_with_its_options() {
+        let plan = "\
+ Here is Claude's plan:
+ ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ 1. Add the Question prompt kind
+ 2. Teach the gate to read it
+ ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Would you like to proceed?
+
+ > 1. Yes, and auto-accept edits
+   2. Yes, and manually approve edits
+   3. No, keep planning
+
+ Enter to select · ↑/↓ to navigate · Esc to cancel";
+        let prompt = detect(plan).unwrap();
+        assert_eq!(prompt.kind, PromptKind::Permission);
+        assert_eq!(
+            labels(&prompt),
+            [
+                (1, "Yes, and auto-accept edits", true),
+                (2, "Yes, and manually approve edits", false),
+                (3, "No, keep planning", false)
+            ]
+        );
+    }
+
+    #[test]
+    fn trust_permission_and_auth_menus_keep_their_kind_over_a_hint_bar() {
+        let trust = "\
+ Do you trust the files in this folder?
+
+ ❯ 1. Yes, proceed
+   2. No, exit
+
+ ↑/↓ to navigate · enter to select · esc to cancel";
+        assert_eq!(detect(trust).unwrap().kind, PromptKind::Trust);
+
+        let permission = "\
+ Bash command
+
+   rm -rf build/
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No
+
+ ↑/↓ to navigate · enter to select · esc to cancel";
+        assert_eq!(detect(permission).unwrap().kind, PromptKind::Permission);
+
+        let login = "\
+ Select login method:
+
+ ❯ 1. Claude account
+   2. Anthropic Console
+
+ ↑/↓ to navigate · enter to select · esc to cancel";
+        assert_eq!(detect(login).unwrap().kind, PromptKind::Auth);
+    }
+
+    #[test]
+    fn question_look_alikes_are_not_prompts() {
+        let idle = "Done.\n\n> \n  ? for shortcuts";
+        assert_eq!(detect(idle), None);
+
+        let hint_only = "Working on it\n\n↑/↓ to navigate · enter to select · esc to cancel";
+        assert_eq!(detect(hint_only), None);
+
+        let prose = "\
+The footer reads \"enter to select · esc to cancel\" in the menu.
+1. First step
+2. Second step";
+        assert_eq!(detect(prose), None);
+
+        let list_without_hints =
+            "Options:\n❯ 1. staging\n  2. production\n\nesc to cancel the deploy later";
+        assert_eq!(detect(list_without_hints), None);
+
+        let idle_with_input =
+            "> fix the build\n\n↑/↓ to navigate · enter to select · esc to cancel";
+        assert_eq!(detect(idle_with_input), None);
+
+        let code = "\
+diff --git a/src/menu.rs b/src/menu.rs
++// ↑/↓ to navigate · enter to select · esc to cancel
++let first = \"1. staging\";";
+        assert_eq!(detect(code), None);
+
+        let quoted = "\"↑/↓ to navigate · enter to select · esc to cancel\"\n❯ 1. staging";
+        assert_eq!(detect(quoted), None);
+
+        let pasted = "Pick:\n❯ 1. a\n  2. b\n↑/↓ to navigate · enter to select · esc to cancel";
+        assert_eq!(detect_excluding(pasted, Some(pasted)), None);
+    }
+
+    #[test]
+    fn agent_prose_that_resembles_a_menu_is_not_a_prompt() {
+        let proceed = "\
+I'll make these changes:
+1. Update the annotations
+2. Add tests
+
+Would you like to proceed?
+
+> 
+? for shortcuts";
+        assert_eq!(detect(proceed), None);
+
+        let deny = "Plan:\n- Update the config\nI can deny list the old hosts.\nWould you like to proceed?\n\n> yes please";
+        assert_eq!(detect(deny), None);
+
+        let footer_in_prose = "\
+● Built the picker.
+  1. Added the list
+  2. Added the footer
+  Footer: ↑/↓ to navigate · enter to select · esc to cancel
+
+────────────────────
+> 
+────────────────────
+  ? for shortcuts";
+        assert_eq!(detect(footer_in_prose), None);
+
+        let table = "| ↑/↓ to navigate | enter to select |\n> 1. First\n  2. Second";
+        assert_eq!(detect(table), None);
+    }
+
+    #[test]
+    fn options_skip_headings_and_trailing_notes_at_the_option_column() {
+        let notes = "> 1. Alpha\n  2. Beta\n  Notes about this";
+        assert_eq!(
+            options(notes)
+                .iter()
+                .map(|option| option.label.as_str())
+                .collect::<Vec<_>>(),
+            ["Alpha", "Beta"]
+        );
+
+        let heading = "  Which environment?\n❯ staging\n  production";
+        assert_eq!(
+            options(heading)
+                .iter()
+                .map(|option| (option.index, option.label.as_str()))
+                .collect::<Vec<_>>(),
+            [(1, "staging"), (2, "production")]
+        );
+    }
+
+    #[test]
+    fn a_hint_bar_may_carry_extra_short_segments() {
+        let screen = "Pick one\n❯ 1. a\n  2. b\n\nEnter to select · ↑/↓ to navigate · Esc to cancel · Don't ask again: shift+tab";
+        assert_eq!(detect(screen).unwrap().kind, PromptKind::Question);
+
+        let exit = "Pick one\n❯ 1. a\n  2. b\n\nEnter to confirm · Esc to exit";
+        assert_eq!(detect(exit).unwrap().kind, PromptKind::Question);
+    }
+
+    #[test]
+    fn options_bridge_indented_descriptions_between_aligned_choices() {
+        let described = "\
+> 1. First
+     Does the first thing
+     and keeps going
+  2. Second
+     Does the second thing
+  3. Third";
+        let found = options(described);
+        assert_eq!(
+            found
+                .iter()
+                .map(|option| (option.index, option.label.as_str(), option.selected))
+                .collect::<Vec<_>>(),
+            [
+                (1, "First", true),
+                (2, "Second", false),
+                (3, "Third", false)
+            ]
+        );
+
+        let unrelated_text = "  1. First\n\n  2. Second";
+        assert_eq!(options(unrelated_text), Vec::new());
+
+        let too_long = "> 1. First\n     a\n     b\n     c\n     d\n  2. Second";
+        assert_eq!(options(too_long), Vec::new());
     }
 
     #[test]
