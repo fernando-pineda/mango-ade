@@ -5256,7 +5256,7 @@ impl<H: Host> Shared<H> {
                 let delivered = context::delegation_prompt(&record, &text);
                 self.host.prompt(agent, &delivered).await?;
                 done(&format!(
-                    "delegated to worker {}; you are free now and it will report back via `mango report {} \"<message>\"` only on critical events (failure, PR opened, blocker)",
+                    "delegated to worker {}; you are free now and it will report back via `mango report {} \"<message>\"` with findings, owner decisions, investigation results, deliverables, opened PRs, failures, blockers and questions, never progress updates",
                     agent.0, bot.0
                 ))
             }
@@ -5923,7 +5923,7 @@ impl<H: Host> Shared<H> {
                 let delivered = context::delegation_prompt(&record, prompt_text);
                 match self.prompt_created_agent(created.id, &delivered).await {
                     Ok(()) => format!(
-                        "initial prompt delivered; it will report back via `mango report {} \"<message>\"` only on critical events (failure, PR opened, blocker)",
+                        "initial prompt delivered; it will report back via `mango report {} \"<message>\"` with findings, owner decisions, investigation results, deliverables, opened PRs, failures, blockers and questions, never progress updates",
                         bot.0
                     ),
                     Err(reason) => format!(

@@ -56,7 +56,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "prompt_agent",
-            description: "Delegate a task or prompt to one of your workers' terminals and press Enter. Returns immediately without blocking so you stay free; the worker is instructed to report critical outcomes (failures, opened PR, blockers) back via `mango report`.",
+            description: "Delegate a task or prompt to one of your workers' terminals and press Enter. Returns immediately without blocking so you stay free; the worker is instructed to report findings, owner decisions, investigation results, deliverables, opened PRs, failures, blockers and questions back via `mango report`, and never intermediate progress updates.",
             input_schema: || {
                 object(
                     json!({
