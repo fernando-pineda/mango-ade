@@ -11,6 +11,7 @@
     "lint": "eslint .",
     "test": "vitest run",
     "tauri": "tauri",
+    "dev:macos": "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER=$PWD/scripts/macos-dev-runner tauri dev",
     "ios:init": "tauri ios init --ci --skip-targets-install",
     "ios:dev": "tauri ios dev",
     "ios:build": "tauri ios build",

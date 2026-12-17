@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+set -euo pipefail
+binary="$1"
+shift
+desktop="$(cd "$(dirname "$0")/.." && pwd)"
+macos="$desktop/src-tauri/macos"
+helper="$macos/mango-live-helper"
+build="$(dirname "$binary")/mango-live-helper"
+app="$(dirname "$binary")/Mango Dev.app"
+executable="$app/Contents/MacOS/mango-desktop"
+log="$(dirname "$binary")/mango-dev.log"
+identity="${APPLE_SIGNING_IDENTITY:-$("$desktop/scripts/macos-signing-identity")}"
+
+swift build -c release --package-path "$helper" --scratch-path "$build" || echo "macos-dev-runner: mango-live-helper did not build, keeping the previous helper" >&2
+pkill -f "^$executable" || true
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp "$binary" "$executable"
+cp "$build/release/mango-live-helper" "$app/Contents/MacOS/"
+cp -R "$build"/release/*.bundle "$app/Contents/Resources/"
+cp "$desktop/src-tauri/icons/icon.icns" "$app/Contents/Resources/"
+plist="$app/Contents/Info.plist"
+cp "$macos/Info.plist" "$plist"
+for entry in \
+  "CFBundleIdentifier string app.mango.desktop.dev" \
+  "CFBundleName string Mango Dev" \
+  "CFBundleExecutable string mango-desktop" \
+  "CFBundleIconFile string icon" \
+  "CFBundlePackageType string APPL" \
+  "NSHighResolutionCapable bool true"; do
+  read -r key type value <<<"$entry"
+  /usr/libexec/PlistBuddy -c "Add :$key $type $value" "$plist"
+done
+sign() {
+  codesign --force --entitlements "$macos/Entitlements.plist" --identifier app.mango.live-helper --sign "$1" "$app/Contents/MacOS/mango-live-helper" &&
+    codesign --force --entitlements "$macos/Entitlements.plist" --sign "$1" "$app"
+}
+if [ -z "$identity" ] || ! sign "$identity"; then
+  echo "macos-dev-runner: signing with a team identity failed, falling back to ad-hoc (permissions reset on every rebuild)" >&2
+  sign -
+fi
+: >"$log"
+tail -F "$log" &
+tail_pid=$!
+open -n -W --stdout "$log" --stderr "$log" "$app" --args "$@" &
+open_pid=$!
+trap 'pkill -f "^$executable" || true; kill "$tail_pid" 2>/dev/null || true' EXIT INT TERM HUP
+wait "$open_pid" || true
+sleep 3
+while pgrep -qf "^$executable"; do
+  sleep 1
+done

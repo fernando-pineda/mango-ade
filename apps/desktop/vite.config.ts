@@ -11,14 +11,6 @@ export default defineConfig({
   },
   clearScreen: false,
   server: { port: 1420, strictPort: true },
-  build: {
-    target: "es2023",
-    rolldownOptions: {
-      input: {
-        main: fileURLToPath(new URL("./index.html", import.meta.url)),
-        hud: fileURLToPath(new URL("./hud.html", import.meta.url)),
-      },
-    },
-  },
+  build: { target: "es2023" },
   test: { setupFiles: ["src/test-setup.ts"] },
 })

@@ -1,4 +1,4 @@
-import { RiCpuLine, RiCursorLine, RiDownloadLine, RiDragMove2Line, RiFlashlightLine, RiKey2Line, RiKeyboardLine, RiMagicLine, RiMarkPenLine, RiMicLine, RiShieldCheckLine, RiSpeedLine, RiTimerFlashLine, RiUserVoiceLine } from "@remixicon/react"
+import { RiBrainLine, RiCloseLine, RiCpuLine, RiFileList3Line, RiCursorLine, RiDeleteBinLine, RiDownloadLine, RiRefreshLine, RiDragMove2Line, RiFlashlightLine, RiKey2Line, RiKeyboardLine, RiMagicLine, RiMarkPenLine, RiMicLine, RiSpeedLine, RiTimerFlashLine, RiUserVoiceLine } from "@remixicon/react"
 import { useEffect, useState } from "react"
 
 import { Chip } from "@/components/base/badges/chip"
@@ -9,17 +9,24 @@ import { Select, SelectItem } from "@/components/base/select/select"
 import { Switch } from "@/components/base/switch/switch"
 import { Textarea } from "@/components/base/textarea/textarea"
 import {
+  cancelVoiceModelDownload,
+  deleteVoiceModel,
   downloadVoiceModel,
+  microphones,
+  openLiveLogs,
   saveLiveSettings,
   testCerebras,
   type LatencyProbe,
+  type Microphone,
   type LiveSettings,
-  type VoiceEngine,
+  type VoiceModelInfo,
   type VoiceModelStatus,
 } from "@/live-control/ipc"
 import { PermissionsChecklist } from "@/live-control/permissions"
-import { liveStore, refreshLive } from "@/live-control/store"
+import { report } from "@/lib/report"
+import { liveStore, refreshLive, startLiveControl } from "@/live-control/store"
 
+import { LiveEngineGroup } from "./live-engine-group"
 import { SectionTitle } from "./section"
 import { SettingsGroup, SettingsRow } from "./settings-row"
 
@@ -45,15 +52,89 @@ export function probeSummary(probe: LatencyProbe): string {
   return `${server}${String(Math.round(probe.wallMs))} ms round trip · ${probe.availableModels.join(", ")}`
 }
 
-function VoiceModels({ settings, save }: { settings: LiveSettings; save: (change: Partial<LiveSettings>) => void }) {
+function VoiceModelActions({ model, status, onDeleted }: { model: VoiceModelInfo; status: VoiceModelStatus | undefined; onDeleted: (settings: LiveSettings) => void }) {
+  if (status === undefined || status.state === "built_in") return null
+  if (status.state === "downloading") {
+    return (
+      <Button leadingIcon={RiCloseLine} size="small" variant="secondary" onClick={() => void cancelVoiceModelDownload(model.engine).catch(report)}>
+        Cancel
+      </Button>
+    )
+  }
+  if (status.state === "ready") {
+    if (!model.download) return null
+    return (
+      <Button leadingIcon={RiDeleteBinLine} size="small" variant="secondary" onClick={() => void deleteVoiceModel(model.engine).then(onDeleted).catch(report)}>
+        Delete
+      </Button>
+    )
+  }
+  const retry = status.state === "unavailable"
+  return (
+    <Button leadingIcon={retry ? RiRefreshLine : RiDownloadLine} size="small" variant="secondary" onClick={() => void downloadVoiceModel(model.engine).catch(report)}>
+      {retry ? "Retry" : "Download"}
+    </Button>
+  )
+}
+
+const SYSTEM_MICROPHONE = "system-default"
+
+function MicrophoneRow({ settings, save }: { settings: LiveSettings; save: (change: Partial<LiveSettings>) => void }) {
+  const [inputs, setInputs] = useState<Microphone[]>([])
+  const enabled = liveStore.use((view) => view.enabled)
+  const level = liveStore.use((view) => view.level)
+  useEffect(() => {
+    microphones().then(setInputs).catch(report)
+  }, [])
+  const fallback = inputs.find((input) => input.default)?.name
+  const missing = settings.microphone !== "" && !inputs.some((input) => input.id === settings.microphone)
+  return (
+    <SettingsRow
+      detail={enabled ? "Speak to check the level. Live Control is listening." : "Pick the microphone Live Control listens to."}
+      icon={<RiMicLine size={16} />}
+      title="Microphone"
+    >
+      {enabled ? (
+        <span aria-hidden className="h-1.5 w-16 overflow-hidden rounded-full bg-background-tertiary-default" data-live-level="">
+          <span className="block h-full rounded-full bg-button-primary transition-[width] duration-75" style={{ width: `${String(Math.round(Math.min(1, level) * 100))}%` }} />
+        </span>
+      ) : null}
+      <Select
+        aria-label="Microphone"
+        className="w-60"
+        size="sm"
+        value={settings.microphone === "" ? SYSTEM_MICROPHONE : settings.microphone}
+        onChange={(next) => {
+          if (typeof next === "string") save({ microphone: next === SYSTEM_MICROPHONE ? "" : next })
+        }}
+      >
+        <SelectItem id={SYSTEM_MICROPHONE} textValue="System default">
+          {fallback ? `System default (${fallback})` : "System default"}
+        </SelectItem>
+        {missing ? (
+          <SelectItem id={settings.microphone} textValue="Disconnected microphone">
+            Disconnected microphone
+          </SelectItem>
+        ) : null}
+        {inputs.map((input) => (
+          <SelectItem key={input.id} id={input.id} textValue={input.name}>
+            {input.name}
+          </SelectItem>
+        ))}
+      </Select>
+    </SettingsRow>
+  )
+}
+
+function VoiceModels({ settings, save, onDeleted }: { settings: LiveSettings; save: (change: Partial<LiveSettings>) => void; onDeleted: (settings: LiveSettings) => void }) {
   const catalog = liveStore.use((view) => view.status?.voiceCatalog ?? [])
   const statuses = liveStore.use((view) => view.voice)
   return (
     <SettingsGroup data-live-voice="" title="Voice (on this computer)">
+      <MicrophoneRow save={save} settings={settings} />
       {catalog.map((model) => {
         const status = statuses.find((known) => known.engine === model.engine)
-        const selected = settings.voice_engine === model.engine
-        const usable = status?.state === "built_in" || status?.state === "ready"
+            const usable = status?.state === "built_in" || status?.state === "ready"
         return (
           <SettingsRow
             key={model.engine}
@@ -72,31 +153,11 @@ function VoiceModels({ settings, save }: { settings: LiveSettings; save: (change
               {status ? VOICE_STATE[status.state] : "Checking"}
               {status?.state === "downloading" && status.progress !== undefined ? ` ${String(Math.round(status.progress * 100))}%` : ""}
             </Chip>
-            {status?.state === "not_downloaded" ? (
-              <Button
-                leadingIcon={RiDownloadLine}
-                size="small"
-                variant="secondary"
-                onClick={() => {
-                  void downloadVoiceModel(model.engine)
-                }}
-              >
-                Download
-              </Button>
-            ) : null}
-            <Switch
-              aria-label={`Use ${model.label}`}
-              isDisabled={!usable && !selected}
-              isSelected={selected}
-              size="sm"
-              onChange={(on) => {
-                if (on) save({ voice_engine: model.engine satisfies VoiceEngine })
-              }}
-            />
+            <VoiceModelActions model={model} status={status} onDeleted={onDeleted} />
           </SettingsRow>
         )
       })}
-      <SettingsRow detail="Recognition language. Auto follows the system language." icon={<RiMicLine size={16} />} title="Language">
+      <SettingsRow detail="Recognition language. Auto detects Spanish or English as you speak." icon={<RiMicLine size={16} />} title="Language">
         <SegmentedControl
           aria-label="Voice language"
           selectedKeys={[settings.voice_language]}
@@ -143,6 +204,7 @@ export function LiveControlSection() {
   const initial = liveStore.use((view) => view.status?.settings ?? null)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
+    void startLiveControl()
     refreshLive().catch((failure: unknown) => {
       setError(String(failure))
     })
@@ -183,7 +245,7 @@ function LiveControlForm({ initial }: { initial: LiveSettings }) {
   return (
     <div className="max-w-2xl" data-settings="live-control">
       <SectionTitle
-        detail="Live Control sees your screen and acts on it while you talk. It runs only on this computer; frames stay in memory and speech is recognized on device."
+        detail="Live Control sees your screen and acts on it while you talk. Frames stay in memory on this computer; with the local engine the screen is never sent anywhere."
         title={LIVE_CONTROL_LABEL}
       />
       {error ? (
@@ -191,6 +253,7 @@ function LiveControlForm({ initial }: { initial: LiveSettings }) {
           {error}
         </p>
       ) : null}
+      <LiveEngineGroup save={save} settings={settings} />
       <SettingsGroup data-live-cerebras="" title="Cerebras">
         <SettingsRow detail="Vault entry that holds the Cerebras API key. The key never leaves this computer except to Cerebras." icon={<RiKey2Line size={16} />} title="API key">
           <Input
@@ -221,6 +284,21 @@ function LiveControlForm({ initial }: { initial: LiveSettings }) {
               </SelectItem>
             ))}
           </Select>
+        </SettingsRow>
+        <SettingsRow detail="How much the model thinks before each step. Higher plans better and answers slower." icon={<RiBrainLine size={16} />} title="Reasoning">
+          <SegmentedControl
+            aria-label="Reasoning"
+            selectedKeys={[settings.reasoning]}
+            onSelectionChange={(keys) => {
+              const next = segmented(["none", "low", "medium", "high"] as const, keys)
+              if (next) save({ reasoning: next })
+            }}
+          >
+            <SegmentedControlItem id="none">Off</SegmentedControlItem>
+            <SegmentedControlItem id="low">Low</SegmentedControlItem>
+            <SegmentedControlItem id="medium">Medium</SegmentedControlItem>
+            <SegmentedControlItem id="high">Max</SegmentedControlItem>
+          </SegmentedControl>
         </SettingsRow>
         <SettingsRow
           detail={`When the screen stops changing or a step fails, one planning step uses ${settings.escalation_model}.`}
@@ -290,16 +368,13 @@ function LiveControlForm({ initial }: { initial: LiveSettings }) {
             <SegmentedControlItem id="guide">Guide</SegmentedControlItem>
           </SegmentedControl>
         </SettingsRow>
-        <SettingsRow detail="Ask before typing into password fields, sending, deleting, paying or publishing." icon={<RiShieldCheckLine size={16} />} title="Safety guard">
-          <Switch aria-label="Safety guard" isSelected={settings.confirm_sensitive} size="sm" onChange={(on) => { save({ confirm_sensitive: on }); }} />
-        </SettingsRow>
         <SettingsRow detail="Moving the mouse or typing hands control back to you." icon={<RiDragMove2Line size={16} />} title="Pause when you take over">
           <Switch aria-label="Pause when you take over" isSelected={settings.pause_on_user_input} size="sm" onChange={(on) => { save({ pause_on_user_input: on }); }} />
         </SettingsRow>
         <SettingsRow detail="Cursor, ripples, circles, arrows and notes drawn over your screen." icon={<RiMarkPenLine size={16} />} title="Screen overlay">
           <Switch aria-label="Screen overlay" isSelected={settings.overlay} size="sm" onChange={(on) => { save({ overlay: on }); }} />
         </SettingsRow>
-        <SettingsRow detail="Opens or collapses the floating HUD from any app." icon={<RiKeyboardLine size={16} />} title="Global hotkey">
+        <SettingsRow detail="Turns Live Control on or off from any app." icon={<RiKeyboardLine size={16} />} title="Global hotkey">
           <Input
             aria-label="Global hotkey"
             className="w-40"
@@ -312,6 +387,13 @@ function LiveControlForm({ initial }: { initial: LiveSettings }) {
               save({ hotkey: settings.hotkey.trim() || "Ctrl+Space" })
             }}
           />
+        </SettingsRow>
+      </SettingsGroup>
+      <SettingsGroup data-live-logs="" title="Logs">
+        <SettingsRow detail="Every transcript, step, action, reasoning, latency and error, one JSON line each." icon={<RiFileList3Line size={16} />} title="Live Control log">
+          <Button size="small" variant="secondary" onClick={() => void openLiveLogs().catch(report)}>
+            Show in Finder
+          </Button>
         </SettingsRow>
       </SettingsGroup>
       <SettingsGroup data-live-instructions="" title="Custom instructions">
@@ -330,8 +412,15 @@ function LiveControlForm({ initial }: { initial: LiveSettings }) {
           />
         </div>
       </SettingsGroup>
-      <VoiceModels save={save} settings={settings} />
-      <PermissionsChecklist always />
+      <VoiceModels
+        save={save}
+        settings={settings}
+        onDeleted={(saved) => {
+          setSettings(saved)
+          if (status) liveStore.set({ ...liveStore.get(), status: { ...status, settings: saved } })
+        }}
+      />
+      <PermissionsChecklist />
     </div>
   )
 }

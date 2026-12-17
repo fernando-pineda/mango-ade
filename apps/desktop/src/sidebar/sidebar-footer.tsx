@@ -1,4 +1,4 @@
-import { RiComputerLine, RiCupFill, RiCupLine, RiKey2Line, RiSettings3Line } from "@remixicon/react"
+import { RiComputerLine, RiCupFill, RiCupLine, RiCursorFill, RiCursorLine, RiKey2Line, RiSettings3Line } from "@remixicon/react"
 import type { ReactNode } from "react"
 
 import { MenuPopover, MenuPopoverContent, MenuPopoverTrigger } from "@/components/base/menu-popover/menu-popover"
@@ -60,6 +60,44 @@ function keepAwakeTitle({ active, issue }: KeepAwake): string {
   return active ? "Keep awake (on)" : "Keep awake (off)"
 }
 
+export type LiveToggle = { enabled: boolean; pending: boolean; error: string | null }
+
+function FooterDot({ error, data }: { error: boolean; data: string }) {
+  return (
+    <span
+      className={cx("absolute -top-0.5 -right-1 size-2 rounded-full ring-2 ring-background-secondary-default", error ? "bg-red-500" : "bg-emerald-400")}
+      {...{ [data]: "" }}
+    />
+  )
+}
+
+function liveTitle({ enabled, error }: LiveToggle): string {
+  if (error) return `Live Control (${error})`
+  return enabled ? "Live Control (on)" : "Live Control (off)"
+}
+
+function LiveControlButton({ state, onToggle }: { state: LiveToggle; onToggle: () => void }) {
+  const Icon = state.enabled ? RiCursorFill : RiCursorLine
+  return (
+    <button
+      aria-busy={state.pending || undefined}
+      aria-label="Live Control"
+      aria-pressed={state.enabled}
+      className={cx(buttonClass(state.enabled, false), "disabled:cursor-progress disabled:opacity-60")}
+      data-live-control={state.enabled ? "on" : "off"}
+      disabled={state.pending}
+      title={liveTitle(state)}
+      type="button"
+      onClick={onToggle}
+    >
+      <span className="relative flex">
+        <Icon size={18} />
+        {state.enabled || state.error ? <FooterDot data="data-live-control-dot" error={state.error !== null} /> : null}
+      </span>
+    </button>
+  )
+}
+
 function KeepAwakeButton({ state, onToggle }: { state: KeepAwake; onToggle: () => void }) {
   const Icon = state.active ? RiCupFill : RiCupLine
   return (
@@ -76,15 +114,7 @@ function KeepAwakeButton({ state, onToggle }: { state: KeepAwake; onToggle: () =
     >
       <span className="relative flex">
         <Icon size={18} />
-        {state.active || state.issue ? (
-          <span
-            className={cx(
-              "absolute -top-0.5 -right-1 size-2 rounded-full ring-2 ring-background-secondary-default",
-              state.issue ? "bg-red-500" : "bg-emerald-400",
-            )}
-            data-keep-awake-dot=""
-          />
-        ) : null}
+        {state.active || state.issue ? <FooterDot data="data-keep-awake-dot" error={state.issue !== null} /> : null}
       </span>
     </button>
   )
@@ -95,20 +125,26 @@ export function SidebarFooterNav({
   machines,
   touch = false,
   keepAwake,
+  live,
   onSelect,
   onToggleKeepAwake,
+  onToggleLive,
 }: {
   places: readonly PlaceSnapshot[]
   machines: ReactNode
   touch?: boolean
   keepAwake?: KeepAwake
+  live?: LiveToggle
   onSelect: (view: FooterView) => void
   onToggleKeepAwake?: () => void
+  onToggleLive?: () => void
 }) {
   const view = viewStore.use((current) => current)
   const showKeepAwake = !touch && keepAwake?.supported === true && onToggleKeepAwake !== undefined
+  const showLive = !touch && live !== undefined && onToggleLive !== undefined
+  const columns = 3 + Number(showKeepAwake) + Number(showLive)
   return (
-    <div className={cx("grid gap-1", showKeepAwake ? "grid-cols-4" : "grid-cols-3")} data-footer-nav="">
+    <div className={cx("grid gap-1", columns === 5 ? "grid-cols-5" : columns === 4 ? "grid-cols-4" : "grid-cols-3")} data-footer-nav="">
       {FOOTER_VIEWS.map(({ id, label, icon: Icon }) => {
         const active = view === id
         return (
@@ -132,6 +168,7 @@ export function SidebarFooterNav({
       })}
       <MachinesButton machines={machines} places={places} side={touch ? "top" : "right"} touch={touch} />
       {showKeepAwake ? <KeepAwakeButton state={keepAwake} onToggle={onToggleKeepAwake} /> : null}
+      {showLive ? <LiveControlButton state={live} onToggle={onToggleLive} /> : null}
     </div>
   )
 }

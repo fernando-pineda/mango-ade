@@ -64,6 +64,8 @@ fn request() -> PlanRequest {
         previous: Vec::new(),
         instructions: String::new(),
         escalate: false,
+        images: true,
+        step: 1,
     }
 }
 
@@ -78,7 +80,7 @@ async fn plan_posts_one_keep_alive_request_with_bearer_auth() {
             seen.send(request).unwrap();
             respond(
                 &mut stream,
-                r#"{"choices":[{"message":{"content":"{\"actions\":[{\"type\":\"click\",\"x\":500,\"y\":472}]}"}}],"usage":{"completion_tokens":12},"time_info":{"total_time":0.041,"completion_time":0.01}}"#,
+                r#"{"choices":[{"message":{"content":"{\"actions\":[{\"type\":\"click\",\"x\":500,\"y\":472}]}","reasoning":"Save sits at the bottom right."}}],"usage":{"completion_tokens":12},"time_info":{"total_time":0.041,"completion_time":0.01}}"#,
             )
             .await;
         }
@@ -95,6 +97,10 @@ async fn plan_posts_one_keep_alive_request_with_bearer_auth() {
         let outcome = client.plan(&request()).await.unwrap();
         assert_eq!(outcome.reply.actions.len(), 1);
         assert_eq!(outcome.server_ms, Some(41.0));
+        assert_eq!(
+            outcome.reasoning.as_deref(),
+            Some("Save sits at the bottom right.")
+        );
     }
     let (head, body) = requests.recv().await.unwrap();
     assert!(head.starts_with("POST /v1/chat/completions"));
@@ -102,7 +108,7 @@ async fn plan_posts_one_keep_alive_request_with_bearer_auth() {
         head.to_ascii_lowercase()
             .contains("authorization: bearer csk-test")
     );
-    assert_eq!(body["disable_reasoning"], true);
+    assert_eq!(body["reasoning_effort"], "high");
     assert_eq!(body["model"], "qwen-3.8-27b");
     assert!(
         requests.recv().await.is_some(),
@@ -174,4 +180,56 @@ async fn http_errors_surface_status_without_the_key() {
     let error = client.plan(&request()).await.unwrap_err();
     assert!(matches!(error, PlannerError::Http { status: 401, .. }));
     assert!(!error.to_string().contains("csk-test"));
+}
+
+async fn reject(stream: &mut TcpStream, body: &str) {
+    let response = format!(
+        "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(response.as_bytes()).await.unwrap();
+}
+
+#[tokio::test]
+async fn text_only_models_are_retried_and_then_planned_without_images() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (seen, mut requests) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        while let Some((_, body)) = read_request(&mut stream).await {
+            let has_image = body["messages"][1]["content"].is_array();
+            seen.send(has_image).unwrap();
+            if has_image {
+                reject(
+                    &mut stream,
+                    r#"{"message":"Content type 'image_url' is not supported by selected model."}"#,
+                )
+                .await;
+            } else {
+                respond(
+                    &mut stream,
+                    r#"{"choices":[{"message":{"content":"{\"actions\":[{\"type\":\"hotkey\",\"keys\":[\"cmd\",\"f\"]}]}"}}]}"#,
+                )
+                .await;
+            }
+        }
+    });
+    let client = CerebrasClient::new(
+        CerebrasConfig {
+            base_url: format!("http://{address}/v1"),
+            ..CerebrasConfig::default()
+        },
+        "csk-test".into(),
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let outcome = client.plan(&request()).await.unwrap();
+        assert_eq!(outcome.reply.actions.len(), 1);
+    }
+    let mut sent = Vec::new();
+    while let Ok(has_image) = requests.try_recv() {
+        sent.push(has_image);
+    }
+    assert_eq!(sent, vec![true, false, false]);
 }

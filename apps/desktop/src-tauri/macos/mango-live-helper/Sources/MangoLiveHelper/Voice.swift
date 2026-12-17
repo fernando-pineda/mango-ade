@@ -1,17 +1,19 @@
 import AVFoundation
 import FluidAudio
 import Foundation
-import Speech
 import WhisperKit
 
 private let sampleRate = 16_000.0
+private let whisperEngine = "whisper_large_v3_turbo"
+private let whisperVariant = "large-v3-v20240930_turbo_632MB"
+private let partialInterval = 0.7
 
-final class Voice {
-    private let engine = AVAudioEngine()
+final class Voice: @unchecked Sendable {
+    private var engine = AVAudioEngine()
     private let synthesizer = AVSpeechSynthesizer()
     private var running = false
-    private var selected = "apple_on_device"
     private var locale: Locale = .current
+    private var language: String?
     private var thresholdDb: Float = -45
     private var silenceMs = 650
     private var speaking = false
@@ -25,132 +27,159 @@ final class Voice {
     private var finalSent = false
     private var partials: [Int: String] = [:]
     private var lastSynthesis = Date.distantPast
-    private var apple: AppleUtterance?
-    private var parakeet: AsrManager?
     private var whisper: WhisperKit?
-    private var downloading: [String: Double] = [:]
-    private let lock = NSLock()
+    private var noise = NoiseFloor()
+    private var voicedSamples = 0
+    private var confirmed: Set<Int> = []
+    private var accepted: Set<Int> = []
+    private var vad: VadManager?
+    private var vadState = VadStreamState.initial()
+    private var vadPending: [Float] = []
+    private var vadTask: Task<Void, Never>?
+    private var downloadProgress: Double?
+    private var downloadTask: Task<Void, Never>?
+    private var lastProgress = Date.distantPast
+    private var microphone = ""
 
     private var markerDirectory: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Mango/live-voice", isDirectory: true)
     }
 
-    private func ready(_ engine: String) -> Bool {
-        FileManager.default.fileExists(atPath: markerDirectory.appendingPathComponent("\(engine).ready").path)
+    private var marker: URL {
+        markerDirectory.appendingPathComponent("\(whisperVariant).ready")
     }
 
-    private func markReady(_ engine: String) {
+    private var ready: Bool {
+        FileManager.default.fileExists(atPath: marker.path)
+    }
+
+    private var recordedFolder: String? {
+        (try? String(contentsOf: marker, encoding: .utf8)).flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    private func markReady(folder: URL) {
         try? FileManager.default.createDirectory(at: markerDirectory, withIntermediateDirectories: true)
-        FileManager.default.createFile(atPath: markerDirectory.appendingPathComponent("\(engine).ready").path, contents: Data())
+        FileManager.default.createFile(atPath: marker.path, contents: Data(folder.path.utf8))
+    }
+
+    private func removeFiles() {
+        let recorded = recordedFolder.map { URL(fileURLWithPath: $0) }
+        try? FileManager.default.removeItem(at: marker)
+        if let recorded { try? FileManager.default.removeItem(at: recorded) }
     }
 
     func models() async -> [JSON] {
-        var apple: JSON = ["engine": "apple_on_device", "state": "built_in"]
-        #if compiler(>=6.2)
-        if #available(macOS 26.0, *) {
-            if let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) {
-                let transcriber = SpeechTranscriber(locale: supported, transcriptionOptions: [], reportingOptions: [.volatileResults], attributeOptions: [])
-                if await AssetInventory.status(forModules: [transcriber]) != .installed {
-                    apple["state"] = "not_downloaded"
-                }
-            }
+        if let downloadProgress {
+            return [["engine": whisperEngine, "state": "downloading", "progress": downloadProgress]]
         }
-        #endif
-        if apple["state"] as? String == "built_in", SFSpeechRecognizer(locale: locale)?.supportsOnDeviceRecognition == false {
-            apple = ["engine": "apple_on_device", "state": "unavailable", "reason": "On-device recognition is not available for \(locale.identifier)"]
-        }
-        return [apple] + ["parakeet_tdt_v3", "whisper_large_v3_turbo"].map { engine in
-            if let progress = downloading[engine] {
-                return ["engine": engine, "state": "downloading", "progress": progress]
-            }
-            return ["engine": engine, "state": ready(engine) ? "ready" : "not_downloaded"]
-        }
+        return [["engine": whisperEngine, "state": ready ? "ready" : "not_downloaded"]]
     }
 
-    private func status(_ engine: String, _ state: String, _ progress: Double? = nil, reason: String? = nil) {
-        var fields: JSON = ["engine": engine, "state": state]
+    private func status(_ state: String, _ progress: Double? = nil, reason: String? = nil) {
+        var fields: JSON = ["engine": whisperEngine, "state": state]
         if let progress { fields["progress"] = progress }
         if let reason { fields["reason"] = reason }
         Wire.shared.event("voice_model", fields)
     }
 
-    func download(_ engine: String) {
-        guard downloading[engine] == nil else { return }
-        downloading[engine] = 0
-        status(engine, "downloading", 0)
-        Task { @MainActor in
+    private func progress(_ value: Double) {
+        guard let current = downloadProgress else { return }
+        let next = min(0.99, max(current, value))
+        downloadProgress = next
+        let now = Date()
+        guard now.timeIntervalSince(lastProgress) > 0.25 || next - current > 0.05 else { return }
+        lastProgress = now
+        status("downloading", next)
+    }
+
+    func download() {
+        guard downloadProgress == nil else { return }
+        downloadProgress = 0
+        status("downloading", 0)
+        downloadTask = Task { @MainActor in
             do {
-                switch engine {
-                case "parakeet_tdt_v3": try await loadParakeet()
-                case "whisper_large_v3_turbo": try await loadWhisper()
-                default: try await installApple()
-                }
-                downloading[engine] = nil
-                markReady(engine)
-                status(engine, engine == "apple_on_device" ? "built_in" : "ready")
+                let folder = try await downloadWhisper()
+                try Task.checkCancellation()
+                downloadProgress = nil
+                downloadTask = nil
+                markReady(folder: folder)
+                status("ready")
             } catch {
-                downloading[engine] = nil
-                status(engine, "unavailable", reason: error.localizedDescription)
+                downloadProgress = nil
+                downloadTask = nil
+                if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
+                    whisper = nil
+                    removeFiles()
+                    status("not_downloaded")
+                } else {
+                    status("unavailable", reason: error.localizedDescription)
+                }
             }
         }
     }
 
-    private func installApple() async throws {
-        #if compiler(>=6.2)
-        if #available(macOS 26.0, *),
-           let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) {
-            let transcriber = SpeechTranscriber(locale: supported, transcriptionOptions: [], reportingOptions: [.volatileResults], attributeOptions: [])
-            if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
-                try await request.downloadAndInstall()
-            }
-        }
-        #endif
+    func cancelDownload() {
+        downloadTask?.cancel()
     }
 
-    private func loadParakeet() async throws {
-        if parakeet != nil { return }
-        let models = try await AsrModels.downloadAndLoad(version: .v3)
-        let manager = AsrManager(config: .default)
-        try await manager.loadModels(models)
-        parakeet = manager
+    func delete() async {
+        downloadTask?.cancel()
+        if running { await stop() }
+        whisper = nil
+        removeFiles()
+        status("not_downloaded")
+    }
+
+    private func downloadWhisper() async throws -> URL {
+        let folder = try await WhisperKit.download(
+            variant: whisperVariant,
+            downloadBase: markerDirectory.appendingPathComponent("huggingface", isDirectory: true)
+        ) { update in
+            DispatchQueue.main.async { self.progress(update.fractionCompleted * 0.95) }
+        }
+        try Task.checkCancellation()
+        whisper = try await WhisperKit(WhisperKitConfig(model: whisperVariant, modelFolder: folder.path, download: false))
+        return folder
     }
 
     private func loadWhisper() async throws {
         if whisper != nil { return }
-        whisper = try await WhisperKit(WhisperKitConfig(model: "large-v3-v20240930_turbo"))
+        guard let folder = recordedFolder else { throw HelperFailure.message("Download the Whisper model in Settings first") }
+        whisper = try await WhisperKit(WhisperKitConfig(model: whisperVariant, modelFolder: folder, download: false))
     }
 
-    func start(engine: String, locale identifier: String?, thresholdDb: Float, silenceMs: Int) async throws {
+    func start(locale identifier: String?, thresholdDb: Float, silenceMs: Int, microphone: String) async throws {
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
             throw HelperFailure.permission("microphone")
         }
-        selected = engine
         locale = identifier.map(Locale.init(identifier:)) ?? .current
+        language = identifier.flatMap { Locale(identifier: $0).language.languageCode?.identifier }
         self.thresholdDb = thresholdDb
         self.silenceMs = silenceMs
-        switch engine {
-        case "parakeet_tdt_v3":
-            guard ready(engine) else { throw HelperFailure.message("Download Parakeet TDT v3 in Settings first") }
-            try await loadParakeet()
-        case "whisper_large_v3_turbo":
-            guard ready(engine) else { throw HelperFailure.message("Download Whisper Large v3 Turbo in Settings first") }
-            try await loadWhisper()
-        default:
-            guard SFSpeechRecognizer.authorizationStatus() == .authorized else {
-                throw HelperFailure.permission("speech_recognition")
-            }
-        }
-        if running { return }
+        guard ready else { throw HelperFailure.message("Download the Whisper model in Settings first") }
+        try await loadWhisper()
+        await loadVad()
+        if running && microphone == self.microphone { return }
+        if running { await stop() }
+        self.engine = AVAudioEngine()
         let input = self.engine.inputNode
-        let format = input.outputFormat(forBus: 0)
-        converter = AVAudioConverter(from: format, to: AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false)!)
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+        if !microphone.isEmpty, var device = Microphones.device(uid: microphone) {
+            guard let unit = input.audioUnit else {
+                throw HelperFailure.message("Could not open the microphone")
+            }
+            let status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &device, UInt32(MemoryLayout<AudioDeviceID>.size))
+            guard status == noErr else { throw HelperFailure.message("Could not switch to the selected microphone (\(status))") }
+        }
+        self.microphone = microphone
+        converter = nil
+        input.installTap(onBus: 0, bufferSize: 1024, format: input.inputFormat(forBus: 0)) { [weak self] buffer, _ in
             self?.receive(buffer)
         }
         self.engine.prepare()
         try self.engine.start()
         running = true
+        NSLog("mango-voice listening language=%@ threshold=%.0f dB silence=%ld ms vad=%@", language ?? "auto", thresholdDb, silenceMs, vad == nil ? "off" : "on")
     }
 
     func stop() async {
@@ -182,11 +211,14 @@ final class Voice {
         }
         let mono = resample(buffer)
         DispatchQueue.main.async { [weak self] in
-            self?.process(buffer: buffer, mono: mono, voiced: db > (self?.thresholdDb ?? -45), at: now)
+            self?.process(mono: mono, db: db, at: now)
         }
     }
 
     private func resample(_ buffer: AVAudioPCMBuffer) -> [Float] {
+        if converter?.inputFormat != buffer.format {
+            converter = AVAudioConverter(from: buffer.format, to: AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false)!)
+        }
         guard let converter else { return [] }
         let ratio = sampleRate / buffer.format.sampleRate
         let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio + 32)
@@ -206,26 +238,30 @@ final class Voice {
         return Array(UnsafeBufferPointer(start: data, count: Int(output.frameLength)))
     }
 
-    private func process(buffer: AVAudioPCMBuffer, mono: [Float], voiced: Bool, at now: Date) {
+    private func process(mono: [Float], db: Float, at now: Date) {
         if synthesizer.isSpeaking { lastSynthesis = now }
         if now.timeIntervalSince(lastSynthesis) < 0.3 { return }
+        let voiced = db > noise.threshold(minimum: thresholdDb)
+        if !voiced && !speaking { noise.observe(db) }
+        score(mono)
         if voiced {
             lastVoice = now
             if !speaking {
                 speaking = true
                 generation += 1
                 finalSent = false
+                voicedSamples = 0
+                confirmed = confirmed.filter { $0 >= generation - 1 }
+                accepted = accepted.filter { $0 >= generation - 1 }
                 partials = partials.filter { $0.key >= generation - 1 }
                 samples.removeAll()
-                if selected == "apple_on_device" {
-                    apple = AppleUtterance(locale: locale)
-                }
+                NSLog("mango-voice utterance %ld began at %.0f dB (threshold %.0f dB)", generation, db, noise.threshold(minimum: thresholdDb))
             }
+            voicedSamples += mono.count
         }
         guard speaking else { return }
         samples.append(contentsOf: mono)
-        apple?.append(buffer)
-        if selected != "apple_on_device", now.timeIntervalSince(lastPartial) > (selected == "parakeet_tdt_v3" ? 0.24 : 0.7) {
+        if isSpeech(generation), now.timeIntervalSince(lastPartial) > partialInterval {
             lastPartial = now
             transcribe(final: false)
         }
@@ -234,22 +270,59 @@ final class Voice {
         }
     }
 
+    private func isSpeech(_ utterance: Int) -> Bool {
+        let heard = Double(voicedSamples) / sampleRate
+        return heard >= 0.25 && (confirmed.contains(utterance) || (vad == nil && heard >= 0.4))
+    }
+
+    private func score(_ mono: [Float]) {
+        guard let vad else { return }
+        vadPending.append(contentsOf: mono)
+        while vadPending.count >= VadManager.chunkSize {
+            let chunk = Array(vadPending.prefix(VadManager.chunkSize))
+            vadPending.removeFirst(VadManager.chunkSize)
+            let previous = vadTask
+            vadTask = Task { @MainActor [weak self] in
+                await previous?.value
+                guard let self, let result = try? await vad.processStreamingChunk(chunk, state: self.vadState) else { return }
+                self.vadState = result.state
+                if result.probability >= 0.6, self.speaking { self.confirmed.insert(self.generation) }
+            }
+        }
+    }
+
+    private func loadVad() async {
+        guard vad == nil else { return }
+        vad = try? await VadManager(config: VadConfig(defaultThreshold: 0.6))
+        vadState = VadStreamState.initial()
+        vadPending.removeAll()
+    }
+
+    private func deliver(_ text: String, final: Bool, utterance: Int) {
+        let cleaned = SpeechFilter.clean(text)
+        guard !cleaned.isEmpty else { return }
+        if final {
+            guard accepted.contains(utterance) else { return }
+            Wire.shared.event("speech", ["kind": "final", "text": cleaned])
+        } else if utterance == generation, !finalSent, isSpeech(utterance) {
+            Wire.shared.event("speech", ["kind": "partial", "text": cleaned])
+        }
+    }
+
     private func finishUtterance() async {
         guard speaking else { return }
         speaking = false
-        if let utterance = apple {
-            apple = nil
-            utterance.finish()
-            return
-        }
+        await vadTask?.value
+        if isSpeech(generation) { accepted.insert(generation) }
+        NSLog("mango-voice utterance %ld ended: heard %.2f s, vad confirmed=%@, accepted=%@", generation, Double(voicedSamples) / sampleRate, confirmed.contains(generation) ? "yes" : "no", accepted.contains(generation) ? "yes" : "no")
+        guard isSpeech(generation) else { return }
         transcribe(final: true)
     }
 
     private func transcribe(final: Bool) {
         if inflight != nil && !final { return }
         let audio = samples
-        let engine = selected
-        let language = locale.language.languageCode?.identifier
+        let language = language
         let utterance = generation
         let previous = inflight
         let task = Task { @MainActor [weak self] in
@@ -257,30 +330,27 @@ final class Voice {
             guard let self else { return }
             var text = ""
             var failed = false
-            if audio.count > Int(sampleRate * 0.3) {
+            if audio.count > Int(sampleRate * 0.3), let whisper {
                 do {
-                    if engine == "parakeet_tdt_v3", let parakeet {
-                        var decoderState = TdtDecoderState.make(decoderLayers: await parakeet.decoderLayerCount)
-                        text = try await parakeet.transcribe(audio, decoderState: &decoderState).text
-                    } else if let whisper {
-                        let options = DecodingOptions(language: language)
-                        text = try await whisper.transcribe(audioArray: audio, decodeOptions: options).map(\.text).joined(separator: " ")
-                    }
+                    let options = DecodingOptions(
+                        language: language, temperatureFallbackCount: 2, detectLanguage: language == nil,
+                        withoutTimestamps: true, suppressBlank: true
+                    )
+                    text = try await whisper.transcribe(audioArray: audio, decodeOptions: options).map(\.text).joined(separator: " ")
                 } catch {
                     failed = true
                     Wire.shared.event("error", ["message": "Transcription failed: \(error.localizedDescription)"])
                 }
             }
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = SpeechFilter.clean(text)
+            NSLog("mango-voice %@ transcript for utterance %ld: %@", final ? "final" : "partial", utterance, trimmed.isEmpty ? "(empty)" : trimmed)
             if final {
                 let result = failed || trimmed.isEmpty ? self.partials[utterance] ?? "" : trimmed
                 self.partials[utterance] = nil
-                if !result.isEmpty {
-                    Wire.shared.event("speech", ["kind": "final", "text": result])
-                }
+                self.deliver(result, final: true, utterance: utterance)
             } else if utterance == self.generation, !self.finalSent, !failed, !trimmed.isEmpty {
                 self.partials[utterance] = trimmed
-                Wire.shared.event("speech", ["kind": "partial", "text": trimmed])
+                self.deliver(trimmed, final: false, utterance: utterance)
             }
         }
         inflight = task
@@ -291,159 +361,3 @@ final class Voice {
         }
     }
 }
-
-final class AppleUtterance {
-    private var request: SFSpeechAudioBufferRecognitionRequest?
-    private var task: SFSpeechRecognitionTask?
-    private var modern: AnyObject?
-    private var sent = false
-
-    init(locale: Locale) {
-        #if compiler(>=6.2)
-        if #available(macOS 26.0, *) {
-            let session = AnalyzerSession(locale: locale) { [weak self] text, isFinal in self?.emit(text, isFinal) }
-            modern = session
-            return
-        }
-        #endif
-        guard let recognizer = SFSpeechRecognizer(locale: locale), recognizer.supportsOnDeviceRecognition else {
-            Wire.shared.event("error", ["message": "On-device speech is not available for \(locale.identifier)"])
-            return
-        }
-        let request = SFSpeechAudioBufferRecognitionRequest()
-        request.requiresOnDeviceRecognition = true
-        request.shouldReportPartialResults = true
-        request.taskHint = .dictation
-        self.request = request
-        task = recognizer.recognitionTask(with: request) { [weak self] result, error in
-            if let result {
-                self?.emit(result.bestTranscription.formattedString, result.isFinal)
-            } else if error != nil {
-                self?.emit(self?.lastText ?? "", true)
-            }
-        }
-    }
-
-    private var lastText = ""
-
-    private func emit(_ text: String, _ isFinal: Bool) {
-        guard !sent else { return }
-        if isFinal {
-            sent = true
-            if text.isEmpty { return }
-        } else {
-            lastText = text
-        }
-        Wire.shared.event("speech", ["kind": isFinal ? "final" : "partial", "text": text])
-    }
-
-    func append(_ buffer: AVAudioPCMBuffer) {
-        request?.append(buffer)
-        #if compiler(>=6.2)
-        if #available(macOS 26.0, *) { (modern as? AnalyzerSession)?.append(buffer) }
-        #endif
-    }
-
-    func finish() {
-        request?.endAudio()
-        #if compiler(>=6.2)
-        if #available(macOS 26.0, *) { (modern as? AnalyzerSession)?.finish() }
-        #endif
-    }
-}
-
-#if compiler(>=6.2)
-@available(macOS 26.0, *)
-final class AnalyzerSession {
-    private let continuation: AsyncStream<AnalyzerInput>.Continuation
-    private var converter: AVAudioConverter?
-    private var format: AVAudioFormat?
-    private var analyzer: SpeechAnalyzer?
-    private var pending: [AVAudioPCMBuffer] = []
-    private var unusable = false
-
-    init(locale: Locale, emit: @escaping (String, Bool) -> Void) {
-        let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream()
-        self.continuation = continuation
-        Task { @MainActor in
-            guard let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) else {
-                Wire.shared.event("error", ["message": "SpeechAnalyzer does not support \(locale.identifier)"])
-                return
-            }
-            let transcriber = SpeechTranscriber(locale: supported, transcriptionOptions: [], reportingOptions: [.volatileResults], attributeOptions: [])
-            let analyzer = SpeechAnalyzer(modules: [transcriber])
-            self.analyzer = analyzer
-            self.format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber])
-            let queued = self.pending
-            self.pending.removeAll()
-            guard self.format != nil else {
-                self.unusable = true
-                Wire.shared.event("error", ["message": "SpeechAnalyzer has no audio format for \(locale.identifier)"])
-                return
-            }
-            queued.forEach { self.append($0) }
-            Task {
-                var finalized = ""
-                do {
-                    for try await result in transcriber.results {
-                        let text = String(result.text.characters)
-                        if result.isFinal {
-                            finalized += text
-                            emit(finalized, false)
-                        } else {
-                            emit(finalized + text, false)
-                        }
-                    }
-                } catch {
-                    Wire.shared.event("error", ["message": "SpeechAnalyzer failed: \(error.localizedDescription)"])
-                }
-                emit(finalized, true)
-            }
-            do {
-                try await analyzer.start(inputSequence: stream)
-            } catch {
-                Wire.shared.event("error", ["message": "SpeechAnalyzer could not start: \(error.localizedDescription)"])
-            }
-        }
-    }
-
-    func append(_ buffer: AVAudioPCMBuffer) {
-        if unusable { return }
-        guard let format else {
-            guard pending.count < 250 else { return }
-            if let copy = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength) {
-                copy.frameLength = buffer.frameLength
-                let channels = Int(buffer.format.channelCount)
-                if let source = buffer.floatChannelData, let target = copy.floatChannelData {
-                    for channel in 0..<channels {
-                        target[channel].update(from: source[channel], count: Int(buffer.frameLength))
-                    }
-                    pending.append(copy)
-                }
-            }
-            return
-        }
-        if converter == nil { converter = AVAudioConverter(from: buffer.format, to: format) }
-        guard let converter else { return }
-        let ratio = format.sampleRate / buffer.format.sampleRate
-        guard let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(Double(buffer.frameLength) * ratio + 32)) else { return }
-        var fed = false
-        var error: NSError?
-        converter.convert(to: output, error: &error) { _, status in
-            if fed {
-                status.pointee = .noDataNow
-                return nil
-            }
-            fed = true
-            status.pointee = .haveData
-            return buffer
-        }
-        if error == nil { continuation.yield(AnalyzerInput(buffer: output)) }
-    }
-
-    func finish() {
-        continuation.finish()
-        Task { try? await analyzer?.finalizeAndFinishThroughEndOfInput() }
-    }
-}
-#endif

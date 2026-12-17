@@ -71,6 +71,8 @@ final class Accessibility {
     private var token = ""
     private var app = ""
     private var windowId: Int?
+    private var windowTitle: String?
+    private var url: String?
     private var dirty = true
     private var changed = false
     private var observer: AXObserver?
@@ -157,12 +159,14 @@ final class Accessibility {
         if dirty || nodes.isEmpty { _ = try refresh(maxElements: maxElements, ocr: ocr) }
         var object: JSON = ["token": token, "app": app]
         if let windowId { object["window_id"] = windowId }
+        if let windowTitle, !windowTitle.isEmpty { object["window"] = windowTitle }
+        if let url { object["url"] = url }
         guard let since, since == previousToken else {
             object["full"] = nodes.map(\.wire)
             return object
         }
-        let before = Dictionary(uniqueKeysWithValues: previous.map { ($0.id, $0) })
-        let after = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0) })
+        let before = Dictionary(previous.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let after = Dictionary(nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         object["base"] = since
         object["+"] = nodes.filter { before[$0.id] == nil }.map(\.wire)
         object["-"] = previous.filter { after[$0.id] == nil }.map(\.id)
@@ -175,6 +179,7 @@ final class Accessibility {
         guard let running = NSWorkspace.shared.frontmostApplication else { return false }
         let pid = running.processIdentifier
         let application = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(application, 0.3)
         enableManualAccessibility(running, application)
         observe(pid)
         app = running.localizedName ?? running.bundleIdentifier ?? ""
@@ -188,9 +193,24 @@ final class Accessibility {
             focusedElement = (value as! AXUIElement)
         }
         var focused: CFTypeRef?
+        var viewport: CGRect?
+        windowTitle = nil
+        url = nil
         if AXUIElementCopyAttributeValue(application, kAXFocusedWindowAttribute as CFString, &focused) == .success,
            let window = focused, CFGetTypeID(window) == AXUIElementGetTypeID() {
-            queue.append(window as! AXUIElement)
+            let window = window as! AXUIElement
+            var title: CFTypeRef?
+            if AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &title) == .success {
+                windowTitle = title.flatMap { string($0) }.map { String($0.prefix(120)) }
+            }
+            var origin: CFTypeRef?
+            var extent: CFTypeRef?
+            if AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &origin) == .success,
+               AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &extent) == .success,
+               let origin, let extent, let position = point(origin), let size = size(extent) {
+                viewport = CGRect(origin: position, size: size)
+            }
+            queue.append(window)
         } else {
             queue.append(application)
         }
@@ -207,8 +227,15 @@ final class Accessibility {
             if let children = list[8] as? [AXUIElement] {
                 queue.append(contentsOf: children)
             }
+            if url == nil && role == "AXWebArea" {
+                var address: CFTypeRef?
+                if AXUIElementCopyAttributeValue(element, "AXURL" as CFString, &address) == .success {
+                    url = (address as? URL)?.absoluteString ?? address.flatMap { string($0) }
+                }
+            }
             guard interactiveRoles.contains(role) || interactiveRoles.contains(subrole) else { continue }
             guard let position = point(list[5]), let size = size(list[6]), size.width > 1, size.height > 1 else { continue }
+            if let viewport, !viewport.intersects(CGRect(origin: position, size: size)) { continue }
             let secure = role == "AXSecureTextField" || subrole == "AXSecureTextField"
             let label = [string(list[2]), string(list[3]), string(list[9])]
                 .compactMap { $0 }

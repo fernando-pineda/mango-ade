@@ -9,7 +9,7 @@ import { IS_MOBILE } from "@/lib/platform"
 import { LIVE_SHORTCUT } from "@/shortcuts"
 import { newTerminalStore } from "@/state/new-session"
 import { placesStore, type SessionEntry } from "@/state/places"
-import { viewStore } from "@/state/view"
+import { toggleLive } from "@/live-control/store"
 import { openSession, workspaceStore } from "@/state/workspace"
 
 type Item =
@@ -38,7 +38,7 @@ function PaletteList({ onClose }: { onClose: () => void }) {
 
   const items = useMemo(() => {
     const all: Item[] = [{ kind: "new-terminal", label: "New terminal…" }]
-    if (!IS_MOBILE) all.push({ kind: "live-control", label: `Live Control (${LIVE_SHORTCUT})` })
+    if (!IS_MOBILE) all.push({ kind: "live-control", label: `Turn Live Control on or off (${LIVE_SHORTCUT})` })
     const activeEntry = active === null ? undefined : sessions.get(active)
     if (activeEntry) all.push({ kind: "new-session", label: `New session in ${activeEntry.session.name}`, agentKey: activeEntry.key })
     for (const entry of sessions.values()) all.push({ kind: "session", label: entry.session.name, entry })
@@ -50,7 +50,7 @@ function PaletteList({ onClose }: { onClose: () => void }) {
     if (!item) return
     onClose()
     if (item.kind === "new-terminal") newTerminalStore.set(true)
-    else if (item.kind === "live-control") viewStore.set("live-control")
+    else if (item.kind === "live-control") void toggleLive()
     else if (item.kind === "new-session") newSessionIn(item.agentKey).catch(report)
     else openSession(item.entry.agentKey, item.entry.key)
   }

@@ -21,6 +21,7 @@ struct MockState {
     listening: bool,
     spoken: Vec<String>,
     fail_next: Option<String>,
+    frozen: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -79,6 +80,10 @@ impl MockDriver {
         self.with(|state| state.fail_next = Some(message.to_owned()));
     }
 
+    pub fn freeze_screen(&self) {
+        self.with(|state| state.frozen = true);
+    }
+
     pub fn emit(&self, event: DriverEvent) {
         let _ = self.events.send(event);
     }
@@ -119,7 +124,9 @@ impl DesktopDriver for MockDriver {
                 return Err(DriverError::Failed(message));
             }
             state.executed.push(action.clone());
-            state.frame_seq += 1;
+            if !state.frozen {
+                state.frame_seq += 1;
+            }
             Ok(())
         })
     }

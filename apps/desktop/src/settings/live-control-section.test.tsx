@@ -6,7 +6,6 @@ const mocks = vi.hoisted(() => ({ invoke: vi.fn() }))
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, Channel: vi.fn() }))
 
 import { STATUS } from "@/live-control/fixtures"
-import { needsAttention } from "@/live-control/permissions"
 import { INITIAL_VIEW, liveStore } from "@/live-control/store"
 
 import { LIVE_CONTROL_LABEL, LiveControlSection, probeSummary } from "./live-control-section"
@@ -30,21 +29,23 @@ describe("Settings > Live Control", () => {
       status: STATUS,
       permissions: { screenRecording: "granted", accessibility: "denied", microphone: "not_determined", speechRecognition: "granted" },
       voice: [
-        { engine: "apple_on_device", state: "built_in" },
-        { engine: "parakeet_tdt_v3", state: "not_downloaded" },
+        { engine: "whisper_large_v3_turbo", state: "not_downloaded" },
         { engine: "whisper_large_v3_turbo", state: "downloading", progress: 0.25 },
       ],
     })
     const html = renderToStaticMarkup(<LiveControlSection />)
     expect(html).toContain('value="litellm-cerebras-api-key"')
     expect(html).toContain("Test Cerebras latency")
-    for (const label of ["Deliberate", "Balanced", "Fast", "Act", "Guide", "Español", "English", "Auto"]) expect(html).toContain(label)
+    for (const label of ["Deliberate", "Balanced", "Fast", "Act", "Guide", "Español", "English", "Auto", "Reasoning", "Max", "Show in Finder"]) expect(html).toContain(label)
+    expect(html).not.toContain("Safety guard")
     expect(html).toContain("Use Apple Mail for email.")
-    expect(html).toContain('data-live-voice-engine="parakeet_tdt_v3"')
+    expect(html).toContain('data-live-voice-engine="whisper_large_v3_turbo"')
     expect(html).toContain("Download")
     expect(html).toContain("Downloading 25%")
     expect(html).toContain('data-live-permission="accessibility"')
     expect(html).toContain("Open System Settings")
+    expect(html.match(/>Grant</g)).toHaveLength(2)
+    expect(html).toContain(">Cancel<")
     expect(html.toLowerCase()).not.toContain("mistral")
     expect(html).not.toMatch(/\bbots?\b/i)
   })
@@ -56,9 +57,21 @@ describe("Settings > Live Control", () => {
     expect(probeSummary({ ok: false, model: "qwen-3.8-27b", serverMs: null, wallMs: 0, availableModels: [], error: "Cerebras answered 401" })).toBe("Cerebras answered 401")
   })
 
-  it("asks for attention only when a permission is missing", () => {
-    expect(needsAttention(null)).toBe(false)
-    expect(needsAttention({ screenRecording: "granted", accessibility: "granted", microphone: "granted", speechRecognition: "granted" })).toBe(false)
-    expect(needsAttention({ screenRecording: "granted", accessibility: "denied", microphone: "granted", speechRecognition: "granted" })).toBe(true)
+  it("offers Retry after a failed download and Delete for a ready model", () => {
+    liveStore.set({
+      ...INITIAL_VIEW,
+      status: STATUS,
+      permissions: { screenRecording: "granted", accessibility: "granted", microphone: "granted", speechRecognition: "granted" },
+      voice: [
+        { engine: "whisper_large_v3_turbo", state: "unavailable", reason: "The network connection was lost." },
+        { engine: "whisper_large_v3_turbo", state: "ready" },
+      ],
+    })
+    const html = renderToStaticMarkup(<LiveControlSection />)
+    expect(html).toContain(">Retry<")
+    expect(html).toContain("The network connection was lost.")
+    expect(html).toContain(">Delete<")
+    expect(html).not.toContain(">Download<")
+    expect(html).not.toContain(">Grant<")
   })
 })

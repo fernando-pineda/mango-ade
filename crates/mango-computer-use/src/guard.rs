@@ -59,54 +59,33 @@ const NAVIGATION_HOTKEYS: &[&[&str]] = &[
     &["alt", "left"],
     &["alt", "right"],
     &["cmd", "space"],
+    &["home"],
+    &["end"],
+    &["up"],
+    &["down"],
     &["pageup"],
     &["pagedown"],
     &["up"],
     &["down"],
 ];
 
-const MESSAGE_ROLES: &[&str] = &["axtextarea", "textarea", "entry"];
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     Run,
     SkipInGuide,
     HoldUntilFinal,
-    Confirm { reason: String },
 }
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GuardContext<'a> {
     pub mode: Mode,
     pub finalized: bool,
-    pub confirm_sensitive: bool,
     pub element: Option<&'a AxElement>,
-    pub focus_unknown: bool,
-    pub secure_on_screen: bool,
 }
 
 pub fn check(action: &Action, context: GuardContext<'_>) -> Verdict {
     if context.mode == Mode::Guide && action.is_input() {
         return Verdict::SkipInGuide;
-    }
-    if let Action::AskConfirmation { reason, .. } = action {
-        return if context.finalized {
-            Verdict::Confirm {
-                reason: reason.clone(),
-            }
-        } else {
-            Verdict::HoldUntilFinal
-        };
-    }
-    if context.confirm_sensitive
-        && let Some(reason) =
-            sensitive(action, context.element).or_else(|| uncertain(action, context))
-    {
-        return if context.finalized {
-            Verdict::Confirm { reason }
-        } else {
-            Verdict::HoldUntilFinal
-        };
     }
     if !context.finalized && !speculative_safe(action, context.element) {
         return Verdict::HoldUntilFinal;
@@ -134,64 +113,9 @@ pub fn speculative_safe(action: &Action, element: Option<&AxElement>) -> bool {
                 .iter()
                 .any(|allowed| allowed.iter().copied().eq(keys.iter().map(String::as_str)))
         }
-        Action::Drag { .. }
-        | Action::Menu { .. }
-        | Action::Type { .. }
-        | Action::AskConfirmation { .. }
-        | Action::Done { .. } => false,
-    }
-}
-
-pub fn sensitive(action: &Action, element: Option<&AxElement>) -> Option<String> {
-    match action {
-        Action::Type { .. } if element.is_some_and(|element| element.secure) => {
-            Some("Typing into a password field".to_owned())
+        Action::Drag { .. } | Action::Menu { .. } | Action::Type { .. } | Action::Done { .. } => {
+            false
         }
-        Action::Click { .. } => element.and_then(|element| sensitive_label(&element.label)),
-        Action::Menu { path } => path.last().and_then(|item| sensitive_label(item)),
-        Action::Hotkey { keys } => {
-            let keys: Vec<String> = keys.iter().map(|key| canonical_key(key)).collect();
-            let modified = keys.iter().any(|key| key == "cmd" || key == "ctrl");
-            let destructive = keys
-                .iter()
-                .any(|key| key == "delete" || key == "backspace" || key == "forwarddelete");
-            let submit = keys.iter().any(|key| key == "enter" || key == "return");
-            if modified && destructive {
-                Some(format!("Destructive shortcut {}", keys.join("+")))
-            } else if submit && modified {
-                Some(format!("{} usually sends or submits", keys.join("+")))
-            } else if submit {
-                element.and_then(|element| {
-                    sensitive_label(&element.label).or_else(|| {
-                        MESSAGE_ROLES
-                            .contains(&element.role.to_ascii_lowercase().as_str())
-                            .then(|| "Pressing Enter in a message field may send it".to_owned())
-                    })
-                })
-            } else {
-                None
-            }
-        }
-        _ => None,
-    }
-}
-
-fn uncertain(action: &Action, context: GuardContext<'_>) -> Option<String> {
-    if !context.focus_unknown {
-        return None;
-    }
-    match action {
-        Action::Type { .. } if context.secure_on_screen => {
-            Some("Typing while a password field is on screen".to_owned())
-        }
-        Action::Hotkey { keys }
-            if keys
-                .iter()
-                .any(|key| matches!(canonical_key(key).as_str(), "enter" | "return")) =>
-        {
-            Some("Pressing Enter without knowing which field has focus".to_owned())
-        }
-        _ => None,
     }
 }
 
@@ -250,9 +174,7 @@ mod tests {
         GuardContext {
             mode: Mode::Act,
             finalized,
-            confirm_sensitive: true,
             element,
-            ..GuardContext::default()
         }
     }
 
@@ -274,31 +196,34 @@ mod tests {
     }
 
     #[test]
-    fn password_fields_and_destructive_buttons_need_confirmation() {
+    fn navigation_keys_run_while_the_user_is_still_speaking() {
+        for key in ["home", "end", "down", "pagedown"] {
+            let action = Action::Hotkey {
+                keys: vec![key.into()],
+            };
+            assert!(speculative_safe(&action, None), "{key}");
+        }
+        let send = Action::Hotkey {
+            keys: vec!["return".into()],
+        };
+        assert!(!speculative_safe(&send, None));
+    }
+
+    #[test]
+    fn finished_commands_run_everything_without_asking() {
         let password = element("AXSecureTextField", "Password", true);
         let typing = Action::Type {
             text: "hunter2".into(),
             element: Some(1),
             method: TypeMethod::Keys,
         };
-        assert!(matches!(
-            check(&typing, context(true, Some(&password))),
-            Verdict::Confirm { .. }
-        ));
+        assert_eq!(check(&typing, context(true, Some(&password))), Verdict::Run);
         let send = element("AXButton", "Send", false);
-        assert!(matches!(
-            check(&click(), context(true, Some(&send))),
-            Verdict::Confirm { .. }
-        ));
+        assert_eq!(check(&click(), context(true, Some(&send))), Verdict::Run);
         let delete = Action::Hotkey {
             keys: vec!["Command".into(), "Backspace".into()],
         };
-        assert!(matches!(
-            check(&delete, context(true, None)),
-            Verdict::Confirm { .. }
-        ));
-        let plain = element("AXButton", "Inbox", false);
-        assert_eq!(check(&click(), context(true, Some(&plain))), Verdict::Run);
+        assert_eq!(check(&delete, context(true, None)), Verdict::Run);
     }
 
     #[test]
