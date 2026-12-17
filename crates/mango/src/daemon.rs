@@ -8,7 +8,7 @@ use clap::Args;
 use mango_apps::{AppsService, BackendEnv};
 use mango_bots::{
     BotsConfig, BotsService, DEFAULT_COMPACT_MIN_MESSAGES, Runners, read_compact_after,
-    read_max_workers, read_turn_idle_timeout,
+    read_max_workers, read_side_reply_timeout, read_turn_idle_timeout,
 };
 use mango_bus::BusService;
 use mango_daemon::{
@@ -186,6 +186,7 @@ pub async fn run(args: DaemonArgs) -> Result<DaemonOutcome, DaemonCommandError> 
             compact_after,
             compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
             turn_idle_timeout,
+            side_reply_timeout: read_side_reply_timeout(&config_file),
             max_workers: read_max_workers(&config_file),
         },
         BotHost {

@@ -45,10 +45,11 @@ export type BotChatState = {
   status: ChatStatus
   error: string | null
   queue: readonly QueuedDto[]
+  side: readonly QueuedDto[]
   stale: boolean
 }
 
-export const EMPTY_CHAT: BotChatState = { messages: [], live: null, status: "loading", error: null, queue: [], stale: false }
+export const EMPTY_CHAT: BotChatState = { messages: [], live: null, status: "loading", error: null, queue: [], side: [], stale: false }
 
 export const chatsStore = createStore<ReadonlyMap<string, BotChatState>>(new Map())
 
@@ -104,7 +105,7 @@ async function reloadAfterTurn(place: PlaceId, bot: number, generation: number, 
   try {
     const history = await botHistory(place, bot)
     if (!current(key, generation)) return
-    patch(key, (previous) => ({ messages: merged(key, history.messages, previous.messages), live: null, status: "idle", error, queue: history.queue, stale: false }))
+    patch(key, (previous) => ({ messages: merged(key, history.messages, previous.messages), live: null, status: "idle", error, queue: history.queue, side: history.side, stale: false }))
     pendingSent.delete(key)
     if (history.replying !== null) void attachChat(place, bot)
   } catch (failure) {
@@ -141,7 +142,7 @@ export async function loadChat(place: PlaceId, bot: number): Promise<void> {
   try {
     const history = await botHistory(place, bot)
     if (!current(key, generation)) return
-    patch(key, (previous) => ({ messages: merged(key, history.messages, previous.messages), live: null, status: "idle", error: null, queue: history.queue, stale: false }))
+    patch(key, (previous) => ({ messages: merged(key, history.messages, previous.messages), live: null, status: "idle", error: null, queue: history.queue, side: history.side, stale: false }))
     pendingSent.delete(key)
     if (history.replying !== null) await attachChat(place, bot)
   } catch (failure) {
@@ -179,7 +180,7 @@ export async function attachChat(place: PlaceId, bot: number): Promise<void> {
   try {
     const history = await botHistory(place, bot)
     if (current(key, generation) && isChatBusy(chatOf(key))) {
-      patch(key, (previous) => ({ ...previous, messages: merged(key, history.messages, previous.messages), queue: history.queue }))
+      patch(key, (previous) => ({ ...previous, messages: merged(key, history.messages, previous.messages), queue: history.queue, side: history.side }))
     }
   } catch (failure) {
     if (current(key, generation)) patch(key, (previous) => ({ ...previous, error: `Could not load the conversation: ${String(failure)}` }))
@@ -284,7 +285,22 @@ export function forgetChat(place: PlaceId, bot: number): void {
   chatsStore.set(next)
 }
 
+function receiveSideMessage(key: string, message: MessageDto): void {
+  patch(key, (previous) => {
+    const answered = message.role === "user" ? previous.side.findIndex((item) => item.queuedAtMs === message.sentAtMs && item.text === messageText(message)) : -1
+    return {
+      ...previous,
+      messages: appendMessage(previous.messages, message),
+      side: answered < 0 ? previous.side : previous.side.filter((_, index) => index !== answered),
+    }
+  })
+}
+
 function receiveMessage(key: string, message: MessageDto): void {
+  if (message.side === true) {
+    receiveSideMessage(key, message)
+    return
+  }
   const chat = chatOf(key)
   const optimistic = pendingSent.get(key)
   if (message.role === "user" && optimistic !== undefined && messageText(optimistic) === messageText(message)) {
@@ -355,6 +371,7 @@ function receiveLive(event: BotLiveEvent): void {
   if (!chatsStore.get().has(key)) return
   if (event.type === "message") receiveMessage(key, event.message)
   else if (event.type === "rewound") receiveRewound(event.place, event.bot, event.fromId)
+  else if (event.type === "side") patch(key, (previous) => ({ ...previous, side: event.pending }))
   else patch(key, (previous) => ({ ...previous, queue: event.queue }))
 }
 

@@ -186,7 +186,7 @@ describe("GenerativeUi", () => {
   it("queues the answers when the agent is still replying", () => {
     mocks.isChatBusy.mockReturnValue(true)
     mocks.queueChat.mockResolvedValue(undefined)
-    chatsStore.set(new Map([[botKey("host", 1), { messages: [], live: [], status: "streaming", error: null, queue: [], stale: false }]]))
+    chatsStore.set(new Map([[botKey("host", 1), { messages: [], live: [], status: "streaming", error: null, queue: [], side: [], stale: false }]]))
     complete({ kind: "questionnaire", questions: QUESTIONS })
     expect(mocks.queueChat).toHaveBeenCalledWith("host", 1, ANSWERS, false)
     expect(mocks.sendChat).not.toHaveBeenCalled()
@@ -196,9 +196,9 @@ describe("GenerativeUi", () => {
     const component = { kind: "questionnaire", title: "Plan", questions: QUESTIONS } as const
     const asked: MessageDto = { role: "assistant", parts: [{ type: "ui", component }], sentAtMs: 1 }
     const reply: MessageDto = { role: "user", parts: [{ type: "text", text: "API" }], sentAtMs: 2 }
-    chatsStore.set(new Map([[botKey("host", 1), { messages: [asked], live: null, status: "idle", error: null, queue: [], stale: false }]]))
+    chatsStore.set(new Map([[botKey("host", 1), { messages: [asked], live: null, status: "idle", error: null, queue: [], side: [], stale: false }]]))
     expect(render(component)).toContain("Which parts should change?")
-    chatsStore.set(new Map([[botKey("host", 1), { messages: [asked, reply], live: null, status: "idle", error: null, queue: [], stale: false }]]))
+    chatsStore.set(new Map([[botKey("host", 1), { messages: [asked, reply], live: null, status: "idle", error: null, queue: [], side: [], stale: false }]]))
     const html = render(component)
     expect(html).toContain("Your answers went back to the agent.")
     expect(html).not.toContain("Which parts should change?")

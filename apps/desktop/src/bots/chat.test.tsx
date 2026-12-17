@@ -23,7 +23,7 @@ vi.mock("./model-menu", () => ({ BotModelMenu: () => <span data-model-menu="" />
 
 import { createAttachment } from "@/components/ai-elements/prompt-attachments"
 
-import { DesktopComposer, QueuedMessages, useChatActions } from "./chat"
+import { ChatTranscript, DesktopComposer, QueuedMessages, useChatActions } from "./chat"
 import { EMPTY_CHAT, forgetChat, type BotChatState } from "./chat-store"
 import { getBotDraft, getBotDraftFiles, setBotDraft, setBotDraftFiles } from "./drafts"
 import { botBeginUpload, botDiscardUploads, sendToBot, type Bot } from "./ipc"
@@ -115,6 +115,40 @@ describe("desktop composer queue and steer", () => {
   it("renders the attachment tiles row before the mention field row", () => {
     const html = composer({ ...EMPTY_CHAT, status: "idle" })
     expect(html.indexOf("data-chat-composer")).toBeLessThan(html.indexOf("data-agent-mention-input"))
+  })
+})
+
+describe("side replies in the transcript", () => {
+  it("shows pending side questions with an answering state, side replies with a label, and keeps the live reply last", () => {
+    const chat: BotChatState = {
+      ...EMPTY_CHAT,
+      status: "streaming",
+      messages: [
+        { id: 1, role: "user", parts: [{ type: "text", text: "Build the landing page" }], sentAtMs: 1 },
+        { id: 2, role: "user", parts: [{ type: "text", text: "How is it going?" }], sentAtMs: 2, side: true },
+        { id: 3, role: "assistant", parts: [{ type: "text", text: "Hero is half done." }], sentAtMs: 3, side: true },
+      ],
+      side: [{ id: 9, text: "Also make the button green", attachments: ["logo.png"], queuedAtMs: 4 }],
+      live: [{ type: "text", text: "Styling the hero now" }],
+    }
+    const html = renderToStaticMarkup(<ChatTranscript bot={BOT} chat={chat} place="host" />)
+    const label = html.indexOf("Replied while working")
+    const pending = html.indexOf("Also make the button green")
+    const answering = html.indexOf("Keeper is answering")
+    const live = html.indexOf("Styling the hero now")
+    expect(html).toContain("data-side-reply")
+    expect(html).toContain("logo.png")
+    expect(label).toBeGreaterThan(-1)
+    expect(label).toBeLessThan(pending)
+    expect(pending).toBeLessThan(answering)
+    expect(answering).toBeLessThan(live)
+    expect(html.match(/aria-label="Edit message"/g)).toHaveLength(2)
+    expect(html.match(/<button[^>]*disabled=""[^>]*aria-label="Edit message"|<button[^>]*aria-label="Edit message"[^>]*disabled=""/g)).toHaveLength(1)
+  })
+
+  it("renders no answering state without pending side questions", () => {
+    const html = renderToStaticMarkup(<ChatTranscript bot={BOT} chat={{ ...EMPTY_CHAT, status: "streaming", live: [] }} place="host" />)
+    expect(html).not.toContain("data-side-replying")
   })
 })
 

@@ -16,6 +16,7 @@ const COMPACTION_EARLIER_CHARS: usize = 480;
 const MODE_AUTO: &str = "auto";
 const MODE_DEFAULT: &str = "default";
 const MODE_BYPASS: &str = "bypassPermissions";
+const READ_ONLY_MODES: &[&str] = &["read-only", "readonly", "plan"];
 
 pub(crate) const VOICE_RULES: &[&str] = &[
     "- In replies to the owner, use a warm, plain and human voice, like a friendly teammate.",
@@ -337,6 +338,14 @@ pub(crate) fn steered(text: &str) -> String {
     format!("<mango-steer>\n{STEER}\n</mango-steer>\n\n{text}")
 }
 
+pub(crate) fn side_acked(reply: &str, text: &str) -> String {
+    format!(
+        "<mango-side-ack>\nWhile you were busy, a quick side reply already told the owner: \"{}\". \
+         Do not acknowledge the message again; do the task below now.\n</mango-side-ack>\n\n{text}",
+        reply.trim()
+    )
+}
+
 pub(crate) fn instructions_digest() -> String {
     let probe = Bot {
         id: mango_protocol::bots::BotId(0),
@@ -471,6 +480,8 @@ fn summary(prefix: String, previous: Option<&ChatMessage>, messages: &[ChatMessa
             Role::Agent { name, .. } => format!("Agent {name}: {excerpt}"),
             Role::PeerBot { place, name, .. } => format!("Bot {name} ({place}): {excerpt}"),
             Role::Task { name, .. } => format!("Scheduled task {name}: {excerpt}"),
+            Role::SideAsk => format!("Owner (while busy): {excerpt}"),
+            Role::SideReply => format!("Bot (quick reply): {excerpt}"),
             Role::Compaction | Role::Clear => continue,
         };
         let extra = if kept.is_empty() {
@@ -674,7 +685,7 @@ fn truncate_bytes(text: &str, max_bytes: usize) -> String {
     format!("{}...", &text[..end])
 }
 
-fn conversation(recent: &[ChatMessage]) -> String {
+pub(crate) fn conversation(recent: &[ChatMessage]) -> String {
     let mut lines: Vec<String> = Vec::new();
     let mut used = 0;
     for message in recent.iter().rev() {
@@ -696,6 +707,8 @@ fn conversation(recent: &[ChatMessage]) -> String {
                 format!("Bot {name} ({place}:{}) sent: {trimmed}", bot.0)
             }
             Role::Task { name, .. } => format!("Scheduled task {name} started: {trimmed}"),
+            Role::SideAsk => format!("Owner (while you were busy): {trimmed}"),
+            Role::SideReply => format!("You (quick reply while busy): {trimmed}"),
             Role::Compaction => format!("Previous conversation summary: {trimmed}"),
             Role::Clear => break,
         };
@@ -885,7 +898,29 @@ pub(crate) fn permission_mode_choice(
     if !offers(target) || current.as_deref() == Some(target) {
         return None;
     }
-    Some(match mode_option(session) {
+    Some(mode_request(session, session_id, target))
+}
+
+pub(crate) fn offers_read_only_mode(session: &Value) -> bool {
+    let (_, offered) = offered_modes(session);
+    offered
+        .iter()
+        .any(|mode| READ_ONLY_MODES.contains(&mode.as_str()))
+}
+
+pub(crate) fn read_only_mode_choice(
+    session: &Value,
+    session_id: &str,
+) -> Option<(&'static str, Value)> {
+    let (current, offered) = offered_modes(session);
+    let target = READ_ONLY_MODES
+        .iter()
+        .find(|mode| offered.iter().any(|id| id == *mode))?;
+    (current.as_deref() != Some(*target)).then(|| mode_request(session, session_id, target))
+}
+
+fn mode_request(session: &Value, session_id: &str, target: &str) -> (&'static str, Value) {
+    match mode_option(session) {
         Some(option) => (
             "session/set_config_option",
             json!({ "sessionId": session_id, "configId": option["id"], "value": target }),
@@ -894,7 +929,7 @@ pub(crate) fn permission_mode_choice(
             "session/set_mode",
             json!({ "sessionId": session_id, "modeId": target }),
         ),
-    })
+    }
 }
 
 pub(crate) fn record_choice(session: &mut Value, method: &str, params: &Value, reply: &Value) {
@@ -1136,6 +1171,45 @@ mod tests {
         assert_eq!(
             permission_mode_choice(&mode_session("auto", &["auto", "plan"]), "s", true),
             None
+        );
+    }
+
+    #[test]
+    fn a_side_session_prefers_the_most_read_only_mode_offered() {
+        assert_eq!(
+            read_only_mode_choice(
+                &mode_session("auto", &["auto", "read-only", "full-access"]),
+                "s"
+            ),
+            set_config("read-only")
+        );
+        assert_eq!(
+            read_only_mode_choice(&modes_session("acceptEdits", &CLAUDE_MODES), "s"),
+            set_mode("plan")
+        );
+        assert_eq!(
+            read_only_mode_choice(&mode_session("plan", &CLAUDE_MODES), "s"),
+            None
+        );
+        assert_eq!(
+            read_only_mode_choice(&mode_session("build", &["build", "default"]), "s"),
+            None
+        );
+        assert!(offers_read_only_mode(&modes_session(
+            "default",
+            &CLAUDE_MODES
+        )));
+        assert!(!offers_read_only_mode(&mode_session(
+            "build",
+            &["build", "default"]
+        )));
+        assert!(
+            side_acked("On it next.", "make it green")
+                .starts_with("<mango-side-ack>\nWhile you were busy, a quick side reply already told the owner: \"On it next.\"")
+        );
+        assert!(
+            side_acked("On it next.", "make it green")
+                .ends_with("</mango-side-ack>\n\nmake it green")
         );
     }
 

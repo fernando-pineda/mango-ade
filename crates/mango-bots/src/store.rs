@@ -133,6 +133,8 @@ pub(crate) fn normalize_legacy_defaults(spec: &mut BotSpec) {
 
 const COMPACTION: i64 = 3;
 const CLEAR: i64 = 6;
+const SIDE_ASK: i64 = 7;
+const SIDE_REPLY: i64 = 8;
 const KEPT_BEFORE_COMPACTION: u32 = 10;
 const GENERATIVE_UI_KEY: &str = "composable_ui_enabled";
 const MANGO_VERSION_KEY: &str = "mango_version";
@@ -446,6 +448,25 @@ impl Store {
 
     pub(crate) fn add_message(&self, id: BotId, message: &ChatMessage) -> Result<u64, BotsError> {
         insert_message(&self.connection(), id, message)
+    }
+
+    pub(crate) fn add_messages(
+        &self,
+        id: BotId,
+        messages: &[&ChatMessage],
+    ) -> Result<Vec<u64>, BotsError> {
+        let mut connection = self.connection();
+        let transaction = connection.transaction().map_err(storage)?;
+        let ids = messages
+            .iter()
+            .map(|message| insert_message(&transaction, id, message))
+            .collect::<Result<Vec<_>, _>>()?;
+        transaction.commit().map_err(storage)?;
+        Ok(ids)
+    }
+
+    pub(crate) fn latest_clear(&self, id: BotId) -> Result<u64, BotsError> {
+        Ok(latest_id(&self.connection(), id, CLEAR)?.unsigned_abs())
     }
 
     pub(crate) fn editable_parts(
@@ -1242,6 +1263,8 @@ fn insert_message(
         ),
         Role::Compaction => (COMPACTION, None, None, None, None),
         Role::Clear => (CLEAR, None, None, None, None),
+        Role::SideAsk => (SIDE_ASK, None, None, None, None),
+        Role::SideReply => (SIDE_REPLY, None, None, None, None),
         Role::PeerBot {
             place, bot, name, ..
         } => (
@@ -1533,6 +1556,8 @@ fn decode_message(row: MessageRow) -> Result<ChatMessage, BotsError> {
         },
         COMPACTION => Role::Compaction,
         CLEAR => Role::Clear,
+        SIDE_ASK => Role::SideAsk,
+        SIDE_REPLY => Role::SideReply,
         4 => Role::PeerBot {
             place: peer_place.unwrap_or_default(),
             bot: BotId(agent_session.unwrap_or_default()),
@@ -2871,6 +2896,27 @@ mod tests {
                 other => panic!("expected one text part, got {other:?}"),
             })
             .collect()
+    }
+
+    #[test]
+    fn side_rows_reload_with_their_roles_cannot_be_edited_and_go_with_an_earlier_rewind() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let bot = store.create(spec("pip")).unwrap().id;
+        let first = note(&store, bot, Role::User, "build it");
+        let asked = note(&store, bot, Role::SideAsk, "how is it going?");
+        let answered = note(&store, bot, Role::SideReply, "Almost there.");
+        note(&store, bot, Role::Bot, "built");
+        let reloaded = store.visible_history(bot, 100).unwrap();
+        assert_eq!(reloaded[1], asked);
+        assert_eq!(reloaded[2], answered);
+        for side in [&asked, &answered] {
+            assert!(matches!(
+                store.editable_parts(bot, side.id),
+                Err(BotsError::Refused(_))
+            ));
+        }
+        store.rewind_user_message(bot, first.id).unwrap();
+        assert!(store.visible_history(bot, 100).unwrap().is_empty());
     }
 
     #[test]

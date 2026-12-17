@@ -36,7 +36,7 @@ import { BotAvatar } from "./bot-avatar"
 import { discardStaged, stagedUploads, uploadAttachments, uploadingNotice, type StagedAttachment } from "./attachment-transfer"
 import { latestBoundaryIndex, outgoingFrom, persistedId } from "./chat-model"
 import { ChatEventNotice } from "./chat-notice"
-import { AssistantParts } from "./chat-parts"
+import { AssistantParts, UserParts } from "./chat-parts"
 import {
   attachChat,
   chatsStore,
@@ -56,7 +56,7 @@ import {
 } from "./chat-store"
 import { ComposerAttachmentTiles } from "./composer-attachments"
 import { getBotDraft, restoreBotDraftFiles, setBotDraft, setBotDraftFiles, useBotDraft, useBotDraftFiles } from "./drafts"
-import { stopBot, type Bot, type MessageDto, type Outgoing, type QueuedDto } from "./ipc"
+import { stopBot, type Bot, type MessageDto, type Outgoing, type PartDto, type QueuedDto } from "./ipc"
 import { BotModelMenu } from "./model-menu"
 import { botKey, botsStore } from "./store"
 import { UserMessage } from "./user-message"
@@ -193,7 +193,7 @@ function MessageItem({
     const id = persistedId(message)
     return (
       <UserMessage
-        editable={editable}
+        editable={editable && message.side !== true}
         editing={id > 0 && editing.id === id}
         hasLater={hasLater}
         message={message}
@@ -209,7 +209,32 @@ function MessageItem({
       />
     )
   }
+  if (message.side === true) {
+    return (
+      <div className="flex min-w-0 flex-col gap-1" data-side-reply="">
+        <p className="px-1 text-caption-1-regular text-text-tertiary">Replied while working</p>
+        <AssistantParts live={false} messageKey={messageKey} owner={owner} parts={message.parts} />
+      </div>
+    )
+  }
   return <AssistantParts live={false} messageKey={messageKey} owner={owner} parts={message.parts} />
+}
+
+function pendingParts(item: QueuedDto): PartDto[] {
+  const files = item.attachments.map((name): PartDto => ({ type: "file", mimeType: "application/octet-stream", name, size: 0, attachmentId: "" }))
+  return item.text === "" ? files : [...files, { type: "text", text: item.text }]
+}
+
+function SideReplying({ place, bot, pending }: { place: PlaceId; bot: Bot; pending: readonly QueuedDto[] }) {
+  if (pending.length === 0) return null
+  return (
+    <div className="flex min-w-0 flex-col gap-3" data-side-replying="">
+      {pending.map((item) => (
+        <UserParts key={item.id} owner={{ place, bot: bot.id }} parts={pendingParts(item)} />
+      ))}
+      <AgentThinking className="px-1" label={`${bot.spec.name} is answering`} variant="stars" />
+    </div>
+  )
 }
 
 const MESSAGE_ESTIMATE_PX = 96
@@ -316,7 +341,7 @@ export function ChatTranscript({ place, bot, chat, offline = false }: { place: P
     },
   }
   const busy = isChatBusy(chat)
-  const empty = chat.messages.length === 0 && chat.live === null && chat.error === null
+  const empty = chat.messages.length === 0 && chat.side.length === 0 && chat.live === null && chat.error === null
   if (chat.status === "loading" && chat.messages.length === 0) {
     return (
       <div className="flex min-h-0 flex-1 items-center justify-center" data-chat="loading">
@@ -338,7 +363,17 @@ export function ChatTranscript({ place, bot, chat, offline = false }: { place: P
   return (
     <ScrollSurface className="flex-1" contentClassName="px-4" fadeBottom label={`Conversation with ${bot.spec.name}`} scrollRef={setViewport} surface="secondary">
       <div aria-busy={busy} className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-6 py-6 select-text" data-chat="messages">
-        {chat.messages.length === 0 ? null : <VirtualMessages bot={bot.id} editing={editing} messages={chat.messages} place={place} scrollElement={viewport} trailing={chat.live !== null || chat.queue.length > 0} />}
+        {chat.messages.length === 0 ? null : (
+          <VirtualMessages
+            bot={bot.id}
+            editing={editing}
+            messages={chat.messages}
+            place={place}
+            scrollElement={viewport}
+            trailing={chat.live !== null || chat.queue.length > 0 || chat.side.length > 0}
+          />
+        )}
+        <SideReplying bot={bot} pending={chat.side} place={place} />
         {chat.live === null ? null : chat.live.length === 0 ? (
           <AgentThinking className="px-1" label={`${bot.spec.name} is thinking`} variant="wave" />
         ) : (
