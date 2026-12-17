@@ -36,6 +36,7 @@ async fn start(label: &str) -> (PathBuf, Daemon) {
             compact_after: DEFAULT_COMPACT_AFTER,
             compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
             turn_idle_timeout: DEFAULT_TURN_IDLE_TIMEOUT,
+            side_reply_timeout: Duration::ZERO,
             max_workers: DEFAULT_MAX_WORKERS,
         },
         FakeHost::new("local"),

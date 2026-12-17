@@ -271,6 +271,7 @@ const messageSchema = v.object({
     v.object({ place: v.string(), botId: v.number(), name: v.string(), avatar: v.nullable(avatarSchema) }),
   ),
   kind: v.optional(v.picklist(["agent-report", "compaction", "clear", "scheduled-task", "bot-message"])),
+  side: v.optional(v.boolean()),
 })
 
 const queuedSchema = v.object({ id: v.number(), text: v.string(), attachments: v.array(v.string()), queuedAtMs: v.number() })
@@ -279,6 +280,7 @@ const historySchema = v.object({
   messages: v.array(messageSchema),
   replying: v.nullable(v.array(partSchema)),
   queue: v.array(queuedSchema),
+  side: v.array(queuedSchema),
 })
 
 const settingsSchema = v.object({ generativeUiEnabled: v.boolean() })
@@ -315,6 +317,7 @@ const liveSchema = v.variant("type", [
   v.object({ type: v.literal("rewound"), place: placeIdSchema, bot: v.number(), fromId: v.number() }),
   v.object({ type: v.literal("generation"), place: placeIdSchema, bot: v.number(), generation: generationSchema }),
   v.object({ type: v.literal("generation-removed"), place: placeIdSchema, bot: v.number(), id: v.number() }),
+  v.object({ type: v.literal("side"), place: placeIdSchema, bot: v.number(), pending: v.array(queuedSchema) }),
 ])
 
 export type Avatar = v.InferOutput<typeof avatarSchema>

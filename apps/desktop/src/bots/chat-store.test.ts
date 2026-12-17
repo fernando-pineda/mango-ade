@@ -27,7 +27,7 @@ import type { ChunkDto, HistoryDto } from "./ipc"
 
 type OnChunk = (chunk: ChunkDto) => void
 
-const EMPTY: HistoryDto = { messages: [], replying: null, queue: [] }
+const EMPTY: HistoryDto = { messages: [], replying: null, queue: [], side: [] }
 
 function chat() {
   return chatsStore.get().get("host:1")
@@ -75,6 +75,7 @@ describe("bot chat store", () => {
       ],
       replying: null,
       queue: [],
+      side: [],
     }
     mocks.botHistory.mockResolvedValue(stored)
     emit({ type: "finished" })
@@ -98,7 +99,7 @@ describe("bot chat store", () => {
       onChunk({ type: "text", delta: "Half" })
       return Promise.reject(new Error("the daemon closed the reply"))
     })
-    mocks.botHistory.mockResolvedValue({ messages: [{ role: "user", parts: [{ type: "text", text: "Hi" }], sentAtMs: 1 }], replying: null, queue: [] })
+    mocks.botHistory.mockResolvedValue({ messages: [{ role: "user", parts: [{ type: "text", text: "Hi" }], sentAtMs: 1 }], replying: null, queue: [], side: [] })
     await loadChat("host", 1)
     await sendChat("host", 1, { text: "Hi", images: [], videos: [], files: [] })
     await flush()
@@ -108,7 +109,7 @@ describe("bot chat store", () => {
 
   describe("when the connection drops after the daemon accepted the message", () => {
     const hi = { text: "Hi", images: [], videos: [], files: [] }
-    const accepted: HistoryDto = { messages: [{ id: 1, role: "user", parts: [{ type: "text", text: "Hi" }], sentAtMs: 1 }], replying: null, queue: [] }
+    const accepted: HistoryDto = { messages: [{ id: 1, role: "user", parts: [{ type: "text", text: "Hi" }], sentAtMs: 1 }], replying: null, queue: [], side: [] }
 
     function dropWith(chunks: readonly ChunkDto[]) {
       mocks.sendToBot.mockImplementation((_place: string, _bot: number, _outgoing: unknown, onChunk: OnChunk) => {
@@ -120,7 +121,7 @@ describe("bot chat store", () => {
 
     it("keeps the sent message and shows the finished reply without an error when it drops before the first chunk", async () => {
       dropWith([])
-      const reply: HistoryDto = { messages: [...accepted.messages, { id: 2, role: "assistant", parts: [{ type: "text", text: "Done" }], sentAtMs: 2 }], replying: null, queue: [] }
+      const reply: HistoryDto = { messages: [...accepted.messages, { id: 2, role: "assistant", parts: [{ type: "text", text: "Done" }], sentAtMs: 2 }], replying: null, queue: [], side: [] }
       await loadChat("host", 1)
       mocks.botHistory.mockResolvedValue(reply)
       await sendChat("host", 1, hi)
@@ -216,7 +217,7 @@ describe("bot chat store", () => {
       mocks.botHistory.mockResolvedValue({ ...accepted, replying: [] })
       mocks.subscribeBot.mockResolvedValue(true)
       await attachChat("host", 1)
-      resolve({ messages: [], replying: null, queue: [] })
+      resolve({ messages: [], replying: null, queue: [], side: [] })
       await flush()
       expect(chat()).toMatchObject({ status: "streaming" })
       expect(chat()?.messages).toEqual(accepted.messages)
@@ -237,7 +238,7 @@ describe("bot chat store", () => {
         return Promise.resolve(true)
       })
       await loadChat("host", 1)
-      mocks.botHistory.mockResolvedValue({ messages: [{ id: 2, role: "assistant", parts: [{ type: "text", text: "Done" }], sentAtMs: 2 }], replying: null, queue: [] })
+      mocks.botHistory.mockResolvedValue({ messages: [{ id: 2, role: "assistant", parts: [{ type: "text", text: "Done" }], sentAtMs: 2 }], replying: null, queue: [], side: [] })
       emit({ type: "disconnected" })
       await flush()
       expect(chat()).toMatchObject({ status: "idle", live: null, error: null, stale: false })
@@ -245,13 +246,13 @@ describe("bot chat store", () => {
     })
 
     it("does not roll back an edit either", async () => {
-      mocks.botHistory.mockResolvedValue({ messages: [{ id: 1, role: "user", parts: [{ type: "text", text: "first" }], sentAtMs: 1 }], replying: null, queue: [] })
+      mocks.botHistory.mockResolvedValue({ messages: [{ id: 1, role: "user", parts: [{ type: "text", text: "first" }], sentAtMs: 1 }], replying: null, queue: [], side: [] })
       mocks.editBotMessage.mockImplementation((_place: string, _bot: number, _id: number, _text: string, onChunk: OnChunk) => {
         onChunk({ type: "disconnected" })
         return Promise.resolve()
       })
       await loadChat("host", 1)
-      mocks.botHistory.mockResolvedValue({ messages: [{ id: 1, role: "user", parts: [{ type: "text", text: "edited" }], sentAtMs: 3 }], replying: null, queue: [] })
+      mocks.botHistory.mockResolvedValue({ messages: [{ id: 1, role: "user", parts: [{ type: "text", text: "edited" }], sentAtMs: 3 }], replying: null, queue: [], side: [] })
       await editChatMessage("host", 1, 1, "edited")
       await flush()
       expect(chat()).toMatchObject({ status: "idle", error: null })
@@ -276,13 +277,13 @@ describe("bot chat store", () => {
     mocks.botHistory.mockReturnValue(new Promise<HistoryDto>((done) => { resolve = done }))
     const loading = loadChat("host", 1)
     receiveReport({ place: "host", bot: 1, message: { role: "system", parts: [{ type: "text", text: "late" }], sentAtMs: 50, kind: "agent-report" } })
-    resolve({ messages: [{ role: "user", parts: [{ type: "text", text: "Hi" }], sentAtMs: 10 }], replying: null, queue: [] })
+    resolve({ messages: [{ role: "user", parts: [{ type: "text", text: "Hi" }], sentAtMs: 10 }], replying: null, queue: [], side: [] })
     await loading
     expect(chat()?.messages.map((message) => message.sentAtMs)).toEqual([10, 50])
   })
 
   it("attaches to a reply already running and goes idle when nothing streams", async () => {
-    mocks.botHistory.mockResolvedValue({ messages: [], replying: [{ type: "text", text: "partial" }] })
+    mocks.botHistory.mockResolvedValue({ messages: [], replying: [{ type: "text", text: "partial" }], queue: [], side: [] })
     let emit: OnChunk = () => {}
     mocks.subscribeBot.mockImplementation((_place: string, _bot: number, onChunk: OnChunk) => {
       emit = onChunk
@@ -329,6 +330,7 @@ describe("bot chat store", () => {
       ],
       replying: null,
       queue: [],
+      side: [],
     })
     await loadChat("host", 1)
     expect(chat()?.messages).toHaveLength(2)
@@ -360,6 +362,7 @@ describe("bot chat store", () => {
       ],
       replying: null,
       queue: [],
+      side: [],
     })
     await loadChat("host", 1)
     const cleared = { role: "system" as const, parts: [{ type: "text" as const, text: "Session cleared" }], sentAtMs: 30, kind: "clear" as const }
@@ -382,6 +385,7 @@ describe("bot chat store", () => {
       messages: [{ role: "user", parts: [{ type: "text", text: "before" }], sentAtMs: 1 }, notice, after],
       replying: null,
       queue: [],
+      side: [],
     })
     await loadChat("host", 1)
     expect(chat()?.messages).toEqual([
@@ -401,6 +405,7 @@ describe("bot chat store", () => {
       messages: [{ role: "user", parts: [{ type: "text", text: "before" }], sentAtMs: 1 }, notice, after, { role: "user", parts: [{ type: "text", text: "More" }], sentAtMs: 12 }, reply],
       replying: null,
       queue: [],
+      side: [],
     })
     emit({ type: "finished" })
     await flush()
@@ -455,11 +460,48 @@ describe("bot chat store", () => {
     expect(chat()?.queue).toEqual([])
   })
 
+  it("shows side replies that land while the main reply streams without touching the live reply", async () => {
+    const pending = { id: 7, text: "how is it going?", attachments: [], queuedAtMs: 30 }
+    mocks.botHistory.mockResolvedValue({ ...EMPTY, side: [pending] })
+    await loadChat("host", 1)
+    expect(chat()?.side).toEqual([pending])
+    mocks.subscribeBot.mockResolvedValue(true)
+    mocks.botHistory.mockResolvedValue({ ...EMPTY, replying: [], side: [pending] })
+    await attachChat("host", 1)
+    const emit = mocks.subscribeBot.mock.calls[0]?.[2] as OnChunk
+    emit({ type: "text", delta: "Working on the hero" })
+    const live = chat()?.live
+    receiveReport({ type: "side", place: "host", bot: 1, pending: [pending, { ...pending, id: 8, queuedAtMs: 31 }] })
+    expect(chat()?.side.map((item) => item.id)).toEqual([7, 8])
+    const asked = { id: 4, role: "user" as const, parts: [{ type: "text" as const, text: "how is it going?" }], sentAtMs: 30, side: true }
+    const answered = { id: 5, role: "assistant" as const, parts: [{ type: "text" as const, text: "Hero is half done." }], sentAtMs: 32, side: true }
+    receiveReport({ type: "message", place: "host", bot: 1, message: asked })
+    receiveReport({ type: "message", place: "host", bot: 1, message: answered })
+    receiveReport({ type: "message", place: "host", bot: 1, message: { id: 6, role: "assistant", parts: [{ type: "text", text: "Main reply" }], sentAtMs: 33 } })
+    expect(chat()?.messages).toEqual([asked, answered])
+    expect(chat()?.side.map((item) => item.id)).toEqual([8])
+    expect(chat()?.live).toBe(live)
+    expect(chat()?.status).toBe("streaming")
+    receiveReport({ type: "side", place: "host", bot: 1, pending: [] })
+    expect(chat()?.side).toEqual([])
+  })
+
+  it("settles only the answered pending side question when two share a timestamp, also on an idle chat", async () => {
+    await loadChat("host", 1)
+    const first = { id: 1, text: "first?", attachments: [], queuedAtMs: 40 }
+    const second = { id: 2, text: "second?", attachments: [], queuedAtMs: 40 }
+    receiveReport({ type: "side", place: "host", bot: 1, pending: [first, second] })
+    expect(chat()?.status).toBe("idle")
+    receiveReport({ type: "message", place: "host", bot: 1, message: { id: 9, role: "user", parts: [{ type: "text", text: "second?" }], sentAtMs: 40, side: true } })
+    expect(chat()?.side).toEqual([first])
+    expect(chat()?.messages.map((message) => message.id)).toEqual([9])
+  })
+
   it("loads the stored owner message when it attaches to a reply another device started", async () => {
     await loadChat("host", 1)
     mocks.subscribeBot.mockResolvedValue(true)
     const asked = { role: "user" as const, parts: [{ type: "text" as const, text: "From the desktop" }], sentAtMs: 7 }
-    mocks.botHistory.mockResolvedValue({ messages: [asked], replying: [], queue: [] })
+    mocks.botHistory.mockResolvedValue({ messages: [asked], replying: [], queue: [], side: [] })
     await attachChat("host", 1)
     expect(chat()).toMatchObject({ status: "streaming", messages: [asked] })
   })
@@ -490,7 +532,7 @@ describe("bot chat store", () => {
     const loading = loadChat("host", 1)
     const synced = { role: "user" as const, parts: [{ type: "text" as const, text: "From the desktop" }], sentAtMs: 20 }
     receiveReport({ type: "message", place: "host", bot: 1, message: synced })
-    resolve({ messages: [{ role: "assistant", parts: [{ type: "text", text: "Earlier" }], sentAtMs: 10 }], replying: null, queue: [] })
+    resolve({ messages: [{ role: "assistant", parts: [{ type: "text", text: "Earlier" }], sentAtMs: 10 }], replying: null, queue: [], side: [] })
     await loading
     expect(chat()?.messages.map((message) => message.sentAtMs)).toEqual([10, 20])
   })
@@ -518,6 +560,7 @@ describe("bot chat store", () => {
       ],
       replying: null,
       queue: [],
+      side: [],
     }
 
     beforeEach(async () => {
@@ -546,6 +589,7 @@ describe("bot chat store", () => {
         messages: [...stored.messages.slice(0, 2), { id: 3, role: "user", parts: [{ type: "text", text: "second, fixed" }], sentAtMs: 9 }, { id: 4, role: "assistant", parts: [{ type: "text", text: "fresh" }], sentAtMs: 10 }],
         replying: null,
         queue: [],
+        side: [],
       })
       emit({ type: "finished" })
       await flush()
@@ -590,7 +634,7 @@ describe("bot chat store", () => {
     it("prunes another device's chat and reloads it when the rewind arrives", async () => {
       receiveReport({ type: "rewound", place: "host", bot: 1, fromId: 3 })
       expect(chat()?.messages.map((message) => message.id)).toEqual([1, 2])
-      mocks.botHistory.mockResolvedValue({ messages: stored.messages.slice(0, 2), replying: null, queue: [] })
+      mocks.botHistory.mockResolvedValue({ messages: stored.messages.slice(0, 2), replying: null, queue: [], side: [] })
       await flush()
       expect(mocks.botHistory).toHaveBeenCalledTimes(2)
       expect(chat()).toMatchObject({ status: "idle", live: null })
@@ -600,7 +644,7 @@ describe("bot chat store", () => {
       let resolve: (history: HistoryDto) => void = () => {}
       mocks.botHistory.mockReturnValueOnce(new Promise<HistoryDto>((done) => { resolve = done }))
       const settling = loadChat("host", 1)
-      mocks.botHistory.mockResolvedValue({ messages: stored.messages.slice(0, 2), replying: null, queue: [] })
+      mocks.botHistory.mockResolvedValue({ messages: stored.messages.slice(0, 2), replying: null, queue: [], side: [] })
       receiveReport({ type: "rewound", place: "host", bot: 1, fromId: 3 })
       resolve(stored)
       await settling

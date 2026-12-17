@@ -10,7 +10,7 @@ pub enum Bots {}
 
 impl Family for Bots {
     const ID: FamilyId = FamilyId::BOTS;
-    const VERSION: u16 = 23;
+    const VERSION: u16 = 24;
     type Request = BotsRequest;
     type Response = BotsResponse;
     type Event = BotEvent;
@@ -142,6 +142,8 @@ pub enum Role {
         name: String,
     },
     Clear,
+    SideAsk,
+    SideReply,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1399,6 +1401,7 @@ pub enum BotsResponse {
         messages: Vec<ChatMessage>,
         replying: Option<Vec<Part>>,
         queue: Vec<QueuedMessage>,
+        side: Vec<QueuedMessage>,
     },
     Memory(Vec<String>),
     Acted(Outcome),
@@ -1480,6 +1483,10 @@ pub enum BotEvent {
     GenerationRemoved {
         bot: BotId,
         id: u64,
+    },
+    Side {
+        bot: BotId,
+        pending: Vec<QueuedMessage>,
     },
 }
 
@@ -2088,7 +2095,8 @@ mod tests {
         let history = BotsResponse::History {
             messages: Vec::new(),
             replying: None,
-            queue: vec![queued],
+            queue: vec![queued.clone()],
+            side: vec![queued],
         };
         let encoded = postcard::to_stdvec(&history).unwrap();
         assert_eq!(
@@ -2334,7 +2342,28 @@ mod tests {
             postcard::from_bytes::<UiComponent>(&encoded).unwrap(),
             widget
         );
-        assert_eq!(Bots::VERSION, 23);
+        assert_eq!(Bots::VERSION, 24);
+    }
+
+    #[test]
+    fn side_replies_append_a_role_and_a_live_event() {
+        for (role, index) in [(Role::SideAsk, 7), (Role::SideReply, 8)] {
+            let encoded = postcard::to_stdvec(&role).unwrap();
+            assert_eq!(encoded[0], index);
+            assert_eq!(postcard::from_bytes::<Role>(&encoded).unwrap(), role);
+        }
+        let event = BotEvent::Side {
+            bot: BotId(1),
+            pending: vec![QueuedMessage {
+                id: 3,
+                text: "how is it going?".to_owned(),
+                attachments: Vec::new(),
+                queued_at_ms: 4,
+            }],
+        };
+        let encoded = postcard::to_stdvec(&event).unwrap();
+        assert_eq!(encoded[0], 16);
+        assert_eq!(postcard::from_bytes::<BotEvent>(&encoded).unwrap(), event);
     }
 
     #[test]

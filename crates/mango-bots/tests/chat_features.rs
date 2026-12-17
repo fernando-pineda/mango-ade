@@ -41,6 +41,7 @@ async fn start(label: &str, compact_after: Duration) -> (PathBuf, Daemon, FakeHo
             compact_after,
             compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
             turn_idle_timeout: DEFAULT_TURN_IDLE_TIMEOUT,
+            side_reply_timeout: Duration::ZERO,
             max_workers: DEFAULT_MAX_WORKERS,
         },
         host.clone(),
