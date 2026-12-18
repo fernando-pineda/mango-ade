@@ -18,6 +18,7 @@ vi.mock("@/bots/ipc", () => ({
 vi.mock("@/lib/ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/ipc")>()),
   reconnectPlace: vi.fn(() => Promise.resolve()),
+  setAppForeground: vi.fn(() => Promise.resolve()),
 }))
 
 vi.mock("@/bots/agent-mention-input", async (importOriginal) => {
@@ -43,7 +44,7 @@ import { MobileAgentView } from "./mobile-agent-view"
 import { MobileBotView } from "./mobile-bot-view"
 import { MobileDrawer } from "./mobile-drawer"
 import { offlineBannerMessage } from "./mobile-places"
-import { RECONNECT_STALL_MS } from "./mobile-reconnect"
+import { RECONNECT_STALL_MS, RESUME_GRACE_MS, resumeGraceStore, subscribeForegroundRecovery } from "./mobile-reconnect"
 
 const HOST_BOT: Bot = {
   id: 1,
@@ -384,6 +385,10 @@ function createDomHarness() {
       navState.onLine = online
       win.dispatchEvent({ type: online ? "online" : "offline" })
     },
+    setVisible(visible: boolean) {
+      doc.visibilityState = visible ? "visible" : "hidden"
+      for (const listener of docListeners.get("visibilitychange") ?? []) listener({ type: "visibilitychange" })
+    },
     find(predicate: (el: StubEl) => boolean): StubEl | null {
       const walk = (node: StubEl): StubEl | null => {
         if (node.nodeType === 1 && predicate(node)) return node
@@ -639,6 +644,104 @@ describe("mobile offline resilience", () => {
       })
       vi.useRealTimers()
     }
+  })
+
+  it("stays quiet and usable through a brief reconnect after resume, then shows the real state once the grace ends", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    const harness = createDomHarness()
+    shownBotStore.set({ place: "host", bot: HOST_BOT.id })
+    const root = createRoot(harness.container)
+    const banner = () => harness.find((el) => el.getAttribute("data-mobile-offline-banner") !== null)
+    const composer = () => harness.find((el) => el.tagName === "TEXTAREA")
+    const reconnectButtons = () => harness.findAll((el) => el.getAttribute("data-mobile-reconnect") !== null)
+    const setHost = async (status: PlaceSnapshot["status"]) => {
+      await act(async () => {
+        placesStore.set({ places: [hostSnapshot(status)], sessions: new Map(), displays: new Set() })
+        await flush()
+      })
+    }
+    const foreground = async (visible: boolean) => {
+      await act(async () => {
+        harness.setVisible(visible)
+        await flush()
+      })
+    }
+    const stop = subscribeForegroundRecovery(() => placesStore.get().places)
+
+    try {
+      await act(async () => {
+        root.render(
+          <div>
+            <MobileBotView onOpenDrawer={() => {}} />
+            <MobileDrawer activeSessionKey={null} hostConfigured open onClose={() => {}} onSelectSession={() => {}} />
+          </div>,
+        )
+        await flush()
+      })
+      await foreground(false)
+      await setHost({ kind: "lost", reason: "socket suspended in background" })
+      await foreground(true)
+      await setHost({ kind: "connecting" })
+
+      expect(banner()).toBeNull()
+      expect(reconnectButtons()).toHaveLength(0)
+      expect(composer()?.disabled).toBe(false)
+      expect(vi.mocked(reconnectPlace).mock.calls).toEqual([["host"]])
+
+      await act(async () => {
+        vi.advanceTimersByTime(RESUME_GRACE_MS)
+        await flush()
+      })
+      expect(banner()).not.toBeNull()
+      expect(harness.text()).toContain("Connecting to Host…")
+      expect(composer()?.disabled).toBe(true)
+
+      await setHost({ kind: "connected", daemonVersion: "1.3.1", display: false })
+      await foreground(false)
+      await foreground(true)
+      await act(async () => {
+        harness.setOnline(false)
+        await flush()
+      })
+      await setHost({ kind: "connecting" })
+      expect(harness.text()).toContain("Offline — reconnecting…")
+      expect(composer()?.disabled).toBe(true)
+    } finally {
+      stop()
+      await act(async () => {
+        root.unmount()
+        await flush()
+      })
+      vi.useRealTimers()
+    }
+  })
+
+  it("keeps the empty agent view's actions during the resume grace instead of flashing a connecting state", () => {
+    createDomHarness()
+    const render = () =>
+      renderToStaticMarkup(
+        <MobileAgentView
+          active={null}
+          places={[hostSnapshot({ kind: "connecting" })]}
+          sessions={new Map()}
+          onOpenDrawer={() => {}}
+          onOpenSettings={() => {}}
+          onSelectSession={() => {}}
+        />,
+      )
+    try {
+      resumeGraceStore.set(new Map([["host", { kind: "connected", daemonVersion: "1.3.1", display: false }]]))
+      const graced = render()
+      expect(graced).toContain('aria-label="New session"')
+      expect(graced).toContain("No active agents")
+      expect(graced).not.toContain("data-mobile-offline-banner")
+    } finally {
+      resumeGraceStore.set(new Map())
+    }
+    const expired = render()
+    expect(expired).not.toContain('aria-label="New session"')
+    expect(expired).toContain("Connecting to vps")
+    expect(expired).toContain("data-mobile-offline-banner")
   })
 
   it("offers a New session menu and both start buttons on the empty mobile agent view when connected", () => {

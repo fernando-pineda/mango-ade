@@ -19,7 +19,7 @@ import { workspaceStore } from "@/state/workspace"
 import type { ComposerAction } from "./mobile-composer"
 import { MobileHeader, MobileOfflineBanner } from "./mobile-header"
 import { agentFamily, offlineBannerMessage } from "./mobile-places"
-import { useReconnectablePlaces } from "./mobile-reconnect"
+import { useOptimisticPlaces, useReconnectablePlaces } from "./mobile-reconnect"
 import { MobileSessionInput } from "./mobile-session-input"
 import { MobileTerminal } from "./mobile-terminal"
 
@@ -43,7 +43,7 @@ export function MobileAgentView({
   const online = useNetworkOnline()
   const seen = workspaceStore.use((state) => state.seen)
   const family = useMemo(() => (active === null ? [] : agentFamily(sessions, active)), [sessions, active])
-  const remotes = places
+  const remotes = useOptimisticPlaces(places)
   const primary = remotes[0]
   const anyConnected = remotes.some(isConnected)
   const activePlace = active === null ? undefined : remotes.find((snapshot) => snapshot.place === active.place)

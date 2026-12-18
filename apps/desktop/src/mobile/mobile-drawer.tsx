@@ -49,7 +49,7 @@ import { useBackLayer } from "./mobile-back"
 import { attachMobileDrawerGesture } from "./mobile-drawer-gesture"
 import { MobileOfflineBanner } from "./mobile-header"
 import { offlineBannerMessage, remotePlaces, remoteSessions } from "./mobile-places"
-import { useReconnectablePlaces } from "./mobile-reconnect"
+import { useOptimisticPlaces, useReconnectablePlaces } from "./mobile-reconnect"
 import { mobileTasksTabStore } from "./mobile-tasks-view"
 
 const DrawerApps = lazy(() => import("@/apps/mobile-apps-view").then((module) => ({ default: module.DrawerApps })))
@@ -340,7 +340,7 @@ function MobileDrawerContent({
   const storePlaces = placesStore.use((state) => state.places)
   const storeSessions = placesStore.use((state) => state.sessions)
   const places = placesProp ?? storePlaces
-  const remotes = useMemo(() => remotePlaces(places), [places])
+  const remotes = useOptimisticPlaces(useMemo(() => remotePlaces(places), [places]))
   const pinnedList = workspaceStore.use((state) => state.pinned)
   const pinnedBots = workspaceStore.use((state) => state.pinnedBots)
   const collapsedList = workspaceStore.use((state) => state.collapsed)

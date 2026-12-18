@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 
-function isNavigatorOnline(): boolean {
+export function isNavigatorOnline(): boolean {
   if (typeof navigator === "undefined") return true
   const onLine: unknown = navigator.onLine
   return onLine !== false

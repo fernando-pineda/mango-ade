@@ -6,8 +6,6 @@ import { CloseDialog } from "@/dialogs/close-dialog"
 import { BotNotificationToasts } from "@/notifications/bot-toast"
 import { QuickReplyDialog } from "@/notifications/quick-reply-dialog"
 import { quickReplyStore, timelineStore } from "@/notifications/targets"
-import { setAppForeground } from "@/lib/ipc"
-import { report } from "@/lib/report"
 import { useSettings } from "@/settings/use-settings"
 import { closeRequestStore } from "@/state/close-confirmation"
 import { newTerminalStore } from "@/state/new-session"
@@ -31,7 +29,7 @@ import {
   resolveActiveMobileSession,
   workspaceSelectedKey,
 } from "./mobile-places"
-import { subscribeNetworkRecovery } from "./mobile-reconnect"
+import { subscribeForegroundRecovery, subscribeNetworkRecovery } from "./mobile-reconnect"
 import { MobileNewSessionDialog, MobileSettingsScreen, MobileVaultScreen } from "./mobile-screens"
 import { MobileTasksView } from "./mobile-tasks-view"
 import { useStartupBotRestore } from "./mobile-startup"
@@ -86,6 +84,7 @@ export function MobileApp() {
   }, [])
 
   useEffect(() => subscribeNetworkRecovery(() => placesStore.get().places), [])
+  useEffect(() => subscribeForegroundRecovery(() => placesStore.get().places), [])
 
   useEffect(() => {
     let stop: (() => void) | null = null
@@ -102,30 +101,6 @@ export function MobileApp() {
   useMobileViewportLock()
   useLeftEdgeSwipe(!drawerOpen && !tablet, openDrawer)
   useAndroidBackButton()
-
-  useEffect(() => {
-    let lastActive = document.visibilityState !== "hidden"
-    const sync = (active: boolean) => {
-      if (active === lastActive) return
-      lastActive = active
-      setAppForeground(active).catch(report)
-    }
-    const onVisibility = () => {
-      sync(document.visibilityState !== "hidden")
-    }
-    const onHide = () => {
-      sync(false)
-    }
-    setAppForeground(lastActive).catch(report)
-    document.addEventListener("visibilitychange", onVisibility)
-    window.addEventListener("pagehide", onHide)
-    window.addEventListener("pageshow", onVisibility)
-    return () => {
-      document.removeEventListener("visibilitychange", onVisibility)
-      window.removeEventListener("pagehide", onHide)
-      window.removeEventListener("pageshow", onVisibility)
-    }
-  }, [])
 
   const onboarding = needsHostSetup(places, settings) && view === "terminals"
 

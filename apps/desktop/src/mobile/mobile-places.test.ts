@@ -130,6 +130,14 @@ describe("mobile remote-only filtering", () => {
     expect(needsHostSetup([], emptySettings)).toBe(true)
     expect(needsHostSetup([], configuredSettings)).toBe(false)
     expect(needsHostSetup([hostSnapshot], emptySettings)).toBe(false)
+    const transient: PlaceSnapshot["status"][] = [
+      { kind: "connecting" },
+      { kind: "lost", reason: "socket suspended" },
+      { kind: "unreachable", reason: "no route" },
+    ]
+    for (const status of transient) {
+      expect(needsHostSetup([{ ...hostSnapshot, status }], emptySettings)).toBe(false)
+    }
   })
 })
 

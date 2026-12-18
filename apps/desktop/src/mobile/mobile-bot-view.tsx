@@ -19,7 +19,7 @@ import { placesStore } from "@/state/places"
 import { MobileComposer } from "./mobile-composer"
 import { MobileHeader, MobileOfflineBanner } from "./mobile-header"
 import { offlineBannerMessage, remotePlaces } from "./mobile-places"
-import { useReconnectablePlaces } from "./mobile-reconnect"
+import { useOptimisticPlaces, useReconnectablePlaces } from "./mobile-reconnect"
 
 function LoadedBotPane({
   place,
@@ -159,7 +159,7 @@ export function MobileBotView({
   onOpenDrawer: () => void
 }) {
   const online = useNetworkOnline()
-  const places = placesStore.use((state) => state.places)
+  const places = useOptimisticPlaces(placesStore.use((state) => state.places))
   const shown = shownBotStore.use((current) => current)
   const byPlace = botsStore.use((current) => current)
   const remotes = remotePlaces(places)
