@@ -14,14 +14,14 @@ use chrono::Local;
 use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, SendError, Service, random_hex};
 use mango_protocol::bots::{
     Action, AttachmentKind, Avatar, BlockingPrompt, Bot, BotEvent, BotFile, BotId, BotImage,
-    BotSettings, BotSpec, BotVideo, Bots, BotsError, BotsRequest, BotsResponse, BrowserStep,
-    ChatMessage, Computer, CustomComponent, CustomComponentSpec, Feedback, FlowCommand,
-    GeneratedImage, GenerationStatus, ImageFormat, ImageGeneration, Key, KeysSent, ListedBot,
-    Login, MAX_SENT_KEYS, MAX_TRANSFER_CHUNK_BYTES, MediaKind, MediaSource, Outcome, PageRequest,
-    PageToolCall, Part, PeerBot, PromptKind, Provider, ProviderStatus, QueuedMessage, Role,
-    Schedule, ScheduledTask, ScheduledTaskSpec, SessionOptions, TaskRunStatus, UiChartKind,
-    UiComponent, UiMedia, UiNumber, UiPlace, WorkTask, WorkTaskPatch, WorkTaskPriority,
-    WorkTaskSpec, WorkTaskStatus, present,
+    BotNotificationKind, BotSettings, BotSpec, BotVideo, Bots, BotsError, BotsRequest,
+    BotsResponse, BrowserStep, ChatMessage, Computer, CustomComponent, CustomComponentSpec,
+    Feedback, FlowCommand, GeneratedImage, GenerationStatus, GroupId, ImageFormat, ImageGeneration,
+    Key, KeysSent, ListedBot, Login, MAX_SENT_KEYS, MAX_TRANSFER_CHUNK_BYTES, MediaKind,
+    MediaSource, Outcome, PageRequest, PageToolCall, Part, PeerBot, PromptKind, Provider,
+    ProviderStatus, QueuedMessage, Role, Schedule, ScheduledTask, ScheduledTaskSpec,
+    SessionOptions, TaskRunStatus, UiChartKind, UiComponent, UiDesignOption, UiMedia, UiNumber,
+    UiOptionPreview, UiPlace,
 };
 use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
 use serde::Deserialize;
@@ -45,6 +45,10 @@ use crate::side_reply::{self, Classified};
 use crate::store::Store;
 use crate::tui_model;
 use crate::web_search;
+
+mod group_chat;
+
+use group_chat::{GroupState, group_turn, refresh_group_sessions, turn_events};
 
 const DATABASE: &str = "bots.sqlite3";
 const IDLE_STOP: Duration = Duration::from_secs(10 * 60);
@@ -90,6 +94,17 @@ const MAX_CHART_SERIES: usize = 6;
 const MAX_CHART_POINTS: usize = 60;
 const MAX_AVATAR_FIELD_BYTES: usize = 64;
 const MAX_UI_COMPONENT_BYTES: usize = 128 * 1024;
+const MAX_UI_OPTIONS: usize = 4;
+const MAX_UI_OPTION_HTML_BYTES: usize = 64 * 1024;
+const UI_OPTION_HEIGHTS: std::ops::RangeInclusive<u32> = 120..=1600;
+const UNSAFE_UI_OPTION_MARKUP: [&str; 6] = [
+    "<script",
+    "<iframe",
+    "<object",
+    "<embed",
+    "javascript:",
+    "vbscript:",
+];
 const MAX_TOOL_OUTPUT_BYTES: usize = 64 * 1024;
 const MAX_READ_LINES: u32 = 500;
 const WAIT_LINES: u32 = 80;
@@ -102,13 +117,7 @@ const INITIAL_PROMPT_DELAYS_MS: &[u64] = &[100, 150, 250, 400, 500];
 const MAX_TASK_PROMPT_BYTES: usize = 64 * 1024;
 const MAX_TASK_OUTPUT_BYTES: usize = 4096;
 const MAX_TASKS_PER_BOT: usize = 50;
-const MAX_WORK_TASKS: usize = 2000;
-const MAX_WORK_TASKS_PER_BOT: usize = 500;
-const MAX_WORK_TASK_TITLE_BYTES: usize = 256;
-const MAX_WORK_TASK_DESCRIPTION_BYTES: usize = 4 * 1024;
-const MAX_WORKER_NAME_BYTES: usize = 128;
-pub(crate) const WORK_TASK_TOOLS: &[&str] =
-    &["task_list", "task_create", "task_update", "task_delete"];
+pub(crate) const GROUP_TOOLS: &[&str] = &["groups", "message_group"];
 const TASK_GRACE: Duration = Duration::from_secs(60);
 const REPORT_BROADCAST_CAPACITY: usize = 256;
 const WAITING_ALERT_DEDUP: Duration = Duration::from_secs(30);
@@ -148,12 +157,6 @@ fn inherited(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BotNotificationKind {
-    Finished { snippet: Option<String> },
-    Failed { error: String },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BotNotification {
     pub bot: BotId,
     pub bot_name: String,
@@ -169,22 +172,44 @@ pub struct NewWorker {
     pub gh_user: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OwnerAudience {
+    Asked,
+    Unprompted,
+}
+
+fn owner_audience(input: &TurnInput, unseen: &[ChatMessage]) -> Option<OwnerAudience> {
+    match input {
+        TurnInput::Owner(_) => Some(OwnerAudience::Asked),
+        TurnInput::Task(_) => Some(OwnerAudience::Unprompted),
+        TurnInput::Reports => unseen
+            .iter()
+            .any(|message| !matches!(message.role, Role::PeerBot { .. }))
+            .then_some(OwnerAudience::Unprompted),
+    }
+}
+
 fn owner_notification(
-    answers_owner: bool,
+    audience: Option<OwnerAudience>,
     outcome: &Result<(), String>,
     discarded: bool,
     stopped_by_owner: bool,
     snippet: Option<String>,
 ) -> Option<BotNotificationKind> {
-    if !answers_owner || discarded {
+    if discarded || stopped_by_owner {
         return None;
     }
-    match outcome {
-        Ok(()) if !stopped_by_owner => Some(BotNotificationKind::Finished { snippet }),
-        Err(error) if !stopped_by_owner => Some(BotNotificationKind::Failed {
+    match (audience?, outcome) {
+        (OwnerAudience::Asked, Ok(())) => Some(BotNotificationKind::Finished { snippet }),
+        (OwnerAudience::Asked, Err(error)) => Some(BotNotificationKind::Failed {
             error: error.clone(),
         }),
-        _ => None,
+        (OwnerAudience::Unprompted, Ok(())) => {
+            snippet.map(|snippet| BotNotificationKind::Finished {
+                snippet: Some(snippet),
+            })
+        }
+        (OwnerAudience::Unprompted, Err(_)) => None,
     }
 }
 
@@ -480,6 +505,8 @@ impl Choice {
 struct Live {
     bots: HashMap<BotId, BotState>,
     keys: HashMap<String, BotId>,
+    group_keys: HashMap<String, (GroupId, BotId)>,
+    groups: HashMap<GroupId, GroupState>,
     waiting_alerts: HashMap<(BotId, SessionId), (String, Instant)>,
 }
 
@@ -632,6 +659,7 @@ struct Running {
     session: String,
     key: String,
     primed: bool,
+    system_delivered: bool,
     caps: PromptCaps,
 }
 
@@ -725,6 +753,7 @@ struct MessageInput {
     stored_images: Vec<PersistedAttachment>,
     videos: Vec<PersistedAttachment>,
     files: Vec<PersistedAttachment>,
+    reply: Option<Box<Part>>,
     steered: bool,
     acked: Option<Acked>,
 }
@@ -747,15 +776,12 @@ impl MessageInput {
     }
 
     fn parts(&self) -> Vec<Part> {
-        let mut parts: Vec<Part> = self
-            .images
-            .iter()
-            .map(|image| Part::Image {
-                mime_type: image.mime_type.clone(),
-                name: image.name.clone(),
-                data: image.data.clone(),
-            })
-            .collect();
+        let mut parts: Vec<Part> = self.reply.iter().map(|reply| (**reply).clone()).collect();
+        parts.extend(self.images.iter().map(|image| Part::Image {
+            mime_type: image.mime_type.clone(),
+            name: image.name.clone(),
+            data: image.data.clone(),
+        }));
         parts.extend(self.stored_images.iter().map(|image| Part::StoredImage {
             mime_type: image.mime_type.clone(),
             name: image.name.clone(),
@@ -781,9 +807,15 @@ impl MessageInput {
     }
 
     fn prompt(&self) -> String {
+        let text = match self.reply.as_deref() {
+            Some(Part::Reply {
+                author, excerpt, ..
+            }) => format!("{}\n{}", context::reply_line(author, excerpt), self.text),
+            _ => self.text.clone(),
+        };
         let text = match &self.acked {
-            Some(acked) => context::side_acked(&acked.reply, &self.text),
-            None => self.text.clone(),
+            Some(acked) => context::side_acked(&acked.reply, &text),
+            None => text,
         };
         if self.steered {
             context::steered(&text)
@@ -914,6 +946,7 @@ impl Turn {
             | Part::File { .. }
             | Part::Ui(_)
             | Part::Generation(_) => true,
+            Part::Reply { .. } => false,
         })
     }
 
@@ -1060,7 +1093,8 @@ fn parts_to_events(parts: &[Part]) -> Vec<BotEvent> {
             Part::Image { .. }
             | Part::StoredImage { .. }
             | Part::Video { .. }
-            | Part::File { .. } => {}
+            | Part::File { .. }
+            | Part::Reply { .. } => {}
         }
     }
     events
@@ -1207,7 +1241,7 @@ impl<H: Host> Service for BotsService<H> {
     async fn handle(&self, request: BotsRequest, events: EventSink<Bots>) -> BotsResponse {
         let shared = &self.shared;
         let outcome = match request {
-            BotsRequest::List => shared.store.bots().map(|bots| shared.listed(bots)),
+            BotsRequest::List => shared.store.bots().and_then(|bots| shared.listed(bots)),
             BotsRequest::Providers => Ok(BotsResponse::Providers(shared.providers().await)),
             BotsRequest::Create(spec) => shared.create(spec),
             BotsRequest::Update { bot, spec } => shared.update(bot, spec),
@@ -1237,9 +1271,10 @@ impl<H: Host> Service for BotsService<H> {
                 images,
                 videos,
                 files,
+                reply_to,
             } => shared
                 .clone()
-                .send(bot, text, images, videos, files, events),
+                .send(bot, text, images, videos, files, reply_to, events),
             BotsRequest::Attachment { bot, id } => {
                 let shared = shared.clone();
                 tokio::task::spawn_blocking(move || shared.read_attachment(bot, &id))
@@ -1277,18 +1312,20 @@ impl<H: Host> Service for BotsService<H> {
                 images,
                 videos,
                 files,
+                reply_to,
             } => shared
                 .clone()
-                .enqueue(bot, text, images, videos, files, false),
+                .enqueue(bot, text, images, videos, files, reply_to, false),
             BotsRequest::Steer {
                 bot,
                 text,
                 images,
                 videos,
                 files,
+                reply_to,
             } => shared
                 .clone()
-                .enqueue(bot, text, images, videos, files, true),
+                .enqueue(bot, text, images, videos, files, reply_to, true),
             BotsRequest::Unqueue { bot, id } => shared.unqueue(bot, id).map(|queued| {
                 queued.input.discard();
                 BotsResponse::Accepted
@@ -1339,6 +1376,29 @@ impl<H: Host> Service for BotsService<H> {
                 .unwrap_or_else(|error| Err(BotsError::Storage(error.to_string())))
             }
             BotsRequest::DeleteGeneration { bot, id } => shared.delete_generation(bot, id),
+            BotsRequest::Organization => shared.organization(),
+            BotsRequest::CreateFolder { name } => shared.create_folder(&name),
+            BotsRequest::RenameFolder { folder, name } => shared.rename_folder(folder, &name),
+            BotsRequest::DeleteFolder(folder) => shared.delete_folder(folder),
+            BotsRequest::MoveBot { bot, folder } => shared.move_bot(bot, folder),
+            BotsRequest::CreateGroup(spec) => shared.create_group(spec),
+            BotsRequest::UpdateGroup { group, spec } => shared.update_group(group, spec),
+            BotsRequest::DeleteGroup(group) => shared.delete_group(group).await,
+            BotsRequest::MoveGroup { group, folder } => shared.move_group(group, folder),
+            BotsRequest::GroupHistory(group) => shared.group_history(group),
+            BotsRequest::SendGroup {
+                group,
+                text,
+                reply_to,
+            } => shared.clone().send_group(group, text, reply_to).await,
+            BotsRequest::SubscribeGroup { group, bot } => {
+                shared.subscribe_group(group, bot, events)
+            }
+            BotsRequest::StopGroup(group) => {
+                shared.stop_group(group).await;
+                Ok(BotsResponse::Accepted)
+            }
+            BotsRequest::ClearGroup(group) => shared.clear_group(group).await,
             BotsRequest::Memory(bot) => shared.memory(bot),
             BotsRequest::Screen(bot) => shared.screen(bot).await,
             BotsRequest::Act { key, action } => shared.clone().act(&key, action).await,
@@ -1363,29 +1423,6 @@ impl<H: Host> Service for BotsService<H> {
                 message,
             } => shared.clone().report(bot, session, &message).await,
             BotsRequest::Watch => Ok(shared.watch(events)),
-            BotsRequest::ListWorkTasks => {
-                shared.store.work_tasks(None).map(BotsResponse::WorkTasks)
-            }
-            BotsRequest::CreateWorkTask(spec) => shared
-                .create_work_task(spec)
-                .await
-                .map(BotsResponse::WorkTask),
-            BotsRequest::UpdateWorkTask { task, patch } => shared
-                .update_work_task(task, patch)
-                .await
-                .map(BotsResponse::WorkTask),
-            BotsRequest::MoveWorkTask {
-                task,
-                status,
-                index,
-            } => shared
-                .store
-                .move_work_task(task, status, index, now_ms())
-                .map(BotsResponse::WorkTask),
-            BotsRequest::DeleteWorkTask(task) => shared
-                .store
-                .delete_work_task(task)
-                .map(|()| BotsResponse::Accepted),
             BotsRequest::ListPeers => shared.list_peers().await,
             BotsRequest::ReceivePeerMessage {
                 bot,
@@ -1763,6 +1800,7 @@ impl<H: Host> Shared<H> {
             self.end_side(bot, state, false);
         }
         self.store.delete(bot)?;
+        self.forget_bot_in_groups(bot).await;
         let turn = self.discard_agent(bot);
         if let Some(turn) = turn {
             turn.ended.cancelled().await;
@@ -1869,7 +1907,7 @@ impl<H: Host> Shared<H> {
             parts: vec![Part::Text(trimmed.to_owned())],
             sent_at_ms: now_ms(),
         };
-        self.deliver_incoming(bot_record, entry)
+        self.deliver_worker_entry(bot_record, session, entry)
     }
 
     async fn notify_agent_waiting(
@@ -1935,7 +1973,10 @@ impl<H: Host> Shared<H> {
             parts: vec![Part::Text(alert_text)],
             sent_at_ms: now_ms(),
         };
-        if let Err(error) = self.clone().deliver_incoming(bot_record, entry) {
+        if let Err(error) = self
+            .clone()
+            .deliver_worker_entry(bot_record, session, entry)
+        {
             eprintln!(
                 "bots cannot deliver waiting alert for session {} to bot {}: {error:?}",
                 session.0, bot.0
@@ -2123,6 +2164,7 @@ impl<H: Host> Shared<H> {
                     });
                     turn.into_iter().chain(queue)
                 })
+                .chain(turn_events(&live))
                 .collect();
             (self.reports.subscribe(), snapshot)
         };
@@ -2333,6 +2375,7 @@ impl<H: Host> Shared<H> {
                 live.keys.remove(&running.key);
             }
         }
+        refresh_group_sessions(live, bot);
         Ok(BotsResponse::Accepted)
     }
 
@@ -2350,19 +2393,21 @@ impl<H: Host> Shared<H> {
         turn
     }
 
-    fn listed(&self, bots: Vec<Bot>) -> BotsResponse {
+    fn listed(&self, bots: Vec<Bot>) -> Result<BotsResponse, BotsError> {
+        let folders = self.store.bot_folders()?;
         let live = self.live();
-        BotsResponse::Bots(
+        Ok(BotsResponse::Bots(
             bots.into_iter()
                 .map(|bot| ListedBot {
                     replying: live
                         .bots
                         .get(&bot.id)
                         .is_some_and(|state| state.turn.is_some()),
+                    folder: folders.get(&bot.id).copied(),
                     bot,
                 })
                 .collect(),
-        )
+        ))
     }
 
     fn discard_idle_agent(&self, bot: BotId) {
@@ -2387,6 +2432,7 @@ impl<H: Host> Shared<H> {
         images: Vec<BotImage>,
         videos: Vec<BotVideo>,
         files: Vec<BotFile>,
+        reply: Option<Box<Part>>,
     ) -> Result<MessageInput, BotsError> {
         let images = self.incoming(
             bot,
@@ -2456,9 +2502,20 @@ impl<H: Host> Shared<H> {
             stored_images,
             videos,
             files,
+            reply,
             steered: false,
             acked: None,
         })
+    }
+
+    fn reply_part(&self, bot: &Bot, reply_to: Option<u64>) -> Result<Option<Box<Part>>, BotsError> {
+        let quoted = reply_to
+            .map(|id| self.store.message(bot.id, id))
+            .transpose()?
+            .flatten();
+        Ok(quoted
+            .and_then(|message| context::quote(&message, Some((bot.id, &bot.spec.name))))
+            .map(Box::new))
     }
 
     fn incoming(
@@ -2663,6 +2720,7 @@ impl<H: Host> Shared<H> {
         }))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn send(
         self: Arc<Self>,
         bot: BotId,
@@ -2670,6 +2728,7 @@ impl<H: Host> Shared<H> {
         images: Vec<BotImage>,
         videos: Vec<BotVideo>,
         files: Vec<BotFile>,
+        reply_to: Option<u64>,
         events: EventSink<Bots>,
     ) -> Result<BotsResponse, BotsError> {
         let bot = self.store.bot(bot)?;
@@ -2681,7 +2740,8 @@ impl<H: Host> Shared<H> {
         {
             return Err(BotsError::Busy(bot.id));
         }
-        let input = self.owner_input(bot.id, text, images, videos, files)?;
+        let reply = self.reply_part(&bot, reply_to)?;
+        let input = self.owner_input(bot.id, text, images, videos, files, reply)?;
         let turn = Arc::new(Turn::new());
         {
             let mut live = self.live();
@@ -2727,8 +2787,10 @@ impl<H: Host> Shared<H> {
     ) -> Result<MessageInput, BotsError> {
         let mut images = Vec::new();
         let (mut stored_images, mut videos, mut files) = (Vec::new(), Vec::new(), Vec::new());
+        let mut reply = None;
         for part in parts {
             match part {
+                Part::Reply { .. } => reply = Some(Box::new(part.clone())),
                 Part::Image {
                     mime_type,
                     name,
@@ -2790,6 +2852,7 @@ impl<H: Host> Shared<H> {
             stored_images,
             videos,
             files,
+            reply,
             steered: false,
             acked: None,
         })
@@ -2901,6 +2964,7 @@ impl<H: Host> Shared<H> {
         tokio::spawn(self.run_turn(bot, TurnInput::Owner(input), turn));
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn enqueue(
         self: Arc<Self>,
         bot: BotId,
@@ -2908,10 +2972,12 @@ impl<H: Host> Shared<H> {
         images: Vec<BotImage>,
         videos: Vec<BotVideo>,
         files: Vec<BotFile>,
+        reply_to: Option<u64>,
         steer: bool,
     ) -> Result<BotsResponse, BotsError> {
         let bot = self.store.bot(bot)?;
-        let input = self.owner_input(bot.id, text, images, videos, files)?;
+        let reply = self.reply_part(&bot, reply_to)?;
+        let input = self.owner_input(bot.id, text, images, videos, files, reply)?;
         self.dispatch(bot, input, steer);
         Ok(BotsResponse::Accepted)
     }
@@ -3470,10 +3536,15 @@ impl<H: Host> Shared<H> {
                 let turn = turn.clone();
                 tokio::spawn(async move { turn.watch_inactivity(timeout).await })
             });
-            let mut outcome = match recent {
-                Ok(recent) => self.reply(&bot, &input, &recent, &turn).await,
-                Err(error) => Err(describe(&error)),
+            let (unseen, mut outcome) = match recent {
+                Ok(recent) => {
+                    let unseen = self.take_unseen_reports(bot.id);
+                    let outcome = self.reply(&bot, &input, &recent, &unseen, &turn).await;
+                    (unseen, outcome)
+                }
+                Err(error) => (Vec::new(), Err(describe(&error))),
             };
+            let audience = owner_audience(&input, &unseen);
             if let Some(watchdog) = watchdog {
                 watchdog.abort();
             }
@@ -3523,6 +3594,24 @@ impl<H: Host> Shared<H> {
                     stopped_or_discarded,
                     reply_snippet.as_deref(),
                 );
+            }
+            if let Some(kind) = owner_notification(
+                audience,
+                &outcome,
+                discarded,
+                stopped_by_owner,
+                reply_snippet,
+            ) {
+                self.publish(BotEvent::Notified {
+                    bot: bot.id,
+                    kind: kind.clone(),
+                });
+                self.host.notify_bot(BotNotification {
+                    bot: bot.id,
+                    bot_name: bot.spec.name.clone(),
+                    avatar: bot.spec.avatar.clone(),
+                    kind,
+                });
             }
             let next = {
                 let mut live = self.live();
@@ -3587,20 +3676,6 @@ impl<H: Host> Shared<H> {
                     }
                 })
             };
-            if let Some(kind) = owner_notification(
-                matches!(input, TurnInput::Owner(_)),
-                &outcome,
-                discarded,
-                stopped_by_owner,
-                reply_snippet,
-            ) {
-                self.host.notify_bot(BotNotification {
-                    bot: bot.id,
-                    bot_name: bot.spec.name.clone(),
-                    avatar: bot.spec.avatar.clone(),
-                    kind,
-                });
-            }
             turn.finish(match outcome {
                 Ok(()) => BotEvent::Finished,
                 Err(error) => BotEvent::Failed(error),
@@ -3822,22 +3897,36 @@ impl<H: Host> Shared<H> {
         });
     }
 
+    fn take_unseen_reports(&self, bot: BotId) -> Vec<ChatMessage> {
+        self.live()
+            .bots
+            .get_mut(&bot)
+            .map(|state| std::mem::take(&mut state.unseen_reports))
+            .unwrap_or_default()
+    }
+
     async fn reply(
         &self,
         bot: &Bot,
         input: &TurnInput,
         recent: &[ChatMessage],
+        unseen: &[ChatMessage],
         turn: &Turn,
     ) -> Result<(), String> {
-        let unseen = self
-            .live()
-            .bots
-            .get_mut(&bot.id)
-            .map(|state| std::mem::take(&mut state.unseen_reports))
-            .unwrap_or_default();
+        self.retrying(turn, move || {
+            self.reply_once(bot, input, recent, unseen, turn)
+        })
+        .await
+    }
+
+    async fn retrying<F, Fut>(&self, turn: &Turn, mut once: F) -> Result<(), String>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Result<(), ReplyError>>,
+    {
         let mut attempt = 0;
         loop {
-            match self.reply_once(bot, input, recent, &unseen, turn).await {
+            match once().await {
                 Ok(()) => return Ok(()),
                 Err(ReplyError::Transient(_))
                     if attempt < self.retry_delays.len()
@@ -3892,10 +3981,16 @@ impl<H: Host> Shared<H> {
         };
         let mut running = match idle {
             Some(running) => running,
-            None => tokio::select! {
-                started = self.start(bot) => started?,
-                () = turn.stop.cancelled() => return Ok(()),
-            },
+            None => {
+                if let Some(state) = self.live().bots.get_mut(&bot.id) {
+                    state.refresh = false;
+                    state.pending_boundary = None;
+                }
+                tokio::select! {
+                    started = self.start(bot) => started?,
+                    () = turn.stop.cancelled() => return Ok(()),
+                }
+            }
         };
         if turn.stop.is_cancelled() {
             if !turn.discard.load(Ordering::Relaxed) && !running.agent.is_stopped() {
@@ -3957,13 +4052,12 @@ impl<H: Host> Shared<H> {
                     return Err(ReplyError::Fatal(describe(&error)));
                 }
             };
-            let mut system =
-                context::system_prompt(bot, &self.workspace(bot.id), settings.generative_ui);
-            if let Ok(workers) = self.workers(bot.id).await
-                && !workers.is_empty()
-            {
-                system.push_str(&context::live_workers(&workers));
-            }
+            let system = context::first_prompt_system(
+                (!running.system_delivered).then(|| {
+                    context::system_prompt(bot, &self.workspace(bot.id), settings.generative_ui)
+                }),
+                &self.workers(bot.id).await.unwrap_or_default(),
+            );
             let prior_recent = context::without_unseen(recent, unseen);
             let wake_up = self
                 .live()
@@ -3971,7 +4065,7 @@ impl<H: Host> Shared<H> {
                 .get(&bot.id)
                 .is_some_and(|state| state.wake_up)
                 || context::woke_from_compaction(&prior_recent);
-            context::first_prompt(Some(&system), wake_up, &memory, &prior_recent, &body)
+            context::first_prompt(system.as_deref(), wake_up, &memory, &prior_recent, &body)
         };
         let blocks = match self.prompt_blocks(bot.id, running.caps, prompt_text, &attached) {
             Ok(blocks) => blocks,
@@ -4212,7 +4306,7 @@ impl<H: Host> Shared<H> {
                         self.import_tool_images(running.bot, turn, import).await;
                     }
                 }
-                result = &mut request => break result.map(|_| ()),
+                result = &mut request => break result,
                 () = turn.stop.cancelled(), if cancelled_at.is_none() => {
                     running.agent.notify("session/cancel", json!({ "sessionId": running.session }));
                     cancelled_at = Some(Instant::now());
@@ -4228,7 +4322,11 @@ impl<H: Host> Shared<H> {
                 self.import_tool_images(running.bot, turn, import).await;
             }
         }
-        result
+        let reply = result?;
+        match acp::premature_stop(&reply) {
+            Some(error) if !turn.stop.is_cancelled() => Err(error),
+            _ => Ok(()),
+        }
     }
 
     fn choice_lock(&self, bot: BotId) -> Arc<tokio::sync::Mutex<()>> {
@@ -4236,7 +4334,11 @@ impl<H: Host> Shared<H> {
     }
 
     fn publish_options(&self, running: &Running) {
-        if let Some(state) = self.live().bots.get_mut(&running.bot) {
+        let mut live = self.live();
+        if live.group_keys.contains_key(&running.key) {
+            return;
+        }
+        if let Some(state) = live.bots.get_mut(&running.bot) {
             state.options = Some(context::session_options(&running.options));
         }
     }
@@ -4401,10 +4503,6 @@ impl<H: Host> Shared<H> {
     }
 
     async fn start(&self, bot: &Bot) -> Result<Running, ReplyError> {
-        if let Some(state) = self.live().bots.get_mut(&bot.id) {
-            state.refresh = false;
-            state.pending_boundary = None;
-        }
         let Usable { spec, program, env } = self
             .usable_provider(&bot.spec.provider)
             .await
@@ -4507,6 +4605,7 @@ impl<H: Host> Shared<H> {
             session: session_id,
             key,
             primed: false,
+            system_delivered: mode.is_some(),
             caps,
         })
     }
@@ -4893,24 +4992,23 @@ impl<H: Host> Shared<H> {
     }
 
     async fn act(self: Arc<Self>, key: &str, action: Action) -> Result<BotsResponse, BotsError> {
-        let (bot, turn) = {
+        let (bot, turn, group) = {
             let live = self.live();
             let bot = *live
                 .keys
                 .get(key)
                 .ok_or_else(|| BotsError::Refused("unknown bot key".to_owned()))?;
-            let turn = live
-                .bots
-                .get(&bot)
-                .and_then(|state| state.turn.clone())
+            let turn = group_turn(&live, key)
+                .unwrap_or_else(|| live.bots.get(&bot).and_then(|state| state.turn.clone()))
                 .ok_or_else(|| BotsError::Refused("no reply is running".to_owned()))?;
-            (bot, turn)
+            let group = live.group_keys.get(key).map(|(group, _)| *group);
+            (bot, turn, group)
         };
         let call = (!matches!(action, Action::RenderUi(_) | Action::PublishImage { .. }))
             .then(|| turn.start_tool(action.clone()));
         turn.touch_activity();
         let outcome = tokio::select! {
-            outcome = self.clone().perform(bot, action, &turn) => outcome.unwrap_or_else(Outcome::Failed),
+            outcome = self.clone().perform(bot, action, &turn, group) => outcome.unwrap_or_else(Outcome::Failed),
             () = turn.stop.cancelled() => Outcome::Failed(if turn.timed_out.load(Ordering::Relaxed) {
                 format!("stopped after {} of inactivity", describe_span(self.config.turn_idle_timeout))
             } else {
@@ -5167,6 +5265,55 @@ impl<H: Host> Shared<H> {
                     size,
                 }
             }
+            UiComponent::UiOptions {
+                title,
+                prompt,
+                options,
+            } => {
+                if options.len() < 2 || options.len() > MAX_UI_OPTIONS {
+                    return Err(format!(
+                        "ui_options shows 2 to {MAX_UI_OPTIONS} design options"
+                    ));
+                }
+                let mut ids = HashSet::new();
+                if options.iter().any(|option| {
+                    option.id.trim().is_empty()
+                        || option.title.trim().is_empty()
+                        || !ids.insert(option.id.trim())
+                }) {
+                    return Err("every design option needs a unique id and a title".to_owned());
+                }
+                UiComponent::UiOptions {
+                    title,
+                    prompt,
+                    options: options
+                        .into_iter()
+                        .map(|option| {
+                            Ok(UiDesignOption {
+                                id: option.id.trim().to_owned(),
+                                preview: match option.preview {
+                                    UiOptionPreview::Html { html, height } => {
+                                        check_option_html(&option.title, &html, height)?;
+                                        UiOptionPreview::Html { html, height }
+                                    }
+                                    UiOptionPreview::Image { media: item } => {
+                                        if item.kind != MediaKind::Image {
+                                            return Err(format!(
+                                                "design option {} shows an image, not a video",
+                                                option.title
+                                            ));
+                                        }
+                                        UiOptionPreview::Image {
+                                            media: media(item)?,
+                                        }
+                                    }
+                                },
+                                ..option
+                            })
+                        })
+                        .collect::<Result<_, String>>()?,
+                }
+            }
         })
     }
 
@@ -5246,6 +5393,7 @@ impl<H: Host> Shared<H> {
         bot: BotId,
         action: Action,
         turn: &Turn,
+        group: Option<GroupId>,
     ) -> Result<Outcome, String> {
         let done = |text: &str| Ok(Outcome::Text(text.to_owned()));
         match action {
@@ -5361,8 +5509,9 @@ impl<H: Host> Shared<H> {
                         .schedule_tool(bot, &name, &input)
                         .await
                         .map(Outcome::Text)
-                } else if WORK_TASK_TOOLS.contains(&name.as_str()) {
-                    self.work_task_tool(bot, &name, &input)
+                } else if GROUP_TOOLS.contains(&name.as_str()) {
+                    self.clone()
+                        .group_tool(bot, &name, &input, group)
                         .await
                         .map(Outcome::Text)
                 } else if custom_ui::TOOLS.contains(&name.as_str()) {
@@ -5397,6 +5546,7 @@ impl<H: Host> Shared<H> {
                         prompt: prompt.as_deref(),
                         gh_user: gh_user.as_deref(),
                         trust,
+                        group,
                     },
                 )
                 .await
@@ -5432,6 +5582,11 @@ impl<H: Host> Shared<H> {
             Action::CloseAgent { agent, tree } => {
                 self.worker(bot, agent).await?;
                 let closed = self.host.close_agent(agent, tree).await?;
+                for id in &closed {
+                    self.store
+                        .unlink_worker_group(*id)
+                        .map_err(|error| describe(&error))?;
+                }
                 let message = match closed.as_slice() {
                     [] => format!("closed agent {}", agent.0),
                     [only] => format!("closed agent {}", only.0),
@@ -5639,191 +5794,6 @@ impl<H: Host> Shared<H> {
             .map_err(|error| describe(&error))
     }
 
-    async fn create_work_task(&self, mut spec: WorkTaskSpec) -> Result<WorkTask, BotsError> {
-        spec.worker_name = self.worker_name(spec.worker, spec.worker_name).await?;
-        let spec = self.normalize_work_task(spec)?;
-        let limits = [(None, MAX_WORK_TASKS)]
-            .into_iter()
-            .chain(spec.bot.map(|bot| (Some(bot), MAX_WORK_TASKS_PER_BOT)));
-        for (owner, limit) in limits {
-            if self.store.work_task_count(owner)? >= limit
-                && !self.store.prune_done_work_task(owner)?
-            {
-                return Err(BotsError::Refused(format!(
-                    "{} at most {limit} open tasks; finish or delete some first",
-                    if owner.is_some() {
-                        "an agent can have"
-                    } else {
-                        "the board holds"
-                    }
-                )));
-            }
-        }
-        self.store.create_work_task(&spec, now_ms())
-    }
-
-    async fn update_work_task(
-        &self,
-        task: u64,
-        patch: WorkTaskPatch,
-    ) -> Result<WorkTask, BotsError> {
-        let mut spec = patch.apply(self.store.work_task(task)?.spec);
-        spec.worker_name = self.worker_name(spec.worker, spec.worker_name).await?;
-        let spec = self.normalize_work_task(spec)?;
-        self.store.update_work_task(task, &spec, now_ms())
-    }
-
-    async fn worker_name(
-        &self,
-        worker: Option<SessionId>,
-        name: Option<String>,
-    ) -> Result<Option<String>, BotsError> {
-        let (Some(worker), None) = (worker, &name) else {
-            return Ok(name);
-        };
-        self.host
-            .agents()
-            .await
-            .map_err(BotsError::Agent)?
-            .into_iter()
-            .find(|owned| owned.info.id == worker)
-            .map(|owned| Some(owned.info.name))
-            .ok_or_else(|| BotsError::Refused(format!("session {} is not running", worker.0)))
-    }
-
-    fn normalize_work_task(&self, mut spec: WorkTaskSpec) -> Result<WorkTaskSpec, BotsError> {
-        spec.title = spec.title.trim().to_owned();
-        spec.description = spec.description.trim().to_owned();
-        spec.worker_name = spec
-            .worker_name
-            .map(|name| name.trim().to_owned())
-            .filter(|name| !name.is_empty() && spec.worker.is_some());
-        if spec.title.is_empty() {
-            return Err(BotsError::Refused("a task needs a title".to_owned()));
-        }
-        if spec.title.len() > MAX_WORK_TASK_TITLE_BYTES
-            || spec.description.len() > MAX_WORK_TASK_DESCRIPTION_BYTES
-            || spec
-                .worker_name
-                .as_ref()
-                .is_some_and(|name| name.len() > MAX_WORKER_NAME_BYTES)
-        {
-            return Err(BotsError::Refused("a task field is too long".to_owned()));
-        }
-        if let Some(bot) = spec.bot {
-            self.store.bot(bot)?;
-        }
-        Ok(spec)
-    }
-
-    fn own_work_task(&self, bot: BotId, id: u64) -> Result<WorkTask, String> {
-        let task = self.store.work_task(id).map_err(|error| describe(&error))?;
-        if task.spec.bot != Some(bot) {
-            return Err(format!(
-                "task {id} is not yours; you change only tasks you created or the owner gave you"
-            ));
-        }
-        Ok(task)
-    }
-
-    async fn own_worker_name(
-        &self,
-        bot: BotId,
-        worker: Option<SessionId>,
-        name: Option<String>,
-    ) -> Result<Option<String>, String> {
-        let Some(worker) = worker else {
-            return Ok(None);
-        };
-        let live = self.worker(bot, worker).await?;
-        Ok(Some(name.unwrap_or(live.name)))
-    }
-
-    async fn work_task_tool(&self, bot: BotId, name: &str, input: &str) -> Result<String, String> {
-        let input: WorkTaskInput =
-            serde_json::from_str(if input.trim().is_empty() { "{}" } else { input })
-                .map_err(|error| format!("invalid {name} input: {error}"))?;
-        let status = input.status()?;
-        let priority = input.priority()?;
-        let task = match name {
-            "task_list" => {
-                let tasks = self
-                    .store
-                    .work_tasks(Some(bot))
-                    .map_err(|error| describe(&error))?;
-                return Ok(Value::Array(
-                    tasks
-                        .iter()
-                        .filter(|task| status.is_none_or(|status| task.spec.status == status))
-                        .map(work_task_json)
-                        .collect(),
-                )
-                .to_string());
-            }
-            "task_create" => {
-                let worker = input.worker_session_id.flatten().map(SessionId);
-                let spec = WorkTaskSpec {
-                    title: input.title.unwrap_or_default(),
-                    description: input.description.unwrap_or_default(),
-                    status: status.unwrap_or(WorkTaskStatus::Backlog),
-                    priority: priority.unwrap_or(WorkTaskPriority::Medium),
-                    bot: Some(bot),
-                    worker,
-                    worker_name: self.own_worker_name(bot, worker, input.worker_name).await?,
-                };
-                let created = self.create_work_task(spec).await;
-                match (created, input.position) {
-                    (Ok(task), Some(index)) => {
-                        self.store
-                            .move_work_task(task.id, task.spec.status, index, now_ms())
-                    }
-                    (created, _) => created,
-                }
-            }
-            "task_update" => {
-                let id = input.id()?;
-                let current = self.own_work_task(bot, id)?;
-                let worker = input.worker_session_id.map(|worker| worker.map(SessionId));
-                let worker_name = match worker {
-                    Some(worker) => {
-                        Some(self.own_worker_name(bot, worker, input.worker_name).await?)
-                    }
-                    None => input.worker_name.map(Some),
-                };
-                let patch = WorkTaskPatch {
-                    title: input.title,
-                    description: input.description,
-                    status: status.filter(|_| input.position.is_none()),
-                    priority,
-                    bot: None,
-                    worker,
-                    worker_name,
-                };
-                let updated = self.update_work_task(id, patch).await;
-                match (updated, input.position) {
-                    (Ok(_), Some(index)) => self.store.move_work_task(
-                        id,
-                        status.unwrap_or(current.spec.status),
-                        index,
-                        now_ms(),
-                    ),
-                    (updated, _) => updated,
-                }
-            }
-            "task_delete" => {
-                let id = input.id()?;
-                self.own_work_task(bot, id)?;
-                self.store
-                    .delete_work_task(id)
-                    .map_err(|error| describe(&error))?;
-                return Ok(format!("deleted task {id}"));
-            }
-            _ => return Err(format!("unknown task tool {name}")),
-        };
-        task.map(|task| work_task_json(&task).to_string())
-            .map_err(|error| describe(&error))
-    }
-
     async fn search_keys(&self) -> web_search::SearchKeys {
         web_search::SearchKeys {
             tavily: self.optional_vault_key(web_search::TAVILY_VAULT_KEY).await,
@@ -5899,6 +5869,11 @@ impl<H: Host> Shared<H> {
                 },
             )
             .await?;
+        if let Some(group) = spec.group {
+            self.store
+                .link_worker_group(created.id, group, bot)
+                .map_err(|error| describe(&error))?;
+        }
         let trusted = if trust {
             match self.host.accept_trust(created.id).await {
                 Ok(Some(prompt)) => {
@@ -6121,6 +6096,7 @@ struct NewAgent<'a> {
     prompt: Option<&'a str>,
     gh_user: Option<&'a str>,
     trust: Option<bool>,
+    group: Option<GroupId>,
 }
 
 async fn public_steps(steps: &mut [BrowserStep]) -> Result<(), String> {
@@ -6258,66 +6234,6 @@ impl ScheduleInput {
         }
         Ok(schedule)
     }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WorkTaskInput {
-    id: Option<u64>,
-    title: Option<String>,
-    description: Option<String>,
-    status: Option<String>,
-    priority: Option<String>,
-    #[serde(default, deserialize_with = "present")]
-    worker_session_id: Option<Option<u64>>,
-    worker_name: Option<String>,
-    position: Option<u32>,
-}
-
-impl WorkTaskInput {
-    fn id(&self) -> Result<u64, String> {
-        self.id.ok_or_else(|| "id is required".to_owned())
-    }
-
-    fn status(&self) -> Result<Option<WorkTaskStatus>, String> {
-        self.status
-            .as_deref()
-            .map(|status| {
-                WorkTaskStatus::parse(status).ok_or_else(|| {
-                    format!(
-                        "status must be one of backlog, in_progress, review or done, not {status}"
-                    )
-                })
-            })
-            .transpose()
-    }
-
-    fn priority(&self) -> Result<Option<WorkTaskPriority>, String> {
-        self.priority
-            .as_deref()
-            .map(|priority| {
-                WorkTaskPriority::parse(priority).ok_or_else(|| {
-                    format!("priority must be one of low, medium or high, not {priority}")
-                })
-            })
-            .transpose()
-    }
-}
-
-fn work_task_json(task: &WorkTask) -> Value {
-    json!({
-        "id": task.id,
-        "title": task.spec.title,
-        "description": task.spec.description,
-        "status": task.spec.status.as_str(),
-        "priority": task.spec.priority.as_str(),
-        "bot_id": task.spec.bot.map(|bot| bot.0),
-        "worker_session_id": task.spec.worker.map(|worker| worker.0),
-        "worker_name": task.spec.worker_name,
-        "position": task.position,
-        "created_at_ms": task.created_at_ms,
-        "updated_at_ms": task.updated_at_ms,
-    })
 }
 
 fn task_json(task: &ScheduledTask) -> Value {
@@ -6757,6 +6673,32 @@ fn random_key() -> Result<String, BotsError> {
     random_hex::<32>().map_err(|error| BotsError::Agent(error.to_string()))
 }
 
+fn check_option_html(title: &str, html: &str, height: Option<u32>) -> Result<(), String> {
+    if html.trim().is_empty() || html.len() > MAX_UI_OPTION_HTML_BYTES {
+        return Err(format!(
+            "design option {title} needs html of 1 byte to {} KiB",
+            MAX_UI_OPTION_HTML_BYTES / 1024
+        ));
+    }
+    let lower = html.to_ascii_lowercase();
+    if let Some(found) = UNSAFE_UI_OPTION_MARKUP
+        .iter()
+        .find(|unsafe_markup| lower.contains(*unsafe_markup))
+    {
+        return Err(format!(
+            "design option {title} contains {found}; mockups are static HTML and Tailwind classes only, so HTML-escape it when it is visible text"
+        ));
+    }
+    if height.is_some_and(|height| !UI_OPTION_HEIGHTS.contains(&height)) {
+        return Err(format!(
+            "a design option height is {} to {} px",
+            UI_OPTION_HEIGHTS.start(),
+            UI_OPTION_HEIGHTS.end()
+        ));
+    }
+    Ok(())
+}
+
 fn finite(numbers: impl IntoIterator<Item = UiNumber>) -> Result<(), String> {
     if numbers.into_iter().all(|number| number.0.is_finite()) {
         Ok(())
@@ -7171,36 +7113,124 @@ mod tests {
         );
     }
 
+    fn incoming(role: Role) -> ChatMessage {
+        ChatMessage {
+            id: 0,
+            role,
+            parts: vec![Part::Text("hello".to_owned())],
+            sent_at_ms: 0,
+        }
+    }
+
+    fn peer() -> ChatMessage {
+        incoming(Role::PeerBot {
+            place: "mac".to_owned(),
+            bot: BotId(2),
+            name: "Alpha".to_owned(),
+            avatar: None,
+        })
+    }
+
+    fn worker() -> ChatMessage {
+        incoming(Role::Agent {
+            session: SessionId(7),
+            name: "builder".to_owned(),
+            program: None,
+        })
+    }
+
     #[test]
-    fn only_turns_answering_the_owner_notify() {
+    fn report_turns_notify_only_when_a_worker_reported() {
+        assert_eq!(owner_audience(&TurnInput::Reports, &[peer()]), None);
+        assert_eq!(owner_audience(&TurnInput::Reports, &[]), None);
+        assert_eq!(
+            owner_audience(&TurnInput::Reports, &[worker()]),
+            Some(OwnerAudience::Unprompted)
+        );
+        assert_eq!(
+            owner_audience(&TurnInput::Reports, &[peer(), worker()]),
+            Some(OwnerAudience::Unprompted)
+        );
+    }
+
+    #[test]
+    fn owner_turns_notify_with_or_without_a_reply() {
         let snippet = Some("PR #120 opened".to_owned());
         let failed = Err("provider timeout".to_owned());
+        let asked = Some(OwnerAudience::Asked);
         assert_eq!(
-            owner_notification(true, &Ok(()), false, false, snippet.clone()),
+            owner_notification(asked, &Ok(()), false, false, snippet.clone()),
             Some(BotNotificationKind::Finished {
                 snippet: snippet.clone()
             })
         );
         assert_eq!(
-            owner_notification(true, &failed, false, false, None),
+            owner_notification(asked, &Ok(()), false, false, None),
+            Some(BotNotificationKind::Finished { snippet: None })
+        );
+        assert_eq!(
+            owner_notification(asked, &failed, false, false, None),
             Some(BotNotificationKind::Failed {
                 error: "provider timeout".to_owned()
             })
         );
-        assert_eq!(
-            owner_notification(false, &Ok(()), false, false, snippet),
-            None
-        );
-        assert_eq!(owner_notification(false, &failed, false, false, None), None);
     }
 
     #[test]
-    fn stopped_or_discarded_owner_turns_do_not_notify() {
+    fn unprompted_turns_notify_only_with_a_reply() {
+        let snippet = Some("Deploy finished".to_owned());
+        let failed = Err("provider timeout".to_owned());
+        let unprompted = Some(OwnerAudience::Unprompted);
+        assert_eq!(
+            owner_notification(unprompted, &Ok(()), false, false, snippet.clone()),
+            Some(BotNotificationKind::Finished { snippet })
+        );
+        assert_eq!(
+            owner_notification(unprompted, &Ok(()), false, false, None),
+            None
+        );
+        assert_eq!(
+            owner_notification(unprompted, &failed, false, false, None),
+            None
+        );
+    }
+
+    #[test]
+    fn turns_without_an_owner_audience_never_notify() {
+        let snippet = Some("hello".to_owned());
+        assert_eq!(
+            owner_notification(None, &Ok(()), false, false, snippet),
+            None
+        );
+        assert_eq!(
+            owner_notification(None, &Err("boom".to_owned()), false, false, None),
+            None
+        );
+    }
+
+    #[test]
+    fn stopped_or_discarded_turns_do_not_notify() {
         let stopped = Err("stopped".to_owned());
-        assert_eq!(owner_notification(true, &Ok(()), true, false, None), None);
-        assert_eq!(owner_notification(true, &Ok(()), false, true, None), None);
-        assert_eq!(owner_notification(true, &stopped, true, false, None), None);
-        assert_eq!(owner_notification(true, &stopped, false, true, None), None);
+        let snippet = Some("partial".to_owned());
+        for audience in [OwnerAudience::Asked, OwnerAudience::Unprompted] {
+            let audience = Some(audience);
+            assert_eq!(
+                owner_notification(audience, &Ok(()), true, false, snippet.clone()),
+                None
+            );
+            assert_eq!(
+                owner_notification(audience, &Ok(()), false, true, snippet.clone()),
+                None
+            );
+            assert_eq!(
+                owner_notification(audience, &stopped, true, false, None),
+                None
+            );
+            assert_eq!(
+                owner_notification(audience, &stopped, false, true, None),
+                None
+            );
+        }
     }
 
     #[test]

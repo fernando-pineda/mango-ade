@@ -1,5 +1,5 @@
-import { RiAlertFill, RiBarChart2Line, RiImageLine } from "@remixicon/react"
-import { lazy, Suspense, useState, type ReactNode } from "react"
+import { RiAlertFill, RiBarChart2Line } from "@remixicon/react"
+import { lazy, Suspense, useRef, useState, type ReactNode } from "react"
 
 import { AgentProgress } from "@/components/application/agent-progress/agent-progress"
 import { StatCards, type Stat } from "@/components/application/dashboard/stat-cards"
@@ -14,6 +14,7 @@ import { chatsStore, isChatBusy, queueChat, sendChat } from "./chat-store"
 import { GenerativeUiFallback } from "./generative-ui-fallback"
 import { DataTable } from "./generative-ui-table"
 import type { MediaSource, Outgoing, Tone, UiComponent, UiMedia } from "./ipc"
+import { MediaPlaceholder } from "./media-placeholder"
 import { botKey } from "./store"
 
 type MediaOwner = { place: PlaceId; bot: number }
@@ -22,6 +23,7 @@ const GenerativeUiChart = lazy(() => import("./generative-ui-chart"))
 const GenerativeUiWeather = lazy(() => import("./generative-ui-weather"))
 const GenerativeUiPlaces = lazy(() => import("./generative-ui-places"))
 const CustomUiView = lazy(() => import("./custom-ui/custom-ui-view").then((module) => ({ default: module.CustomUiView })))
+const GenerativeUiOptions = lazy(() => import("./generative-ui-options"))
 const WidgetChatCard = lazy(() => import("@/widgets/widget-chat-card").then((module) => ({ default: module.WidgetChatCard })))
 
 const DELTA_COLORS: Record<Tone, Stat["deltaColor"]> = {
@@ -47,20 +49,6 @@ function Frame({ kind, title, caption, children }: { kind?: UiComponent["kind"];
       <div className="overflow-hidden rounded-2xl border border-separator-border bg-background-primary-default shadow-card">{children}</div>
       {caption === undefined ? null : <p className="text-caption-1-regular text-text-secondary">{caption}</p>}
     </figure>
-  )
-}
-
-function MediaPlaceholder({ failed, alt }: { failed: boolean; alt: string }) {
-  return (
-    <div
-      aria-label={alt}
-      className="flex aspect-video w-full items-center justify-center gap-2 bg-background-tertiary-default text-caption-1-regular text-text-tertiary"
-      data-media-state={failed ? "failed" : "loading"}
-      role="img"
-    >
-      <RiImageLine aria-hidden className="size-4" />
-      {failed ? "Could not load this media" : "Loading…"}
-    </div>
   )
 }
 
@@ -240,6 +228,58 @@ function CustomCard({ owner, component }: { owner: MediaOwner; component: Custom
   return component.template.includes('"button"') ? <CustomWithButtons component={component} owner={owner} /> : <CustomView component={component} owner={owner} sent={false} />
 }
 
+type DesignOptions = Extract<UiComponent, { kind: "ui_options" }>
+
+export function selectionText(option: DesignOptions["options"][number]): string {
+  return `[Selected UI option "${option.title}" (${option.id})]`
+}
+
+function selected(component: DesignOptions, text: string): string | undefined {
+  return component.options.find((option) => text.includes(selectionText(option)))?.id
+}
+
+function useChoice(owner: MediaOwner, component: DesignOptions): string | null {
+  return chatsStore.use((chats) => {
+    const chat = chats.get(botKey(owner.place, owner.bot))
+    const messages = chat?.messages ?? []
+    const index = messages.findIndex((message) => message.parts.some((part) => part.type === "ui" && part.component === component))
+    const reply = index < 0 ? undefined : messages.slice(index + 1).find((message) => message.role === "user")
+    if (reply !== undefined) return selected(component, reply.parts.map((part) => (part.type === "text" ? part.text : "")).join("\n")) ?? ""
+    return (chat?.queue ?? []).map((queued) => selected(component, queued.text)).find((id) => id !== undefined) ?? null
+  })
+}
+
+function OptionsCard({ owner, component }: { owner: MediaOwner; component: DesignOptions }) {
+  const replied = useChoice(owner, component)
+  const sending = useRef(false)
+  const [state, setState] = useState<{ chosen: string | null; error: string | null }>({ chosen: null, error: null })
+  if (replied !== null && state.chosen !== null) setState({ chosen: null, error: null })
+  return (
+    <Lazy kind="ui_options">
+      <GenerativeUiOptions
+        chosen={replied ?? state.chosen}
+        component={component}
+        error={state.error}
+        owner={owner}
+        onChoose={(option) => {
+          if (sending.current) return
+          sending.current = true
+          setState({ chosen: option.id, error: null })
+          submit(owner, { text: selectionText(option), images: [], videos: [], files: [] }).then(
+            () => {
+              sending.current = false
+            },
+            (failure: unknown) => {
+              sending.current = false
+              setState({ chosen: null, error: String(failure) })
+            },
+          )
+        }}
+      />
+    </Lazy>
+  )
+}
+
 function Lazy({ kind, children }: { kind: UiComponent["kind"]; children: ReactNode }) {
   return <Suspense fallback={<GenerativeUiFallback kind={kind} />}>{children}</Suspense>
 }
@@ -313,6 +353,8 @@ export function GenerativeUi({ place, bot, component }: MediaOwner & { component
       )
     case "custom":
       return <CustomCard component={component} owner={owner} />
+    case "ui_options":
+      return <OptionsCard component={component} owner={owner} />
     case "widget":
       return (
         <Lazy kind="widget">

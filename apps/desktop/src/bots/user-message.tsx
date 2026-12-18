@@ -6,6 +6,7 @@ import { Button } from "@/components/base/buttons/button"
 
 import { AgentMentionInput, useAgentSuggestions } from "./agent-mention-input"
 import { mentionLabels } from "./agent-mentions"
+import { MessageActions, ReplyButton } from "./chat-bubble"
 import { hasMedia, messageText } from "./chat-model"
 import { PartView, UserParts } from "./chat-parts"
 import type { MessageDto } from "./ipc"
@@ -37,13 +38,11 @@ export function useCopied(text: string): { copied: boolean; copy: () => void } {
   }
 }
 
-function UserActions({ text, editable, onEdit }: { text: string; editable: boolean; onEdit: () => void }) {
+function UserActions({ text, editable, onEdit, onReply }: { text: string; editable: boolean; onEdit: () => void; onReply: (() => void) | undefined }) {
   const { copied, copy } = useCopied(text)
   return (
-    <div
-      className="flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover/message:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100"
-      data-message-actions=""
-    >
+    <MessageActions>
+      {onReply === undefined ? null : <ReplyButton onReply={onReply} />}
       {text === "" ? null : (
         <ActionButton label={copied ? "Copied" : "Copy message"} onClick={copy}>
           {copied ? <RiCheckLine aria-hidden className="size-4" /> : <RiFileCopyLine aria-hidden className="size-4" />}
@@ -52,7 +51,7 @@ function UserActions({ text, editable, onEdit }: { text: string; editable: boole
       <ActionButton disabled={!editable} label="Edit message" onClick={onEdit}>
         <RiPencilLine aria-hidden className="size-4" />
       </ActionButton>
-    </div>
+    </MessageActions>
   )
 }
 
@@ -128,6 +127,7 @@ export function UserMessage({
   onEdit,
   onCancel,
   onSave,
+  onReply,
 }: {
   owner: Owner
   message: MessageDto
@@ -138,11 +138,12 @@ export function UserMessage({
   onEdit: () => void
   onCancel: () => void
   onSave: (text: string) => void
+  onReply?: () => void
 }) {
   if (editing) return <MessageEditor hasLater={hasLater} message={message} owner={owner} onCancel={onCancel} onSave={onSave} />
   return (
-    <UserParts owner={owner} parts={message.parts}>
-      <UserActions editable={editable && (message.id ?? 0) > 0 && !offline} text={mentionLabels(messageText(message))} onEdit={onEdit} />
+    <UserParts owner={owner} parts={message.parts} sentAtMs={message.sentAtMs}>
+      <UserActions editable={editable && (message.id ?? 0) > 0 && !offline} text={mentionLabels(messageText(message))} onEdit={onEdit} onReply={onReply} />
     </UserParts>
   )
 }

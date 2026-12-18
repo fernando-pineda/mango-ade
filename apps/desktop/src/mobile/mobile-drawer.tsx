@@ -1,10 +1,24 @@
-import { RiAddLine, RiArrowRightSLine, RiCloseLine, RiSettings3Line, RiSidebarFoldLine, RiTerminalBoxLine } from "@remixicon/react"
+import {
+  RiAddLine,
+  RiArrowRightSLine,
+  RiCloseLine,
+  RiFolder3Line,
+  RiFolderAddLine,
+  RiFolderOpenLine,
+  RiGroupLine,
+  RiSettings3Line,
+  RiSidebarFoldLine,
+  RiTerminalBoxLine,
+} from "@remixicon/react"
 import { AnimatePresence, motion } from "motion/react"
 import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState } from "react"
 
 import { BotStatusAvatar } from "@/bots/bot-avatar"
 import { NoReadyProvider } from "@/bots/bot-dialog"
 import { botMenuActions, collectBotEntries } from "@/bots/bot-row"
+import { GroupAvatar } from "@/bots/group-avatar"
+import { folderEditorStore, groupEditorStore, useOrganized } from "@/bots/organization"
+import { folderMenuActions, groupMenuActions, type MenuAction } from "@/bots/organization-rows"
 import {
   MOBILE_BOTS_ACTIVE_INTERVAL_MS,
   MOBILE_BOTS_IDLE_INTERVAL_MS,
@@ -17,8 +31,11 @@ import {
   keepPlaces,
   loadProviders,
   refreshBots,
+  groupKey,
   showBot,
+  showGroup,
   shownBotStore,
+  shownGroupStore,
   usableProviders,
 } from "@/bots/store"
 import { MangoLogo } from "@/components/brand/mango-logo"
@@ -32,7 +49,17 @@ import { isConnected, placeDot, placeText } from "@/lib/place-status"
 import { cx } from "@/utils/cx"
 import { useDocumentVisible } from "@/lib/visibility"
 import { ProgramIcon } from "@/sidebar/programs"
-import { botRollupIndicator, botRollupSection, botRowKey, sidebarRows, visibleSessionRowKey, type BotEntry } from "@/sidebar/rows"
+import {
+  botRollupIndicator,
+  botRollupSection,
+  botRowKey,
+  groupIndicator,
+  sidebarRows,
+  visibleSessionRowKey,
+  type BotEntry,
+  type FolderEntry,
+  type GroupEntry,
+} from "@/sidebar/rows"
 import { indicatorState } from "@/sidebar/session-row"
 import { modApi } from "@/mods/api"
 import { Machines } from "@/mods/bundled/host-usage/machines"
@@ -42,15 +69,14 @@ import { StateIndicator } from "@/sidebar/state-indicator"
 import { placesStore, type SessionEntry, type SessionKey } from "@/state/places"
 import { toggleView, viewStore } from "@/state/view"
 import { toggleCollapsed, workspaceStore } from "@/state/workspace"
-import { TasksSidebar } from "@/tasks/tasks-sidebar"
-import { useTaskBoard } from "@/tasks/use-task-board"
+import { ScheduledSidebar } from "@/tasks/scheduled-sidebar"
+import { useScheduled } from "@/tasks/use-scheduled"
 
 import { useBackLayer } from "./mobile-back"
 import { attachMobileDrawerGesture } from "./mobile-drawer-gesture"
 import { MobileOfflineBanner } from "./mobile-header"
 import { offlineBannerMessage, remotePlaces, remoteSessions } from "./mobile-places"
 import { useOptimisticPlaces, useReconnectablePlaces } from "./mobile-reconnect"
-import { mobileTasksTabStore } from "./mobile-tasks-view"
 
 const DrawerApps = lazy(() => import("@/apps/mobile-apps-view").then((module) => ({ default: module.DrawerApps })))
 
@@ -174,20 +200,131 @@ function DrawerSessionRow({
   )
 }
 
-function DrawerTasks({ places, onClose }: { places: readonly PlaceSnapshot[]; onClose: () => void }) {
-  const board = useTaskBoard(places, false)
+function DrawerScheduled({ places, onClose }: { places: readonly PlaceSnapshot[]; onClose: () => void }) {
+  const scheduled = useScheduled(places, false)
   return (
-    <TasksSidebar
-      agent={board.filter.agent}
-      agents={board.agents}
-      counts={board.counts}
-      scheduled={board.scheduled}
-      onPick={onClose}
-      onShowScheduled={() => {
-        mobileTasksTabStore.set("scheduled")
-        onClose()
+    <ScheduledSidebar agent={scheduled.filter} agents={scheduled.agents} counts={scheduled.counts} total={scheduled.total} onPick={onClose} />
+  )
+}
+
+function DrawerRowMenu({ label, actions, onPicked }: { label: string; actions: readonly MenuAction[]; onPicked: () => void }) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        aria-label={`${label} actions`}
+        className="flex size-7 shrink-0 items-center justify-center rounded-md text-text-tertiary active:bg-background-tertiary-default"
+        onClick={(event) => {
+          event.stopPropagation()
+        }}
+      >
+        <RiSettings3Line size={14} />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-44">
+        {actions.map((action) => (
+          <DropdownMenuItem
+            key={action.id}
+            variant={action.destructive ? "destructive" : undefined}
+            onClick={() => {
+              action.run()
+              onPicked()
+            }}
+          >
+            {action.label}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+function DrawerFolderRow({
+  entry,
+  count,
+  collapsed,
+  indicator,
+  rowKey,
+  onClose,
+}: {
+  entry: FolderEntry
+  count: number
+  collapsed: boolean
+  indicator: ReturnType<typeof groupIndicator>
+  rowKey: string
+  onClose: () => void
+}) {
+  const Icon = collapsed ? RiFolder3Line : RiFolderOpenLine
+  const toggle = () => {
+    toggleCollapsed(rowKey)
+  }
+  return (
+    <div
+      aria-expanded={!collapsed}
+      className="relative flex h-10 items-center gap-2.5 rounded-xl pr-1.5 text-body-regular text-text-primary transition-colors hover:bg-background-secondary-hover active:bg-background-tertiary-default"
+      data-mobile-folder={entry.key}
+      role="button"
+      style={{ paddingLeft: ROW_START }}
+      tabIndex={0}
+      onClick={toggle}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault()
+          toggle()
+        }
       }}
-    />
+    >
+      <DrawerTreeLines guides={[]} open={count > 0 && !collapsed} />
+      <Icon className="shrink-0 text-text-secondary" size={ICON + 3} />
+      <span className="min-w-0 flex-1 truncate">{entry.folder.name}</span>
+      <span className="shrink-0 text-caption-1-regular text-text-tertiary tabular-nums">{count}</span>
+      <span className="shrink-0 text-caption-1-regular text-text-tertiary">{entry.placeLabel}</span>
+      <RiArrowRightSLine aria-hidden className={cx("shrink-0 text-text-tertiary transition-transform duration-150", !collapsed && "rotate-90")} size={13} />
+      <StateIndicator state={indicator} />
+      <DrawerRowMenu actions={folderMenuActions(entry.place, entry.folder)} label={entry.folder.name} onPicked={onClose} />
+    </div>
+  )
+}
+
+function DrawerGroupRow({
+  entry,
+  guides,
+  selected,
+  onClose,
+}: {
+  entry: GroupEntry
+  guides: readonly boolean[]
+  selected: boolean
+  onClose: () => void
+}) {
+  const { group } = entry.listed
+  const open = () => {
+    showGroup(entry.place, group.id)
+    onClose()
+  }
+  return (
+    <div
+      className={cx(
+        "relative flex h-10 items-center gap-2.5 rounded-xl pr-1.5 text-body-regular transition-colors active:bg-background-tertiary-default",
+        selected ? "bg-background-tertiary-default text-text-primary" : "text-text-primary hover:bg-background-secondary-hover",
+      )}
+      data-mobile-group={entry.key}
+      role="button"
+      style={{ paddingLeft: ROW_START + guides.length * INDENT }}
+      tabIndex={0}
+      onClick={open}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault()
+          open()
+        }
+      }}
+    >
+      <DrawerTreeLines guides={guides} open={false} />
+      <GroupAvatar avatars={entry.members.map((member) => member.listed.bot.spec.avatar)} size={20} />
+      <span className="min-w-0 flex-1 truncate">{group.spec.name}</span>
+      <span className="shrink-0 text-caption-1-regular text-text-tertiary">{entry.placeLabel}</span>
+      <StateIndicator state={groupIndicator(entry)} />
+      <DrawerRowMenu actions={groupMenuActions(entry.place, group)} label={group.spec.name} onPicked={onClose} />
+    </div>
   )
 }
 
@@ -196,6 +333,7 @@ function DrawerBotRow({
   workers,
   selected,
   pinned,
+  guides,
   hasWorkers,
   collapsed,
   onClose,
@@ -205,6 +343,7 @@ function DrawerBotRow({
   workers: readonly Session[]
   selected: boolean
   pinned: boolean
+  guides: readonly boolean[]
   hasWorkers: boolean
   collapsed: boolean
   onClose: () => void
@@ -226,7 +365,7 @@ function DrawerBotRow({
       data-bot-state={rollup}
       data-mobile-bot={entry.key}
       role="button"
-      style={{ paddingLeft: ROW_START }}
+      style={{ paddingLeft: ROW_START + guides.length * INDENT }}
       tabIndex={0}
       onClick={openBot}
       onKeyDown={(event) => {
@@ -236,7 +375,7 @@ function DrawerBotRow({
         }
       }}
     >
-      <DrawerTreeLines guides={[]} open={hasWorkers && !collapsed} />
+      <DrawerTreeLines guides={guides} open={hasWorkers && !collapsed} />
       <BotStatusAvatar avatar={bot.spec.avatar} size={20} state={avatarState} stillWhenIdle />
       <span className="min-w-0 flex-1 truncate">{bot.spec.name}</span>
       <span className="shrink-0 text-caption-1-regular text-text-tertiary">{entry.placeLabel}</span>
@@ -268,13 +407,13 @@ function DrawerBotRow({
           <RiSettings3Line size={14} />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-44">
-          {botMenuActions(place, bot, pinned).map((action) => (
+          {botMenuActions(place, bot, pinned, listed.folder ?? null).map((action) => (
             <DropdownMenuItem
               key={action.id}
               variant={action.destructive ? "destructive" : undefined}
               onClick={() => {
                 action.run()
-                if (action.id === "worker" || action.id === "edit") onClose()
+                if (action.id === "worker" || action.id === "edit" || action.id === "move") onClose()
               }}
             >
               {action.label}
@@ -349,6 +488,7 @@ function MobileDrawerContent({
   const collapsed = useMemo(() => new Set(collapsedList), [collapsedList])
   const view = viewStore.use((current) => current)
   const shownBot = shownBotStore.use((current) => current)
+  const shownGroup = shownGroupStore.use((current) => current)
   const botsByPlace = botsStore.use((current) => current)
   const activityMap = botActivityStore.use((current) => current)
   const seenBots = botSeenStore.use((current) => current)
@@ -377,17 +517,19 @@ function MobileDrawerContent({
       ),
     [remotes, botsByPlace, activityMap, seenBots, shownBot, view],
   )
+  const organized = useOrganized(botEntries, remotes, true)
   const rows = useMemo(
-    () => sidebarRows(filteredSessions.values(), pinned, collapsed, botEntries, pinnedBots),
-    [filteredSessions, pinned, collapsed, botEntries, pinnedBots],
+    () => sidebarRows(filteredSessions.values(), pinned, collapsed, botEntries, pinnedBots, organized),
+    [filteredSessions, pinned, collapsed, botEntries, pinnedBots, organized],
   )
   const selectedRow = useMemo(() => {
+    if (view === "bots" && shownGroup !== null) return groupKey(shownGroup.place, shownGroup.group)
     if (view === "bots" && shownBot !== null) {
       return botRowKey(botKey(shownBot.place, shownBot.bot))
     }
     if (activeSessionKey === null) return null
     return visibleSessionRowKey(rows, filteredSessions.values(), activeSessionKey, botEntries)
-  }, [view, shownBot, activeSessionKey, rows, filteredSessions, botEntries])
+  }, [view, shownBot, shownGroup, activeSessionKey, rows, filteredSessions, botEntries])
   const connectedKey = connected.map((snapshot) => snapshot.place).join(",")
   const providersKey = connected
     .map((snapshot) => {
@@ -468,9 +610,9 @@ function MobileDrawerContent({
 
       <MobileOfflineBanner message={offlineMessage} reconnect={reconnect} />
 
-      {view === "tasks" ? (
-        <div aria-labelledby={sidebarTabId("tasks")} className="flex min-h-0 flex-1 flex-col pt-1" id={sidebarPanelId("tasks")} role="tabpanel">
-          <DrawerTasks places={remotes} onClose={afterPick} />
+      {view === "scheduled" ? (
+        <div aria-labelledby={sidebarTabId("scheduled")} className="flex min-h-0 flex-1 flex-col pt-1" id={sidebarPanelId("scheduled")} role="tabpanel">
+          <DrawerScheduled places={remotes} onClose={afterPick} />
         </div>
       ) : view === "apps" ? (
         <div aria-labelledby={sidebarTabId("apps")} className="flex min-h-0 flex-1 flex-col pt-1" id={sidebarPanelId("apps")} role="tabpanel">
@@ -507,6 +649,38 @@ function MobileDrawerContent({
                 triggerContent={<RiTerminalBoxLine size={15} />}
                 onSelect={afterPick}
               />
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  aria-label="New group or folder"
+                  className="flex size-8 items-center justify-center rounded-lg text-text-secondary transition-colors active:bg-background-tertiary-default active:text-text-primary disabled:opacity-35"
+                  data-mobile-new-organization=""
+                  disabled={!anyOnline}
+                >
+                  <RiFolderAddLine size={16} />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-44">
+                  <DropdownMenuItem
+                    data-mobile-new-group=""
+                    onClick={() => {
+                      groupEditorStore.set({ place: connected.length === 1 ? (connected[0]?.place ?? null) : null, group: null })
+                      afterPick()
+                    }}
+                  >
+                    <RiGroupLine className="text-foreground-icon-secondary" size={16} />
+                    New group
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    data-mobile-new-folder=""
+                    onClick={() => {
+                      folderEditorStore.set({ place: connected.length === 1 ? (connected[0]?.place ?? null) : null, folder: null })
+                      afterPick()
+                    }}
+                  >
+                    <RiFolderAddLine className="text-foreground-icon-secondary" size={16} />
+                    New folder
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
               <button
                 aria-label="New persistent agent"
                 className="flex size-8 items-center justify-center rounded-lg text-text-secondary transition-colors active:bg-background-tertiary-default active:text-text-primary disabled:opacity-35"
@@ -547,11 +721,24 @@ function MobileDrawerContent({
                     <span>{row.title}</span>
                     <span className="tabular-nums text-text-tertiary">{row.count}</span>
                   </div>
+                ) : row.kind === "folder" ? (
+                  <DrawerFolderRow
+                    key={row.rowKey}
+                    collapsed={row.collapsed}
+                    count={row.count}
+                    entry={row.entry}
+                    indicator={row.indicator}
+                    rowKey={row.rowKey}
+                    onClose={afterPick}
+                  />
+                ) : row.kind === "group" ? (
+                  <DrawerGroupRow key={row.rowKey} entry={row.entry} guides={row.guides} selected={selectedRow === row.rowKey} onClose={afterPick} />
                 ) : row.kind === "bot" ? (
                   <DrawerBotRow
                     key={row.rowKey}
                     collapsed={row.collapsed}
                     entry={row.entry}
+                    guides={row.guides}
                     hasWorkers={row.hasChildren}
                     pinned={pinnedBots.includes(row.entry.key)}
                     selected={selectedRow === row.rowKey}
@@ -681,7 +868,7 @@ export function MobileDrawer({
   const byPlace = botsStore.use((current) => current)
   const anyWorking = replyingBots(byPlace).some((target) => remotes.some((snapshot) => snapshot.place === target.place))
 
-  useRemoteBotsRefresh(remotes, hostConfigured, open || view === "bots" || view === "tasks" || anyWorking)
+  useRemoteBotsRefresh(remotes, hostConfigured, open || view === "bots" || view === "scheduled" || anyWorking)
   useBackLayer(open && !rail, onClose)
 
   if (rail) {

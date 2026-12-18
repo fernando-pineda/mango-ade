@@ -89,7 +89,6 @@ describe("mobile remote-only filtering", () => {
     expect([...filtered.keys()]).toEqual(["host:1", "host:2"])
     const rows = sidebarRows(filtered.values(), new Set(), new Set())
     expect(rows.map((row) => (row.kind === "section" ? `section:${row.title}:${String(row.count)}` : row.kind === "session" ? `${row.entry.key}@${String(row.depth)}` : `bot:${row.entry.key}`))).toEqual([
-      "section:Working:1",
       "host:1@0",
       "host:2@1",
     ])
@@ -108,7 +107,6 @@ describe("mobile remote-only filtering", () => {
     const filtered = remoteSessions(sessions)
     const rows = sidebarRows(filtered.values(), new Set(), new Set())
     expect(rows.map((row) => (row.kind === "section" ? `section:${row.title}:${String(row.count)}` : row.kind === "session" ? `${row.entry.key}@${String(row.depth)}` : `bot:${row.entry.key}`))).toEqual([
-      "section:Working:1",
       "host:10@0",
       "host:11@1",
     ])

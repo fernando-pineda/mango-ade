@@ -14,8 +14,8 @@ pub use config::{
 };
 pub use jwt::{JWT_TTL_SECS, JwtError, JwtSigner, parse_pkcs8_pem};
 pub use payload::{
-    AgentNotification, ApnsPayload, Aps, ApsAlert, BotPushEvent, BotPushNotification,
-    DEFAULT_PLACE, SilentAps, WidgetReloadPayload,
+    ApnsPayload, Aps, ApsAlert, BotPushEvent, BotPushNotification, DEFAULT_PLACE, SilentAps,
+    WidgetReloadPayload,
 };
 pub use relay::{RELAY_PATH, RelayInitError, RelayPush, RelayReply, RelayStatus};
 pub use service::{DispatchReport, OpenError, PushService};

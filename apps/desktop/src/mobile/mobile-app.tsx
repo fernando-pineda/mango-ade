@@ -4,15 +4,13 @@ import { BotDialogs } from "@/bots/bot-dialogs"
 import { botWorkerStore } from "@/bots/store"
 import { CloseDialog } from "@/dialogs/close-dialog"
 import { BotNotificationToasts } from "@/notifications/bot-toast"
-import { QuickReplyDialog } from "@/notifications/quick-reply-dialog"
-import { quickReplyStore, timelineStore } from "@/notifications/targets"
+import { timelineStore } from "@/notifications/targets"
 import { useSettings } from "@/settings/use-settings"
 import { closeRequestStore } from "@/state/close-confirmation"
 import { newTerminalStore } from "@/state/new-session"
 import { placesStore, type SessionEntry, type SessionKey } from "@/state/places"
 import { viewStore } from "@/state/view"
 import { openSession, workspaceStore } from "@/state/workspace"
-import { TaskDialog } from "@/tasks/task-dialog"
 import { TimelineDialog } from "@/timeline/timeline-dialog"
 
 import { MobileAgentView } from "./mobile-agent-view"
@@ -31,7 +29,7 @@ import {
 } from "./mobile-places"
 import { subscribeForegroundRecovery, subscribeNetworkRecovery } from "./mobile-reconnect"
 import { MobileNewSessionDialog, MobileSettingsScreen, MobileVaultScreen } from "./mobile-screens"
-import { MobileTasksView } from "./mobile-tasks-view"
+import { MobileScheduledView } from "./mobile-scheduled-view"
 import { useStartupBotRestore } from "./mobile-startup"
 import { useLeftEdgeSwipe, useMobileViewportLock } from "./mobile-viewport"
 
@@ -53,7 +51,6 @@ export function MobileApp() {
   const workspaceKey = workspaceStore.use(workspaceSelectedKey)
   const closeOpen = closeRequestStore.use((request) => request !== null)
   const timelineOpen = timelineStore.use((target) => target !== null)
-  const quickReplyOpen = quickReplyStore.use((target) => target !== null)
   const restoring = useStartupBotRestore(places, settings)
   const view = viewStore.use((current) => current)
 
@@ -62,7 +59,7 @@ export function MobileApp() {
   const sessions = useMemo(() => remoteSessions(allSessions), [allSessions])
   const requestedKey = selection !== null && selection.workspaceKey === workspaceKey ? selection.key : workspaceKey
   const activeSession = useMemo(() => resolveActiveMobileSession(sessions, requestedKey), [sessions, requestedKey])
-  const terminalCovered = drawerOpen || newTerminal || workerRequest !== null || closeOpen || timelineOpen || quickReplyOpen
+  const terminalCovered = drawerOpen || newTerminal || workerRequest !== null || closeOpen || timelineOpen
 
   const openDrawer = useCallback(() => {
     if (tablet) setRailOpen((open) => !open)
@@ -136,8 +133,8 @@ export function MobileApp() {
             <Suspense fallback={<div className="flex-1 bg-background-full" />}>
               <MobileBotView restoring={restoring} onOpenDrawer={openDrawer} />
             </Suspense>
-          ) : view === "tasks" ? (
-            <MobileTasksView places={remotes} onOpenDrawer={openDrawer} onSelectSession={selectSession} />
+          ) : view === "scheduled" ? (
+            <MobileScheduledView places={remotes} onOpenDrawer={openDrawer} />
           ) : view === "apps" ? (
             <Suspense fallback={<div className="flex-1 bg-background-full" />}>
               <MobileAppsView places={remotes} onOpenDrawer={openDrawer} />
@@ -165,10 +162,8 @@ export function MobileApp() {
       />
       <CloseDialog />
       <BotDialogs />
-      <TaskDialog />
       <MobileCompatibilityNotice places={remotes} />
       <BotNotificationToasts className="mobile-safe-top fixed inset-x-3 top-2 z-40" />
-      <QuickReplyDialog />
       <TimelineDialog />
     </div>
   )

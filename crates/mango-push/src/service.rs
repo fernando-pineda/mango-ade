@@ -11,7 +11,7 @@ use mango_protocol::push::{Push, PushRequest, PushResponse};
 
 use crate::apns::{ApnsClient, PushType, SendOutcome};
 use crate::config::{ApnsConfig, PushConfig, load_push_config};
-use crate::payload::{AgentNotification, BotPushNotification, WidgetReloadPayload};
+use crate::payload::{BotPushNotification, WidgetReloadPayload};
 use crate::relay::RelayClient;
 use crate::store::{RegisteredDevice, Store, normalize_token};
 
@@ -153,17 +153,6 @@ impl PushService {
         self.0.store.count().unwrap_or(0)
     }
 
-    pub fn notify_agent(&self, notification: AgentNotification) {
-        if !notification.should_notify() || !self.is_configured() {
-            return;
-        }
-        let shared = self.0.clone();
-        let payload = notification.to_apns_payload();
-        tokio::spawn(async move {
-            shared.dispatch(&payload, PushType::Alert).await;
-        });
-    }
-
     pub fn notify_widget_reload(&self, slug: &str) {
         if !self.is_configured() {
             return;
@@ -210,15 +199,6 @@ impl PushService {
         tokio::spawn(async move {
             shared.dispatch(&payload, PushType::Alert).await;
         });
-    }
-
-    pub async fn dispatch_agent(&self, notification: AgentNotification) -> DispatchReport {
-        if !notification.should_notify() {
-            return DispatchReport::default();
-        }
-        self.0
-            .dispatch(&notification.to_apns_payload(), PushType::Alert)
-            .await
     }
 
     pub async fn dispatch_bot(&self, notification: BotPushNotification) -> DispatchReport {

@@ -105,7 +105,7 @@ export function editedMessage(original: MessageDto, text: string, sentAtMs: numb
 }
 
 export function hasMedia(message: Pick<MessageDto, "parts">): boolean {
-  return message.parts.some((part) => part.type !== "text")
+  return message.parts.some((part) => part.type !== "text" && part.type !== "reply")
 }
 
 export const KEPT_BEFORE_COMPACTION = 10
@@ -145,12 +145,6 @@ export function compactionSummary(text: string): { headline: string; summary: st
   if (match === null) return { headline: "Conversation compacted", summary: text.trim() }
   return { headline: match[1] ?? "Conversation compacted", summary: text.slice(match[0].length).trim() }
 }
-
-export const INTERNAL_KINDS: ReadonlySet<NonNullable<MessageDto["kind"]>> = new Set([
-  "agent-report",
-  "bot-message",
-  "scheduled-task",
-])
 
 export function outgoingFrom(text: string, staged: readonly StagedAttachment[]): Outgoing {
   const outgoing: Outgoing = { text, images: [], videos: [], files: [] }

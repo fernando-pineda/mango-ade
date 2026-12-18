@@ -1,10 +1,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use mango_bots::{BotNotification, BotNotificationKind, Host, NewWorker, PeerSender};
+use mango_bots::{BotNotification, Host, NewWorker, PeerSender};
 use mango_protocol::bots::{
-    BlockingPrompt, BotId, BrowserStep, Computer, FlowCommand, ImageFormat, Key, KeysSent,
-    PageRequest, PageToolCall, PeerBot, PromptKind,
+    BlockingPrompt, BotId, BotNotificationKind, BrowserStep, Computer, FlowCommand, ImageFormat,
+    Key, KeysSent, PageRequest, PageToolCall, PeerBot, PromptKind,
 };
 use mango_protocol::session::SessionError;
 use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};

@@ -6,10 +6,8 @@ use mango_client::ClientError;
 use mango_protocol::RequestError;
 use mango_protocol::bots::{Avatar, BotId};
 use mango_protocol::push::{Push, PushEnvironment, PushRequest, PushResponse};
-use mango_protocol::session::{AgentState, ReportedStatus, SessionId};
 use mango_push::{
-    AgentNotification, ApnsConfig, BotPushEvent, BotPushNotification, DEFAULT_PLACE, DEFAULT_TOPIC,
-    PushService,
+    ApnsConfig, BotPushEvent, BotPushNotification, DEFAULT_PLACE, DEFAULT_TOPIC, PushService,
 };
 use support::{MockApnsServer, MockReply, TempDir, start_daemon, verify_bearer_jwt, write_test_p8};
 
@@ -119,21 +117,17 @@ async fn apns_mock_verifies_headers_payloads_and_filtering() {
         }
     );
 
-    // 1. Main agent session transitioning to Waiting -> MUST send push.
-    let report = service
-        .dispatch_agent(AgentNotification {
-            session: SessionId(42),
-            parent: None,
-            name: "builder".to_owned(),
-            cwd: "/home/fernando/mango-ade".to_owned(),
-            status: ReportedStatus {
-                state: AgentState::Waiting,
-                text: Some("Need review on PR #115".to_owned()),
+    let bot_report = service
+        .dispatch_bot(BotPushNotification {
+            bot: BotId(7),
+            bot_name: "Ops Bot".to_owned(),
+            avatar: test_avatar(),
+            event: BotPushEvent::Finished {
+                snippet: Some("Deployment completed cleanly.".to_owned()),
             },
-            mobile_viewing: false,
         })
         .await;
-    assert_eq!(report.delivered, 1);
+    assert_eq!(bot_report.delivered, 1);
 
     let reqs = mock.take_requests();
     assert_eq!(reqs.len(), 1);
@@ -158,99 +152,21 @@ async fn apns_mock_verifies_headers_payloads_and_filtering() {
         "TESTKEY123",
         "TEAM456789",
     );
-    assert_eq!(req.body["aps"]["alert"]["title"], "builder");
+    assert_eq!(req.body["kind"], "bot");
+    assert_eq!(req.body["place"], DEFAULT_PLACE);
+    assert_eq!(req.body["bot"], 7);
+    assert!(req.body.get("session").is_none());
+    assert_eq!(req.body["aps"]["alert"]["title"], "Ops Bot");
     assert_eq!(
         req.body["aps"]["alert"]["body"],
-        "Waiting for you\nNeed review on PR #115"
+        "Deployment completed cleanly."
     );
     assert_eq!(req.body["aps"]["sound"], "default");
     assert_eq!(req.body["aps"]["mutable-content"], 1);
-    assert_eq!(req.body["kind"], "agent");
-    assert_eq!(req.body["place"], DEFAULT_PLACE);
-    assert_eq!(req.body["session"], 42);
-    assert!(req.body.get("bot").is_none());
-    assert!(req.body.get("avatar").is_none());
+    assert_eq!(req.body["bot_name"], "Ops Bot");
+    assert_eq!(req.body["avatar"]["shape"], "heart");
+    assert_eq!(req.body["avatar"]["color"], "#7fa2f5");
 
-    // 2. Child worker session -> MUST NOT trigger push.
-    let child_report = service
-        .dispatch_agent(AgentNotification {
-            session: SessionId(43),
-            parent: Some(SessionId(42)),
-            name: "worker-1".to_owned(),
-            cwd: "/home/fernando/mango-ade".to_owned(),
-            status: ReportedStatus {
-                state: AgentState::Done,
-                text: Some("Finished sub-task".to_owned()),
-            },
-            mobile_viewing: false,
-        })
-        .await;
-    assert_eq!(child_report.delivered, 0);
-    assert!(mock.take_requests().is_empty());
-
-    // 3. Main session actively viewed on mobile -> MUST NOT trigger push.
-    let viewing_report = service
-        .dispatch_agent(AgentNotification {
-            session: SessionId(42),
-            parent: None,
-            name: "builder".to_owned(),
-            cwd: "/home/fernando/mango-ade".to_owned(),
-            status: ReportedStatus {
-                state: AgentState::Done,
-                text: None,
-            },
-            mobile_viewing: true,
-        })
-        .await;
-    assert_eq!(viewing_report.delivered, 0);
-    assert!(mock.take_requests().is_empty());
-
-    // 4. Main session Working -> MUST NOT trigger push.
-    let working_report = service
-        .dispatch_agent(AgentNotification {
-            session: SessionId(42),
-            parent: None,
-            name: "builder".to_owned(),
-            cwd: "/home/fernando/mango-ade".to_owned(),
-            status: ReportedStatus {
-                state: AgentState::Working,
-                text: None,
-            },
-            mobile_viewing: false,
-        })
-        .await;
-    assert_eq!(working_report.delivered, 0);
-    assert!(mock.take_requests().is_empty());
-
-    // 5. Bot completion notification -> MUST send push with kind="bot" and bot id.
-    let bot_report = service
-        .dispatch_bot(BotPushNotification {
-            bot: BotId(7),
-            bot_name: "Ops Bot".to_owned(),
-            avatar: test_avatar(),
-            event: BotPushEvent::Finished {
-                snippet: Some("Deployment completed cleanly.".to_owned()),
-            },
-        })
-        .await;
-    assert_eq!(bot_report.delivered, 1);
-    let bot_reqs = mock.take_requests();
-    assert_eq!(bot_reqs.len(), 1);
-    assert_eq!(bot_reqs[0].body["kind"], "bot");
-    assert_eq!(bot_reqs[0].body["place"], DEFAULT_PLACE);
-    assert_eq!(bot_reqs[0].body["bot"], 7);
-    assert!(bot_reqs[0].body.get("session").is_none());
-    assert_eq!(bot_reqs[0].body["aps"]["alert"]["title"], "Ops Bot");
-    assert_eq!(
-        bot_reqs[0].body["aps"]["alert"]["body"],
-        "Deployment completed cleanly."
-    );
-    assert_eq!(bot_reqs[0].body["aps"]["mutable-content"], 1);
-    assert_eq!(bot_reqs[0].body["bot_name"], "Ops Bot");
-    assert_eq!(bot_reqs[0].body["avatar"]["shape"], "heart");
-    assert_eq!(bot_reqs[0].body["avatar"]["color"], "#7fa2f5");
-
-    // 6. Bot failure notification.
     service
         .dispatch_bot(BotPushNotification {
             bot: BotId(7),
@@ -365,7 +281,7 @@ async fn auto_prunes_tokens_on_410_gone_and_400_bad_device_token_only() {
 }
 
 #[tokio::test]
-async fn notify_agent_dispatches_non_blocking_in_background() {
+async fn notify_bot_dispatches_non_blocking_in_background() {
     let dir = TempDir::new("nonblocking");
     let mock = MockApnsServer::start().await;
     let (key_path, _) = write_test_p8(dir.path());
@@ -393,16 +309,13 @@ async fn notify_agent_dispatches_non_blocking_in_background() {
         .await
         .unwrap();
 
-    service.notify_agent(AgentNotification {
-        session: SessionId(99),
-        parent: None,
-        name: "release".to_owned(),
-        cwd: "/home/fernando/mango-ade".to_owned(),
-        status: ReportedStatus {
-            state: AgentState::Done,
-            text: None,
+    service.notify_bot(BotPushNotification {
+        bot: BotId(99),
+        bot_name: "release".to_owned(),
+        avatar: test_avatar(),
+        event: BotPushEvent::Finished {
+            snippet: Some("Shipped".to_owned()),
         },
-        mobile_viewing: false,
     });
 
     let mut received = Vec::new();
@@ -414,10 +327,10 @@ async fn notify_agent_dispatches_non_blocking_in_background() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(received.len(), 1);
-    assert_eq!(received[0].body["kind"], "agent");
-    assert_eq!(received[0].body["session"], 99);
+    assert_eq!(received[0].body["kind"], "bot");
+    assert_eq!(received[0].body["bot"], 99);
     assert_eq!(received[0].body["aps"]["alert"]["title"], "release");
-    assert_eq!(received[0].body["aps"]["alert"]["body"], "Done\nmango-ade");
+    assert_eq!(received[0].body["aps"]["alert"]["body"], "Shipped");
 
     let _ = stop.send(());
     let _ = task.await;

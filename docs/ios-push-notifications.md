@@ -2,9 +2,11 @@
 
 The Mango daemon can deliver Apple Push Notification service (APNs) alerts over HTTP/2 so the iOS app receives notifications even when backgrounded or closed.
 
-Push notifications are sent for:
-- Main agent sessions (`parent == None`) transitioning to `Waiting` or `Done` (skipped when actively viewed on mobile).
-- Bot replies to the owner: completion or failure of a turn that answers an owner message, and incoming bot calls. Worker reports (`mango report`), waiting-worker alerts, peer-bot messages and the bot turns they trigger never notify.
+Push notifications are sent only when a persistent agent finishes a turn and answers the owner:
+- A turn that answers an owner message (completion or failure).
+- A turn that wakes up on a worker report (`mango report`) or a scheduled task and ends with a non-empty reply to the owner.
+
+A waiting-worker alert counts as a worker report: the agent's reply to it notifies, the alert itself never does. Terminal sessions and workers never notify when they wait or finish. Peer-agent messages and the turns they trigger, stopped or discarded turns, and turns without a reply never notify. The desktop and mobile app toasts and OS notifications come from the same daemon decision.
 
 Each alert is titled with the agent's name. Bot alerts also carry `bot_name`, `place`, `bot` and `avatar` (`{ shape, color, eyes }`) next to `aps`, with `mutable-content: 1`, so the Notification Service Extension can draw the agent's paper avatar.
 

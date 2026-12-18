@@ -4,6 +4,8 @@ import { botTasks, type ScheduledTask } from "@/bots/scheduled-tasks"
 import type { PlaceId } from "@/lib/ipc"
 import { createStore } from "@/lib/store"
 
+import type { AgentFilter } from "./placed"
+
 export const SCHEDULED_INTERVAL_MS = 15_000
 
 export type PlaceScheduled = { tasks: readonly ScheduledTask[]; error: string | null; loaded: boolean }
@@ -11,6 +13,8 @@ export type PlaceScheduled = { tasks: readonly ScheduledTask[]; error: string | 
 const EMPTY: PlaceScheduled = { tasks: [], error: null, loaded: false }
 
 export const scheduledStore = createStore<ReadonlyMap<PlaceId, PlaceScheduled>>(new Map())
+
+export const scheduledFilterStore = createStore<AgentFilter>("all")
 
 const generations = new Map<PlaceId, number>()
 

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import { toText } from "@/components/base/token-input/token-input"
 
-import { agentMentionCodec, agentSuggestions, hasMentions, mentionAvatar, mentionLabels, mentionTarget, parseMentions } from "./agent-mentions"
+import { agentMentionCodec, agentSuggestions, groupSuggestions, hasMentions, mentionAvatar, mentionLabels, mentionTarget, parseMentions, suggestionToken } from "./agent-mentions"
 import type { PeerBot } from "./ipc"
 
 function peer(place: string, bot: number, name: string, local: boolean, color = "#22c55e"): PeerBot {
@@ -61,5 +61,52 @@ describe("agent suggestions", () => {
     expect(mentionAvatar(peers, "MacBook:2")).toEqual({ shape: "star", color: "#f97316" })
     expect(mentionAvatar(peers, "macbook:9")).toBeNull()
     expect(mentionAvatar(undefined, "macbook:2")).toBeNull()
+  })
+})
+
+describe("group mention suggestions", () => {
+  it("offers only the group's members on this machine, in member order", () => {
+    const peers = [peer("studio", 1, "Ada", true), peer("studio", 2, "Bob", true), peer("studio", 3, "Cy", true), peer("laptop", 2, "Bob", false)]
+    expect(groupSuggestions(peers, [3, 1]).map((item) => [item.id, item.label])).toEqual([
+      ["studio:3", "Cy"],
+      ["studio:1", "Ada"],
+    ])
+    expect(groupSuggestions(peers, [9])).toEqual([])
+  })
+})
+
+describe("group mentions", () => {
+  const star = { shape: "star", color: "#22c55e" }
+
+  it("parses [@Name](group:place:id) as a group mention next to agent mentions", () => {
+    const text = "post to [@Launch](group:mac:4) and ask [@Mac](agent:mac:3)"
+    expect(parseMentions(text)).toEqual(["post to ", { label: "Launch", target: "mac:4", kind: "group" }, " and ask ", { label: "Mac", target: "mac:3" }])
+    expect(mentionLabels(text)).toBe("post to @Launch and ask @Mac")
+    expect(hasMentions("[@Launch](group:mac:4)")).toBe(true)
+  })
+
+  it("writes a picked group as a group token and reads it back as an atomic token", () => {
+    const text = toText([{ type: "group", value: "mac:4", label: "Launch [eu]" }], agentMentionCodec)
+    expect(text).toBe("[@Launch \\[eu\\]](group:mac:4)")
+    expect(agentMentionCodec.parse(text)).toMatchObject([{ type: "group", value: "mac:4", label: "Launch [eu]" }])
+    expect(parseMentions("[@](group:mac:4) [@x](group:)")).toEqual(["[@](group:mac:4) [@x](group:)"])
+  })
+
+  it("suggests the groups of the place after the agents, each with its member avatars", () => {
+    const peers = [peer("mac", 1, "Ada", true), peer("mac", 2, "Bob", true)]
+    const suggestions = agentSuggestions(peers, 1, [{ place: "mac", id: 4, name: "Launch", avatars: [star, star] }])
+    expect(suggestions.map((item) => [item.id, item.label, item.description, item.group?.length])).toEqual([
+      ["mac:2", "Bob", undefined, undefined],
+      ["group:mac:4", "Launch", "Group", 2],
+    ])
+    expect(suggestions.map(suggestionToken)).toEqual([
+      { type: "agent", value: "mac:2", label: "Bob" },
+      { type: "group", value: "mac:4", label: "Launch" },
+    ])
+  })
+
+  it("keeps a group chat composer to the agents of that group", () => {
+    const peers = [peer("mac", 1, "Ada", true), peer("mac", 2, "Bob", true)]
+    expect(groupSuggestions(peers, [2]).map((item) => item.id)).toEqual(["mac:2"])
   })
 })

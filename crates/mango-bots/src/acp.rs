@@ -32,6 +32,27 @@ const MANGO_TOOL_PREFIXES: &[&str] = &[
     "mango.",
 ];
 const MANGO_TOOLS: &[&str] = &[
+    "app_list",
+    "app_get",
+    "app_create",
+    "app_update",
+    "app_backend_call",
+    "app_backend_restart",
+    "app_delete",
+    "widget_list",
+    "widget_get",
+    "widget_create",
+    "widget_update",
+    "widget_set_data",
+    "widget_delete",
+    "design_list_journeys",
+    "design_get_journey",
+    "design_create_journey",
+    "design_update_journey",
+    "design_delete_journey",
+    "design_list_comments",
+    "design_reply_comment",
+    "design_resolve_comment",
     "agents",
     "create_agent",
     "prompt_agent",
@@ -68,6 +89,8 @@ pub(crate) enum AcpError {
     Spawn { program: String, reason: String },
     #[error("the agent stopped{0}")]
     Stopped(String),
+    #[error("the agent ended the turn early: {0}")]
+    EndedEarly(&'static str),
     #[error("the agent refused {method}: {message}")]
     Refused {
         method: String,
@@ -496,20 +519,34 @@ fn tool_approval<'a>(
         return None;
     }
     let options = params["options"].as_array()?;
-    let pick = |wanted: &str| {
+    let pick = |wanted: fn(&str) -> bool| {
         options.iter().find_map(|option| {
-            (option["kind"].as_str() == Some(wanted))
-                .then(|| {
-                    option["optionId"]
-                        .as_str()
-                        .or_else(|| option["id"].as_str())
-                })
-                .flatten()
+            let kind = option["kind"]
+                .as_str()?
+                .trim()
+                .to_ascii_lowercase()
+                .replace(['-', ' '], "_");
+            wanted(&kind).then(|| {
+                option["optionId"]
+                    .as_str()
+                    .or_else(|| option["id"].as_str())
+            })?
         })
     };
-    pick("allow_once")
-        .or_else(|| pick("allow_always"))
-        .or_else(|| pick("allow"))
+    pick(|kind| kind == "allow_once")
+        .or_else(|| pick(|kind| kind == "allow_always"))
+        .or_else(|| pick(|kind| kind.starts_with("allow")))
+}
+
+pub(crate) fn premature_stop(result: &Value) -> Option<AcpError> {
+    match result["stopReason"].as_str()? {
+        "refusal" => Some(AcpError::EndedEarly("the model refused to continue")),
+        "max_turn_requests" => Some(AcpError::EndedEarly(
+            "it reached its limit of model requests for one turn",
+        )),
+        "cancelled" => Some(AcpError::EndedEarly("it cancelled the turn on its own")),
+        _ => None,
+    }
 }
 
 pub(crate) fn is_mango_tool_update(update: &Value) -> bool {
@@ -593,7 +630,7 @@ fn matches_mango_tool_name(name: &str) -> bool {
             MANGO_TOOLS.contains(&tool)
                 || crate::knowledge::KNOWLEDGE_TOOLS.contains(&tool)
                 || crate::schedule::SCHEDULE_TOOLS.contains(&tool)
-                || crate::service::WORK_TASK_TOOLS.contains(&tool)
+                || crate::service::GROUP_TOOLS.contains(&tool)
                 || crate::custom_ui::TOOLS.contains(&tool)
         })
     })
@@ -920,7 +957,7 @@ mod tests {
 
         for tool in crate::knowledge::KNOWLEDGE_TOOLS
             .iter()
-            .chain(crate::service::WORK_TASK_TOOLS)
+            .chain(crate::service::GROUP_TOOLS)
             .chain(crate::custom_ui::TOOLS)
         {
             let reply = answer(
@@ -984,5 +1021,102 @@ mod tests {
             spoofed_title_execute["result"]["outcome"]["outcome"],
             "cancelled"
         );
+    }
+
+    fn permission_options(kinds: &[&str]) -> Value {
+        json!({
+            "toolCall": { "toolCallId": "call", "name": "Bash", "kind": "execute" },
+            "options": kinds
+                .iter()
+                .map(|kind| json!({ "optionId": format!("opt-{kind}"), "kind": kind }))
+                .collect::<Vec<_>>(),
+        })
+    }
+
+    #[test]
+    fn an_unrestricted_bot_approves_allow_options_with_casing_or_prefix_variants() {
+        let empty = HashMap::new();
+        for (kinds, expected) in [
+            (vec!["reject_once", "allow_once"], "opt-allow_once"),
+            (vec!["ALLOW_ONCE", "REJECT_ONCE"], "opt-ALLOW_ONCE"),
+            (vec!["allow-once", "reject-once"], "opt-allow-once"),
+            (vec!["reject_always", "Allow_Always"], "opt-Allow_Always"),
+            (vec!["allow_always", "allow_once"], "opt-allow_once"),
+            (vec!["allow_session", "deny"], "opt-allow_session"),
+            (vec!["allow"], "opt-allow"),
+        ] {
+            assert_eq!(
+                tool_approval(&permission_options(&kinds), &empty, false),
+                Some(expected),
+                "{kinds:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn reject_and_deny_options_are_never_approved() {
+        let empty = HashMap::new();
+        for kinds in [
+            vec!["reject_once", "reject_always"],
+            vec!["deny", "denied_once"],
+            vec!["disallow"],
+            vec!["cancel"],
+            vec![],
+        ] {
+            assert_eq!(
+                tool_approval(&permission_options(&kinds), &empty, false),
+                None,
+                "{kinds:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn app_widget_and_design_tools_are_approved_for_restricted_bots_under_every_prefix() {
+        let empty = HashMap::new();
+        for tool in [
+            "app_create",
+            "app_backend_call",
+            "widget_set_data",
+            "design_create_journey",
+        ] {
+            for prefix in MANGO_TOOL_PREFIXES {
+                let params = json!({
+                    "toolCall": { "toolCallId": "call", "name": format!("{prefix}{tool}"), "kind": "other" },
+                    "options": [{ "optionId": "yes", "kind": "allow_once" }],
+                });
+                assert_eq!(
+                    tool_approval(&params, &empty, true),
+                    Some("yes"),
+                    "{prefix}{tool}"
+                );
+            }
+        }
+        let other = json!({
+            "toolCall": { "toolCallId": "call", "name": "mcp__other__app_create", "kind": "other" },
+            "options": [{ "optionId": "yes", "kind": "allow_once" }],
+        });
+        assert_eq!(tool_approval(&other, &empty, true), None);
+    }
+
+    #[test]
+    fn premature_stop_reasons_become_errors_and_normal_endings_do_not() {
+        for (reason, expected) in [
+            ("refusal", "the model refused to continue"),
+            ("max_turn_requests", "limit of model requests"),
+            ("cancelled", "cancelled the turn on its own"),
+        ] {
+            let error = premature_stop(&json!({ "stopReason": reason })).unwrap();
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+        for result in [
+            json!({ "stopReason": "end_turn" }),
+            json!({ "stopReason": "max_tokens" }),
+            json!({ "stopReason": "something_new" }),
+            json!({}),
+            Value::Null,
+        ] {
+            assert!(premature_stop(&result).is_none(), "{result}");
+        }
     }
 }

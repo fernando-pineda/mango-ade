@@ -11,6 +11,7 @@ import {
   RiPaletteLine,
   RiSparkling2Line,
   RiStackLine,
+  RiVoiceprintLine,
   type RemixiconComponentType,
 } from "@remixicon/react"
 
@@ -30,6 +31,7 @@ import { SkillSection } from "./skill-section"
 import { UpdatesSection } from "./updates-section"
 import { UsageSection } from "./usage-section"
 import { useSettings } from "./use-settings"
+import { VoiceSection } from "./voice-section"
 
 type Entry = { id: SettingsSection; title: string; icon: RemixiconComponentType }
 
@@ -48,6 +50,7 @@ const GROUPS: readonly { label: string; items: readonly Entry[] }[] = [
     items: [
       { id: "machines", title: "Machines", icon: RiCpuLine },
       { id: "providers", title: "Providers", icon: RiStackLine },
+      { id: "voice", title: "Voice Mode", icon: RiVoiceprintLine },
     ],
   },
   {
@@ -87,6 +90,8 @@ function SectionBody({ section, settings, reload }: { section: SettingsSection; 
       return <ModsSection />
     case "live-control":
       return <LiveControlSection />
+    case "voice":
+      return <VoiceSection />
   }
 }
 

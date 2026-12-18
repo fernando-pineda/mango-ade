@@ -8,6 +8,7 @@ vi.mock("@/bots/ipc", () => ({
   botTerminal: vi.fn(),
   clearBot: vi.fn(),
   listBots: vi.fn(),
+  botOrganization: vi.fn(() => Promise.resolve({ folders: [], groups: [] })),
   botProviders: vi.fn(),
   checkBotProviders: vi.fn(),
   deleteBot: vi.fn(),
@@ -192,6 +193,7 @@ function createDomHarness() {
     },
     HTMLIFrameElement: function HTMLIFrameElement() {},
     HTMLElement: MockHTMLElement,
+    Element: MockHTMLElement,
     addEventListener(type: string, fn: (event: Record<string, unknown>) => void) {
       const set = windowListeners.get(type) ?? new Set()
       set.add(fn)
@@ -370,6 +372,7 @@ function createDomHarness() {
   vi.stubGlobal("document", doc)
   vi.stubGlobal("navigator", navState)
   vi.stubGlobal("HTMLElement", MockHTMLElement)
+  vi.stubGlobal("Element", MockHTMLElement)
   vi.stubGlobal("SVGElement", MockSVGElement)
   vi.stubGlobal("IntersectionObserver", MockIntersectionObserver)
   vi.stubGlobal("MutationObserver", MockMutationObserver)
@@ -564,8 +567,8 @@ describe("mobile offline resilience", () => {
         await flush()
       })
 
-      await press(tab("tasks"))
-      expect(viewStore.get()).toBe("tasks")
+      await press(tab("scheduled"))
+      expect(viewStore.get()).toBe("scheduled")
       await press(tab("agents"))
       expect(viewStore.get()).toBe("bots")
       expect(shownBotStore.get()).toEqual({ place: "host", bot: HOST_BOT.id })
