@@ -24,12 +24,27 @@ enum SpeechFilter {
             .replacingOccurrences(of: "\\[[^\\]]*\\]|\\([^)]*\\)|\\*[^*]*\\*|♪", with: " ", options: .regularExpression)
             .split(whereSeparator: \.isWhitespace)
             .joined(separator: " ")
-        let words = normalized(stripped).split(separator: " ").map(String.init)
-        guard !words.isEmpty,
-              !hallucinations.contains(words.joined(separator: " ")),
-              !words.allSatisfy({ fillers.contains($0) || connectives.contains($0) })
-        else { return "" }
-        return deduplicated(stripped)
+        let said = sentences(stripped).reversed().drop(while: hallucinated).reversed().joined(separator: " ")
+        let words = normalized(said).split(separator: " ").map(String.init)
+        guard !words.isEmpty, !words.allSatisfy({ fillers.contains($0) || connectives.contains($0) }) else { return "" }
+        return deduplicated(respelled(said))
+    }
+
+    private static func sentences(_ text: String) -> [String] {
+        text.replacingOccurrences(of: "([.!?…]+)\\s+", with: "$1\n", options: .regularExpression)
+            .split(separator: "\n")
+            .map(String.init)
+    }
+
+    private static func hallucinated(_ sentence: String) -> Bool {
+        sentence.split(whereSeparator: { ".,;!?…¡¿".contains($0) })
+            .map { normalized(String($0)) }
+            .filter { !$0.isEmpty }
+            .allSatisfy(hallucinations.contains)
+    }
+
+    private static func respelled(_ text: String) -> String {
+        text.replacingOccurrences(of: "^([¡¿]?)sierra\\b", with: "$1Cierra", options: [.regularExpression, .caseInsensitive])
     }
 
     private static func deduplicated(_ text: String) -> String {

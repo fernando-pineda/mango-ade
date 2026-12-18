@@ -6,7 +6,11 @@ import WhisperKit
 private let sampleRate = 16_000.0
 private let whisperEngine = "whisper_large_v3_turbo"
 private let whisperVariant = "large-v3-v20240930_turbo_632MB"
-private let partialInterval = 0.7
+private let firstPartial = Int(sampleRate * 1.5)
+private let partialInterval = Int(sampleRate)
+private let prerollLength = Int(sampleRate * 0.3)
+private let longestUtterance = Int(sampleRate * 25)
+private let confidence: Float = -0.3
 
 final class Voice: @unchecked Sendable {
     private var engine = AVAudioEngine()
@@ -15,23 +19,24 @@ final class Voice: @unchecked Sendable {
     private var locale: Locale = .current
     private var language: String?
     private var thresholdDb: Float = -45
-    private var silenceMs = 650
+    private var endpointing = Endpointing(silenceMs: 650)
     private var speaking = false
-    private var lastVoice = Date.distantPast
+    private var announced = false
     private var lastLevel = Date.distantPast
-    private var lastPartial = Date.distantPast
     private var samples: [Float] = []
+    private var preroll: [Float] = []
+    private var spoken = 0
+    private var transcribed = 0
+    private var hearing: Hearing?
+    private var words = ""
     private var converter: AVAudioConverter?
     private var inflight: Task<Void, Never>?
     private var generation = 0
-    private var finalSent = false
-    private var partials: [Int: String] = [:]
     private var lastSynthesis = Date.distantPast
     private var whisper: WhisperKit?
     private var noise = NoiseFloor()
     private var voicedSamples = 0
     private var confirmed: Set<Int> = []
-    private var accepted: Set<Int> = []
     private var vad: VadManager?
     private var vadState = VadStreamState.initial()
     private var vadPending: [Float] = []
@@ -125,7 +130,7 @@ final class Voice: @unchecked Sendable {
 
     func delete() async {
         downloadTask?.cancel()
-        if running { await stop() }
+        stop()
         whisper = nil
         removeFiles()
         status("not_downloaded")
@@ -153,15 +158,9 @@ final class Voice: @unchecked Sendable {
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
             throw HelperFailure.permission("microphone")
         }
-        locale = identifier.map(Locale.init(identifier:)) ?? .current
-        language = identifier.flatMap { Locale(identifier: $0).language.languageCode?.identifier }
-        self.thresholdDb = thresholdDb
-        self.silenceMs = silenceMs
-        guard ready else { throw HelperFailure.message("Download the Whisper model in Settings first") }
-        try await loadWhisper()
-        await loadVad()
+        try await prepare(locale: identifier, thresholdDb: thresholdDb, silenceMs: silenceMs)
         if running && microphone == self.microphone { return }
-        if running { await stop() }
+        stop()
         self.engine = AVAudioEngine()
         let input = self.engine.inputNode
         if !microphone.isEmpty, var device = Microphones.device(uid: microphone) {
@@ -182,12 +181,22 @@ final class Voice: @unchecked Sendable {
         VoiceLog.note("listening language=\(language ?? "auto") threshold=\(VoiceLog.level(thresholdDb)) dB silence=\(silenceMs) ms vad=\(vad == nil ? "off" : "on")")
     }
 
-    func stop() async {
+    func prepare(locale identifier: String?, thresholdDb: Float, silenceMs: Int) async throws {
+        locale = identifier.map(Locale.init(identifier:)) ?? .current
+        language = identifier.flatMap { Locale(identifier: $0).language.languageCode?.identifier }
+        self.thresholdDb = thresholdDb
+        endpointing = Endpointing(silenceMs: silenceMs)
+        guard ready else { throw HelperFailure.message("Download the Whisper model in Settings first") }
+        try await loadWhisper()
+        await loadVad()
+    }
+
+    func stop() {
         guard running else { return }
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         running = false
-        await finishUtterance()
+        speaking = false
     }
 
     func speak(_ text: String) {
@@ -198,7 +207,7 @@ final class Voice: @unchecked Sendable {
         synthesizer.speak(utterance)
     }
 
-    private func receive(_ buffer: AVAudioPCMBuffer) {
+    func receive(_ buffer: AVAudioPCMBuffer) {
         guard let channel = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
         var sum: Float = 0
         for index in 0..<Int(buffer.frameLength) { sum += channel[index] * channel[index] }
@@ -244,35 +253,67 @@ final class Voice: @unchecked Sendable {
         let voiced = db > noise.threshold(minimum: thresholdDb)
         if !voiced && !speaking { noise.observe(db) }
         score(mono)
-        if voiced {
-            lastVoice = now
-            if !speaking {
-                speaking = true
-                generation += 1
-                finalSent = false
-                voicedSamples = 0
-                confirmed = confirmed.filter { $0 >= generation - 1 }
-                accepted = accepted.filter { $0 >= generation - 1 }
-                partials = partials.filter { $0.key >= generation - 1 }
-                samples.removeAll()
-                VoiceLog.note("utterance \(generation) began at \(VoiceLog.level(db)) dB (threshold \(VoiceLog.level(noise.threshold(minimum: thresholdDb))) dB)")
-            }
-            voicedSamples += mono.count
+        if voiced && !speaking { begin(level: db) }
+        guard speaking else {
+            remember(mono)
+            return
         }
-        guard speaking else { return }
         samples.append(contentsOf: mono)
-        if isSpeech(generation), now.timeIntervalSince(lastPartial) > partialInterval {
-            lastPartial = now
-            transcribe(final: false)
+        if voiced {
+            voicedSamples += mono.count
+            spoken = samples.count
         }
-        if now.timeIntervalSince(lastVoice) * 1000 > Double(silenceMs) {
-            Task { @MainActor in await finishUtterance() }
+        advance()
+    }
+
+    private func remember(_ mono: [Float]) {
+        preroll.append(contentsOf: mono)
+        if preroll.count > prerollLength { preroll.removeFirst(preroll.count - prerollLength) }
+    }
+
+    private func begin(level db: Float) {
+        speaking = true
+        announced = false
+        generation += 1
+        voicedSamples = 0
+        confirmed = confirmed.filter { $0 >= generation - 1 }
+        samples = preroll
+        preroll.removeAll()
+        spoken = samples.count
+        transcribed = 0
+        hearing = nil
+        words = ""
+        VoiceLog.note("utterance \(generation) began at \(VoiceLog.level(db)) dB (threshold \(VoiceLog.level(noise.threshold(minimum: thresholdDb))) dB)")
+    }
+
+    private func advance() {
+        guard speaking else { return }
+        let silence = (samples.count - spoken) * 1000 / Int(sampleRate)
+        if samples.count >= longestUtterance {
+            finish(words)
+            return
+        }
+        guard isSpeech(generation) else {
+            if silence >= endpointing.silenceMs { finish("") }
+            return
+        }
+        if !announced {
+            announced = true
+            Wire.shared.event("speech", ["kind": "began"])
+        }
+        switch endpointing.decide(silenceMs: silence, spoken: spoken, hearing: hearing, busy: inflight != nil) {
+        case .finish(let text):
+            finish(text)
+        case .transcribe:
+            transcribe()
+        case .listen:
+            if silence == 0, samples.count >= firstPartial, samples.count - transcribed >= partialInterval { transcribe() }
         }
     }
 
     private func isSpeech(_ utterance: Int) -> Bool {
-        let heard = Double(voicedSamples) / sampleRate
-        return heard >= 0.25 && (confirmed.contains(utterance) || (vad == nil && heard >= 0.4))
+        let voiced = Double(voicedSamples) / sampleRate
+        return voiced >= 0.25 && (confirmed.contains(utterance) || (vad == nil && voiced >= 0.4))
     }
 
     private func score(_ mono: [Float]) {
@@ -298,67 +339,55 @@ final class Voice: @unchecked Sendable {
         vadPending.removeAll()
     }
 
-    private func deliver(_ text: String, final: Bool, utterance: Int) {
-        let cleaned = SpeechFilter.clean(text)
-        guard !cleaned.isEmpty else { return }
-        if final {
-            guard accepted.contains(utterance) else { return }
-            Wire.shared.event("speech", ["kind": "final", "text": cleaned])
-        } else if utterance == generation, !finalSent, isSpeech(utterance) {
-            Wire.shared.event("speech", ["kind": "partial", "text": cleaned])
-        }
-    }
-
-    private func finishUtterance() async {
+    private func finish(_ text: String) {
         guard speaking else { return }
         speaking = false
-        await vadTask?.value
-        if isSpeech(generation) { accepted.insert(generation) }
-        VoiceLog.note("utterance \(generation) ended: heard \(VoiceLog.seconds(voicedSamples)) s of \(VoiceLog.seconds(samples.count)) s, vad confirmed=\(confirmed.contains(generation) ? "yes" : "no"), accepted=\(accepted.contains(generation) ? "yes" : "no")")
-        guard isSpeech(generation) else { return }
-        transcribe(final: true)
+        let accepted = isSpeech(generation)
+        let request = text.isEmpty ? words : text
+        let silence = (samples.count - spoken) * 1000 / Int(sampleRate)
+        VoiceLog.note("utterance \(generation) ended after \(silence) ms of silence: heard \(VoiceLog.seconds(voicedSamples)) s of \(VoiceLog.seconds(samples.count)) s, vad confirmed=\(confirmed.contains(generation) ? "yes" : "no"), accepted=\(accepted ? "yes" : "no"), \(request.count) chars")
+        guard accepted, !request.isEmpty else { return }
+        Wire.shared.event("speech", ["kind": "final", "text": request])
     }
 
-    private func transcribe(final: Bool) {
-        if inflight != nil && !final { return }
+    private func hear(_ result: Hearing) {
+        hearing = result
+        let fresh = !result.text.isEmpty && result.text != words
+        if fresh { words = result.text }
+        advance()
+        if speaking, fresh { Wire.shared.event("speech", ["kind": "partial", "text": result.text]) }
+    }
+
+    private func transcribe() {
+        guard inflight == nil else { return }
         let audio = samples
-        let language = language
         let utterance = generation
-        let previous = inflight
-        let task = Task { @MainActor [weak self] in
-            await previous?.value
+        transcribed = audio.count
+        inflight = Task { @MainActor [weak self] in
             guard let self else { return }
-            var text = ""
-            var failed = false
             let began = Date()
-            if audio.count > Int(sampleRate * 0.3), let whisper {
-                do {
-                    let options = DecodingOptions(
-                        language: language, temperatureFallbackCount: 2, detectLanguage: language == nil,
-                        withoutTimestamps: true, suppressBlank: true
-                    )
-                    text = try await whisper.transcribe(audioArray: audio, decodeOptions: options).map(\.text).joined(separator: " ")
-                } catch {
-                    failed = true
-                    Wire.shared.event("error", ["message": "Transcription failed: \(error.localizedDescription)"])
-                }
-            }
-            let trimmed = SpeechFilter.clean(text)
-            VoiceLog.note("\(final ? "final" : "partial") transcript for utterance \(utterance): \(trimmed.count) chars from \(VoiceLog.seconds(audio.count)) s in \(Int(Date().timeIntervalSince(began) * 1000)) ms")
-            if final {
-                let result = failed || trimmed.isEmpty ? self.partials[utterance] ?? "" : trimmed
-                self.partials[utterance] = nil
-                self.deliver(result, final: true, utterance: utterance)
-            } else if utterance == self.generation, !self.finalSent, !failed, !trimmed.isEmpty {
-                self.partials[utterance] = trimmed
-                self.deliver(trimmed, final: false, utterance: utterance)
-            }
+            let result = await self.recognize(audio)
+            self.inflight = nil
+            VoiceLog.note("\(result.sure ? "sure" : "doubtful") transcript for utterance \(utterance): \(result.text.count) chars from \(VoiceLog.seconds(audio.count)) s in \(Int(Date().timeIntervalSince(began) * 1000)) ms")
+            guard utterance == self.generation, self.speaking else { return }
+            self.hear(result)
         }
-        inflight = task
-        if final { finalSent = true }
-        Task { @MainActor [weak self] in
-            await task.value
-            if self?.inflight == task { self?.inflight = nil }
+    }
+
+    private func recognize(_ audio: [Float]) async -> Hearing {
+        guard let whisper else { return Hearing(covered: audio.count, text: "", sure: false) }
+        let options = DecodingOptions(
+            language: language, temperatureFallbackCount: 2, detectLanguage: language == nil,
+            withoutTimestamps: true, windowClipTime: 0, suppressBlank: true
+        )
+        do {
+            let results = try await whisper.transcribe(audioArray: audio, decodeOptions: options)
+            let sure = results.flatMap(\.segments).allSatisfy { $0.temperature == 0 && $0.avgLogprob >= confidence }
+            let text = SpeechFilter.clean(results.map(\.text).joined(separator: " "))
+            return Hearing(covered: audio.count, text: text, sure: sure)
+        } catch {
+            Wire.shared.event("error", ["message": "Transcription failed: \(error.localizedDescription)"])
+            return Hearing(covered: audio.count, text: "", sure: false)
         }
     }
 }

@@ -95,7 +95,7 @@ func handle(_ request: JSON) async throws -> Any? {
                 microphone: request.string("microphone") ?? ""
             )
         } else {
-            await voice.stop()
+            voice.stop()
         }
         return nil
     case "microphones":
@@ -117,7 +117,7 @@ func handle(_ request: JSON) async throws -> Any? {
     case "shutdown":
         overlay.apply(["op": "hide"])
         await capture.stop()
-        await voice.stop()
+        voice.stop()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { exit(0) }
         return nil
     default:
