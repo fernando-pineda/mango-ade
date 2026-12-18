@@ -20,8 +20,8 @@ pub use peers::{ConfiguredPeer, local_hostname, read_configured_peers, read_loca
 pub use provider_error::{is_transient_provider_error, sanitize_provider_error};
 pub use runners::{Runners, exec_agent};
 pub use service::{
-    BotNotification, BotNotificationKind, BotsConfig, BotsService, DEFAULT_COMPACT_AFTER,
-    DEFAULT_COMPACT_MIN_MESSAGES, DEFAULT_MAX_WORKERS, DEFAULT_SIDE_REPLY_TIMEOUT,
-    DEFAULT_TURN_IDLE_TIMEOUT, Host, NewWorker, OpenError, PeerSender, read_compact_after,
-    read_max_workers, read_side_reply_timeout, read_turn_idle_timeout,
+    BotNotification, BotsConfig, BotsService, DEFAULT_COMPACT_AFTER, DEFAULT_COMPACT_MIN_MESSAGES,
+    DEFAULT_MAX_WORKERS, DEFAULT_SIDE_REPLY_TIMEOUT, DEFAULT_TURN_IDLE_TIMEOUT, Host, NewWorker,
+    OpenError, PeerSender, read_compact_after, read_max_workers, read_side_reply_timeout,
+    read_turn_idle_timeout,
 };

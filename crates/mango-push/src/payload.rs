@@ -1,5 +1,4 @@
 use mango_protocol::bots::{Avatar, BotId};
-use mango_protocol::session::{AgentState, ReportedStatus, SessionId};
 use serde::Serialize;
 
 pub const DEFAULT_PLACE: &str = "host";
@@ -65,59 +64,6 @@ impl WidgetReloadPayload {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentNotification {
-    pub session: SessionId,
-    pub parent: Option<SessionId>,
-    pub name: String,
-    pub cwd: String,
-    pub status: ReportedStatus,
-    pub mobile_viewing: bool,
-}
-
-impl AgentNotification {
-    pub fn should_notify(&self) -> bool {
-        self.parent.is_none()
-            && !self.mobile_viewing
-            && matches!(self.status.state, AgentState::Waiting | AgentState::Done)
-    }
-
-    pub fn to_apns_payload(&self) -> ApnsPayload {
-        let name = trimmed_or(&self.name, "Agent");
-        let headline = match self.status.state {
-            AgentState::Waiting => "Waiting for you",
-            AgentState::Done => "Done",
-            AgentState::Working => "Working",
-        };
-        let detail = self
-            .status
-            .text
-            .as_deref()
-            .and_then(compact_snippet)
-            .or_else(|| directory_label(&self.cwd, name));
-        let body = match detail {
-            Some(detail) => format!("{headline}\n{detail}"),
-            None => headline.to_owned(),
-        };
-        ApnsPayload {
-            aps: Aps {
-                alert: ApsAlert {
-                    title: name.to_owned(),
-                    body,
-                },
-                sound: "default",
-                mutable_content: 1,
-            },
-            kind: "agent",
-            place: DEFAULT_PLACE.to_owned(),
-            session: Some(self.session.0),
-            bot: None,
-            bot_name: None,
-            avatar: None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BotPushEvent {
     Finished { snippet: Option<String> },
     Failed { error: String },
@@ -133,7 +79,7 @@ pub struct BotPushNotification {
 
 impl BotPushNotification {
     pub fn to_apns_payload(&self) -> ApnsPayload {
-        let fallback = format!("Bot #{}", self.bot.0);
+        let fallback = format!("Agent #{}", self.bot.0);
         let name = trimmed_or(&self.bot_name, &fallback);
         let body = match &self.event {
             BotPushEvent::Finished { snippet } => snippet
@@ -171,21 +117,6 @@ fn trimmed_or<'a>(value: &'a str, fallback: &'a str) -> &'a str {
     } else {
         trimmed
     }
-}
-
-fn directory_label(cwd: &str, session_name: &str) -> Option<String> {
-    let trimmed = cwd.trim().trim_end_matches(['/', '\\']);
-    if trimmed.is_empty() {
-        return None;
-    }
-    let folder = trimmed
-        .rsplit(['/', '\\'])
-        .next()
-        .filter(|part| !part.is_empty())?;
-    if folder.eq_ignore_ascii_case(session_name) {
-        return None;
-    }
-    Some(folder.to_owned())
 }
 
 fn compact_snippet(text: &str) -> Option<String> {

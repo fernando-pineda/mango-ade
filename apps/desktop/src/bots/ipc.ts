@@ -318,6 +318,7 @@ const liveSchema = v.variant("type", [
   v.object({ type: v.literal("generation"), place: placeIdSchema, bot: v.number(), generation: generationSchema }),
   v.object({ type: v.literal("generation-removed"), place: placeIdSchema, bot: v.number(), id: v.number() }),
   v.object({ type: v.literal("side"), place: placeIdSchema, bot: v.number(), pending: v.array(queuedSchema) }),
+  v.object({ type: v.literal("notified"), place: placeIdSchema, bot: v.number(), outcome: v.picklist(["finished", "failed"]), detail: v.nullable(v.string()) }),
 ])
 
 export type Avatar = v.InferOutput<typeof avatarSchema>

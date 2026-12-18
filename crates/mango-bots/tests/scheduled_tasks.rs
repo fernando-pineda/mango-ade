@@ -15,8 +15,8 @@ use mango_bots::{
 use mango_client::Client;
 use mango_daemon::{DaemonConfig, Services, serve_until};
 use mango_protocol::bots::{
-    Action, Avatar, BotEvent, BotId, BotSpec, Bots, BotsError, BotsRequest, BotsResponse,
-    BrowserStep, Computer, ImageFormat, Outcome, Part, Role, Schedule, ScheduledTask,
+    Action, Avatar, BotEvent, BotId, BotNotificationKind, BotSpec, Bots, BotsError, BotsRequest,
+    BotsResponse, BrowserStep, Computer, ImageFormat, Outcome, Part, Role, Schedule, ScheduledTask,
     ScheduledTaskSpec, TaskRunStatus,
 };
 use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
@@ -301,8 +301,14 @@ impl TestNode {
         }
     }
 
-    fn notifications(&self) -> usize {
-        self.host.notifications.lock().unwrap().len()
+    fn notification_kinds(&self) -> Vec<BotNotificationKind> {
+        self.host
+            .notifications
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|notification| notification.kind.clone())
+            .collect()
     }
 }
 
@@ -362,7 +368,7 @@ fn text_of(outcome: &Outcome) -> Value {
 }
 
 #[tokio::test]
-async fn panel_crud_and_run_now_start_agent_turns_that_never_push_the_owner() {
+async fn panel_crud_and_run_now_push_the_owner_only_when_the_task_replies() {
     let node = TestNode::start("crud").await;
     let bot = node.create_bot("Planner").await;
 
@@ -475,10 +481,15 @@ async fn panel_crud_and_run_now_start_agent_turns_that_never_push_the_owner() {
             .is_some_and(|output| output.contains("task exploded")),
         "{failed:?}"
     );
-    assert_eq!(node.notifications(), 0);
+    assert_eq!(
+        node.notification_kinds(),
+        vec![BotNotificationKind::Finished {
+            snippet: Some("ok: echo digest".to_owned()),
+        }]
+    );
 
     turn_at(&node.socket, bot, "echo owner").await;
-    assert_eq!(node.notifications(), 1);
+    assert_eq!(node.notification_kinds().len(), 2);
 
     assert_eq!(
         node.request(BotsRequest::DeleteTask {
