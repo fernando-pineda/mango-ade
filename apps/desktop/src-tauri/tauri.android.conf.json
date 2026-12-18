@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "version": "2.8.1",
+  "version": "2.9.0",
   "identifier": "app.mango.android",
   "app": {
     "windows": [
