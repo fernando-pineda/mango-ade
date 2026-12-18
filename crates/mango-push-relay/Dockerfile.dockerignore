@@ -1,0 +1,8 @@
+**/target
+**/node_modules
+.git
+apps/desktop/dist
+apps/desktop/src-tauri/gen
+apps/web
+apps/launch-video
+**/*.p8

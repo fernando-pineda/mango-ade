@@ -8,7 +8,7 @@ Push notifications are sent for:
 
 Each alert is titled with the agent's name. Bot alerts also carry `bot_name`, `place`, `bot` and `avatar` (`{ shape, color, eyes }`) next to `aps`, with `mutable-content: 1`, so the Notification Service Extension can draw the agent's paper avatar.
 
-If APNs is not configured, the daemon still accepts device registrations over `FamilyId::PUSH` (`FamilyId(8)`) and reports `configured: false`.
+The daemon delivers directly to APNs when it has the Apple key (`[push.apns]`, below), and otherwise through a [Mango Push Relay](push-relay.md) (`[push.relay]`, `MANGO_PUSH_RELAY_URL` or the relay compiled into official builds), so users without the `.p8` key still get notifications. If neither is configured, the daemon still accepts device registrations over `FamilyId::PUSH` (`FamilyId(8)`) and reports `configured: false`.
 
 ## 1. Enable Push Notifications on `app.mango.ios`
 
@@ -58,7 +58,19 @@ Any field can be overridden via environment variables (useful for deployments or
 | `MANGO_APNS_TOPIC` | `topic` |
 | `MANGO_APNS_ENDPOINT` | Base APNs URL (testing only) |
 
-## 4. Agent avatar and name on the phone (Notification Service Extension)
+## 4. Without the Apple key: push relay
+
+Only the holder of the APNs key can sign notifications for `app.mango.ios`. Other machines send through a relay instead:
+
+```toml
+[push.relay]
+url = "https://push.example.com"
+token = "<relay token>"
+```
+
+When both `[push.apns]` and a relay are configured, direct APNs wins. See [push-relay.md](push-relay.md) for the relay API, its security model and how to deploy it.
+
+## 5. Agent avatar and name on the phone (Notification Service Extension)
 
 `apps/desktop/src-tauri/ios/MangoNotificationService` is a Notification Service Extension. For a bot alert it renders the agent's paper avatar (`AgentAvatarRenderer.swift`, the same silhouette and color as the app, with the finished expression) and turns the alert into a Communication Notification (`INSendMessageIntent` with the agent as sender), so iOS shows the agent's avatar and name instead of the Mango icon. If iOS rejects the intent, it attaches the avatar as a thumbnail instead.
 

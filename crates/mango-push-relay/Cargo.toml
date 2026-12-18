@@ -1,0 +1,30 @@
+[package]
+name = "mango-push-relay"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axum.workspace = true
+mango-push.workspace = true
+ring.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+
+[dev-dependencies]
+base64.workspace = true
+mango-client.workspace = true
+mango-daemon.workspace = true
+mango-protocol.workspace = true
+mango-transport.workspace = true
+reqwest.workspace = true
+ring.workspace = true
+rustls.workspace = true
+serde.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
