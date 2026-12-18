@@ -87,6 +87,11 @@ fn idle(bot: BotId) -> impl Fn(&BotEvent) -> bool {
     }
 }
 
+fn replied(bot: BotId, text: &str) -> impl Fn(&BotEvent) -> bool {
+    let expected = ok(text);
+    move |event| matches!(event, BotEvent::Message { bot: from, message } if *from == bot && texts(std::slice::from_ref(message)) == [expected.clone()])
+}
+
 fn side_reply(event: &BotEvent) -> bool {
     matches!(event, BotEvent::Message { message, .. } if message.role == Role::SideReply)
 }
@@ -753,6 +758,7 @@ async fn acknowledged_messages_behind_a_clear_are_stored_again_after_it() {
     daemon.request(BotsRequest::Clear(busy)).await;
     daemon.agent.release();
     held.await.unwrap();
+    until(&mut events, replied(busy, "make it round")).await;
     until(&mut events, idle(busy)).await;
     let visible = texts(&history(&daemon, busy).await.messages);
     assert_eq!(
@@ -786,6 +792,7 @@ async fn acknowledged_messages_behind_a_clear_are_stored_again_after_it() {
     until(&mut events, idle(paused)).await;
     daemon.request(BotsRequest::Clear(paused)).await;
     daemon.request(queue(paused, "then this")).await;
+    until(&mut events, replied(paused, "then this")).await;
     until(&mut events, idle(paused)).await;
     let visible = texts(&history(&daemon, paused).await.messages);
     assert_eq!(
