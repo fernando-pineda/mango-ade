@@ -2,6 +2,28 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## v2.9.0 (2026-12-18)
+
+### Features
+
+- **bots**: persistent agents and groups sort into collapsible folders in a flat sidebar and the mobile drawer (Move to folder or drag onto a folder, deleting a folder moves its contents to the root), and group chats put several agents of one machine in one conversation, each `(group, agent)` with its own ACP session; agents answer `@Name` mentions and replies, `[NO_REPLY]` stays unposted, and hop, turn and handoff budgets per owner message stop loops; workers launched from a group report privately to their agent, which posts the condensed result; agents reach groups with the `groups` and `message_group` MCP tools; 1:1 and group chats use bubbles with date dividers and per-message times, and every stored message has Reply (swipe right on touch) with a quoted card that scrolls to the original; group replies do not send notifications yet (#294)
+- **bots**: Voice Mode talks with a persistent agent on desktop and mobile through the Gemini Live API with the owner's key from the vault entry `gemini-api-key`; the Live session runs in the daemon (new `mango-voice` crate, Voice protocol family 14) and only drives the agent through the normal chat (`send_to_agent`, `check_agent_status`, `stop_agent`, `read_recent_messages`) and speaks its finished replies; the button sits left of Send, a voice bar shows status, transcript and mute and hang-up controls, and Settings > Voice Mode stores the key and picks the voice and model; iOS and Android ask for the microphone (#295)
+- **bots**: `render_ui` kind `ui_options` shows 2 to 4 design options side by side, each an HTML + Tailwind mockup compiled offline and rendered in a sandboxed frame with no scripts, or an image; Choose option sends the pick back to the agent, and agents propose at least two options before they build or delegate a new component, screen, card or layout unless the owner gives an exact layout or asks to skip mockups (#296)
+- **widgets**: widget specs read the local calendar through `now.*` with an optional IANA `timezone`, compare two paths with `equals_path`, and `reset` listed state keys every day, week or month; the daemon owns the boundaries and applies each rollover once, and the Home Screen extension applies up to 8 upcoming resets without the app (#292)
+- **mobile**: returning to the app probes each connection and reconnects a dead one at once (QUIC keep-alive 15 s, idle timeout 90 s), machines that were connected stay usable for a 3 s grace window instead of flashing the offline banner, and lost machines reconnect on resume (#299)
+- **push**: lock-screen notifications reach every user: a daemon without its own APNs key sends them through a push relay (`[push.relay]`, `MANGO_PUSH_RELAY_URL` or the relay built into official release binaries); the new `mango-push-relay` service has bearer auth, a locked APNs topic, payload and token checks and per-device and per-address rate limits (see `docs/push-relay.md`) (#299)
+
+### Fixes
+
+- **notifications**: Mango notifies only when a persistent agent finishes a turn and sends the owner a reply or result, on desktop and iOS; terminal sessions, workers, messages between agents and turns without a reply stay silent, the desktop toast follows the new `BotEvent::Notified`, and the terminal-session push path and its quick-reply dialog are removed (#293)
+- **bots**: agents act in the same turn instead of announcing work: the prompt and every turn reminder lead with an execution rule, the Mango system prompt is appended to the provider preset instead of replacing it and is sent only once per session (1:1 and group), a `refusal`, `max_turn_requests` or unrequested `cancelled` stop reason fails the turn with a clear error, and side replies send every check or work request to the queue (#298)
+- **desktop**: the macOS traffic lights use the real AppKit geometry (y 37) and sit on the brand row of the floating sidebar card, clear of the sidebar tabs (#291)
+
+### Changes
+
+- **tasks**: the Kanban board and its `task_list`, `task_create`, `task_update` and `task_delete` tools are removed; the tab is now Scheduled and opens the scheduled tasks of every connected machine with an agent filter, and an existing `work_tasks` table is dropped on upgrade (#297)
+- **protocol**: Bots protocol 29 (notifications, folders and groups, UI options and the Kanban removal), so desktop, mobile and daemons update together; `@mango-ade/tools` stays 0.7.0
+
 ## v2.8.1 (2026-12-17)
 
 ### Features
