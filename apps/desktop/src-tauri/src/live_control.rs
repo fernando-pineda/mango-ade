@@ -18,14 +18,14 @@ mod desktop {
     };
     use mango_computer_use::driver::{OverlayCommand, PermissionState};
     use mango_computer_use::geometry::CoordinateSpace;
-    use mango_computer_use::swooplet::server::{LlamaServer, ModelFiles};
+    use mango_computer_use::local::server::{LlamaServer, ModelFiles};
     use mango_computer_use::voice::{
         CATALOG, Microphone, VoiceEngine, VoiceLanguage, VoiceModelInfo, VoiceModelStatus,
         VoiceSettings,
     };
     use mango_computer_use::{
-        ActionSpeed, EngineConfig, LiveCommand, LiveEngine, LiveEvent, LiveHandle, Mode, Narration,
-        Planner, SwoopletPlanner,
+        ActionSpeed, EngineConfig, LiveCommand, LiveEngine, LiveEvent, LiveHandle, LocalPlanner,
+        Mode, Narration, Planner,
     };
     use serde::{Deserialize, Serialize};
     use tauri::{AppHandle, Emitter, Manager, State};
@@ -33,7 +33,7 @@ mod desktop {
     use tokio::task::JoinHandle;
 
     use crate::config::{self, PlaceId};
-    use crate::live_local::{InstalledApps, ModelSearch, locate};
+    use crate::live_local::{InstalledApps, ModelSearch, NotesFile, locate};
     use crate::place::{CommandError, Places};
     use crate::vault;
 
@@ -43,7 +43,8 @@ mod desktop {
     #[serde(rename_all = "snake_case")]
     pub enum PlannerKind {
         #[default]
-        Swooplet,
+        #[serde(alias = "swooplet")]
+        Local,
         Cerebras,
     }
 
@@ -454,14 +455,21 @@ mod desktop {
             &self,
             places: &Places,
             settings: &LiveControlSettings,
+            driver: &dyn DesktopDriver,
         ) -> Result<Arc<dyn Planner>, CommandError> {
-            if settings.engine == PlannerKind::Swooplet {
+            if settings.engine == PlannerKind::Local {
                 let files = locate(&settings.local_search()).map_err(refused)?;
                 let server = self.local(files).await?;
-                return Ok(Arc::new(SwoopletPlanner::new(
+                let planner = Arc::new(LocalPlanner::new(
                     server.client(),
-                    Arc::new(InstalledApps::system()),
-                )));
+                    Arc::new(InstalledApps::standard()),
+                    Arc::new(NotesFile::standard()),
+                    driver.default_browser().map(str::to_owned),
+                    settings.narration(driver.language()),
+                ));
+                let warm = planner.clone();
+                tokio::spawn(async move { warm.warm().await });
+                return Ok(planner);
             }
             let client = self.client(places, settings).await?;
             let warm = client.clone();
@@ -489,7 +497,7 @@ mod desktop {
                 }
             }
             let driver = self.driver(app).await?;
-            let planner = self.planner(places, &settings).await?;
+            let planner = self.planner(places, &settings, driver.as_ref()).await?;
             let previous = {
                 let mut inner = self.inner.lock().await;
                 inner.engine_settings = None;
@@ -868,7 +876,7 @@ mod desktop {
         #[test]
         fn the_local_engine_is_the_default_and_needs_no_cerebras() {
             let settings = LiveControlSettings::default();
-            assert_eq!(settings.engine, PlannerKind::Swooplet);
+            assert_eq!(settings.engine, PlannerKind::Local);
             let offline = LiveControlSettings {
                 base_url: "http://cerebras.example".to_owned(),
                 ..settings.clone()
@@ -876,12 +884,16 @@ mod desktop {
             assert!(!offline.uses_cerebras());
             assert!(offline.validate().is_ok());
             let text = toml::Table::try_from(&settings).unwrap().to_string();
-            assert!(text.contains("engine = \"swooplet\""));
-            let earlier: LiveControlSettings = "model = \"gpt-oss-120b\"\nengine = \"cerebras\""
-                .parse::<toml::Table>()
-                .unwrap()
-                .try_into()
-                .unwrap();
+            assert!(text.contains("engine = \"local\""));
+            let chosen = |engine: &str| -> LiveControlSettings {
+                format!("model = \"gpt-oss-120b\"\nengine = \"{engine}\"")
+                    .parse::<toml::Table>()
+                    .unwrap()
+                    .try_into()
+                    .unwrap()
+            };
+            assert_eq!(chosen("swooplet").engine, PlannerKind::Local);
+            let earlier = chosen("cerebras");
             assert_eq!(earlier.engine, PlannerKind::Cerebras);
             assert!(earlier.uses_cerebras());
             assert_eq!(

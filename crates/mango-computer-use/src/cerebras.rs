@@ -15,6 +15,7 @@ pub const DEFAULT_BASE_URL: &str = "https://api.cerebras.ai/v1";
 pub const DEFAULT_MODEL: &str = "qwen-3.8-27b";
 pub const ESCALATION_MODEL: &str = "inkling-2-small";
 pub const MODELS: &[&str] = &["qwen-3.8-27b", "gpt-oss-120b", "inkling-2-small"];
+pub const STEP_LIMIT: u32 = 12;
 const MAX_ELEMENTS: usize = 150;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -76,6 +77,7 @@ pub struct PlanRequest {
     pub escalate: bool,
     pub images: bool,
     pub step: u32,
+    pub failure: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -109,6 +111,18 @@ pub trait Planner: Send + Sync + 'static {
 
     fn speculative(&self) -> bool {
         true
+    }
+
+    fn step_limit(&self) -> u32 {
+        STEP_LIMIT
+    }
+
+    fn reads_ahead(&self) -> bool {
+        false
+    }
+
+    async fn prepare(&self, snapshot: &AxSnapshot) {
+        let _ = snapshot;
     }
 }
 
@@ -587,6 +601,7 @@ mod tests {
             secure,
             enabled: true,
             focused: false,
+            selected: false,
         };
         PlanRequest {
             goal: "entra a mi correo".into(),
@@ -616,6 +631,7 @@ mod tests {
             escalate,
             images: true,
             step: 1,
+            failure: None,
         }
     }
 

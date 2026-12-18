@@ -20,12 +20,12 @@ describe("Settings > Live Control > Engine", () => {
     expect(html).toContain("data-live-engine")
     expect(html).toContain("On this Mac")
     expect(html).toContain("Cerebras")
-    expect(html).toContain("Swooplet model")
+    expect(html).toContain("Local model")
   })
 
   it("hides the local rows when Cerebras plans", () => {
     const html = renderToStaticMarkup(<LiveEngineGroup save={vi.fn()} settings={{ ...SETTINGS, engine: "cerebras" }} />)
-    expect(html).not.toContain("Swooplet model")
+    expect(html).not.toContain("Local model")
   })
 
   it("summarizes where the model is", () => {
@@ -35,11 +35,11 @@ describe("Settings > Live Control > Engine", () => {
       detail: "llama-server was not found",
       ready: false,
     })
-    expect(localModelSummary({ found: true, running: false, server: "/opt/llama-server", model: "/models/Swooplet.gguf", reason: null })).toEqual({
+    expect(localModelSummary({ found: true, running: false, server: "/opt/llama-server", model: "/models/mango-live-v1-Q4_K_M.gguf", reason: null })).toEqual({
       label: "Ready",
-      detail: "/models/Swooplet.gguf",
+      detail: "/models/mango-live-v1-Q4_K_M.gguf",
       ready: true,
     })
-    expect(localModelSummary({ found: true, running: true, server: "/opt/llama-server", model: "/models/Swooplet.gguf", reason: null }).label).toBe("Running")
+    expect(localModelSummary({ found: true, running: true, server: "/opt/llama-server", model: "/models/mango-live-v1-Q4_K_M.gguf", reason: null }).label).toBe("Running")
   })
 })

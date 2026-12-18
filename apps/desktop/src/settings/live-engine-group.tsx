@@ -7,17 +7,17 @@ import { localModel, type LiveSettings, type LocalModel, type PlannerKind } from
 
 import { SettingsGroup, SettingsRow } from "./settings-row"
 
-const ENGINES: readonly PlannerKind[] = ["swooplet", "cerebras"]
+const ENGINES: readonly PlannerKind[] = ["local", "cerebras"]
 
 export function localModelSummary(model: LocalModel | null): { label: string; detail: string; ready: boolean } {
-  if (model === null) return { label: "Checking", detail: "Looking for the Swooplet model on this Mac.", ready: false }
-  if (!model.found) return { label: "Not found", detail: model.reason ?? "The Swooplet model is not on this Mac.", ready: false }
+  if (model === null) return { label: "Checking", detail: "Looking for the local model on this Mac.", ready: false }
+  if (!model.found) return { label: "Not found", detail: model.reason ?? "The local model is not on this Mac.", ready: false }
   return { label: model.running ? "Running" : "Ready", detail: model.model ?? "", ready: true }
 }
 
 export function LiveEngineGroup({ settings, save }: { settings: LiveSettings; save: (change: Partial<LiveSettings>) => void }) {
   const [model, setModel] = useState<LocalModel | null>(null)
-  const local = settings.engine === "swooplet"
+  const local = settings.engine === "local"
   useEffect(() => {
     if (!local) return
     let current = true
@@ -36,7 +36,7 @@ export function LiveEngineGroup({ settings, save }: { settings: LiveSettings; sa
   return (
     <SettingsGroup data-live-engine="" title="Engine">
       <SettingsRow
-        detail="Swooplet is a small model that runs on this Mac: it reads the screen and acts without sending it anywhere. Cerebras plans in the cloud."
+        detail="The local model is small and runs on this Mac: it reads the screen and acts without sending it anywhere. Cerebras plans in the cloud."
         icon={<RiComputerLine size={16} />}
         title="Model that sees and controls this Mac"
       >
@@ -48,12 +48,12 @@ export function LiveEngineGroup({ settings, save }: { settings: LiveSettings; sa
             if (next) save({ engine: next })
           }}
         >
-          <SegmentedControlItem id="swooplet">On this Mac</SegmentedControlItem>
+          <SegmentedControlItem id="local">On this Mac</SegmentedControlItem>
           <SegmentedControlItem id="cerebras">Cerebras</SegmentedControlItem>
         </SegmentedControl>
       </SettingsRow>
       {local ? (
-        <SettingsRow data-live-local-model={summary.ready ? "ready" : "missing"} detail={<span className="break-all">{summary.detail}</span>} icon={<RiHardDrive2Line size={16} />} title="Swooplet model">
+        <SettingsRow data-live-local-model={summary.ready ? "ready" : "missing"} detail={<span className="break-all">{summary.detail}</span>} icon={<RiHardDrive2Line size={16} />} title="Local model">
             <Chip color={summary.ready ? "lime" : "neutral"} variant="caption">
               {summary.label}
             </Chip>

@@ -61,7 +61,6 @@ func handle(_ request: JSON) async throws -> Any? {
     case "accessibility":
         return try accessibility.snapshot(
             maxElements: request.int("max_elements") ?? 150,
-            since: request.string("since"),
             ocr: { capture.recognizeText(display: capture.displayRect()) }
         )
     case "execute":

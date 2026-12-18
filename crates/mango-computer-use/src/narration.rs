@@ -27,6 +27,20 @@ impl Narration {
         )
     }
 
+    pub fn lost(self, step: &str) -> String {
+        match self {
+            Self::Es => format!("No supe cómo: {step}"),
+            Self::En => format!("I could not work out how to: {step}"),
+        }
+    }
+
+    pub fn failed(self, message: &str) -> String {
+        match self {
+            Self::Es => format!("Algo falló: {message}"),
+            Self::En => format!("Something failed: {message}"),
+        }
+    }
+
     fn pick(self, es: &str, en: &str) -> String {
         match self {
             Self::Es => es.to_owned(),
@@ -47,10 +61,7 @@ impl Narration {
             LiveState::PausedByUser => self.pick("Tienes el control", "You have control"),
             LiveState::Done => detail.map_or_else(|| self.pick("Listo", "Done"), str::to_owned),
             LiveState::Error => match detail {
-                Some(message) => match self {
-                    Self::Es => format!("Algo falló: {message}"),
-                    Self::En => format!("Something failed: {message}"),
-                },
+                Some(message) => self.failed(message),
                 None => self.pick("Algo falló", "Something failed"),
             },
             LiveState::Acting | LiveState::Settling => return None,
@@ -114,12 +125,33 @@ impl Narration {
                     format!("Opening {name}")
                 }
             }
+            Action::QuitApp { name } => {
+                if es {
+                    format!("Cerrando {name}")
+                } else {
+                    format!("Quitting {name}")
+                }
+            }
             Action::OpenUrl { url } => {
                 let host = host(url);
                 if es {
                     format!("Abriendo {host}")
                 } else {
                     format!("Opening {host}")
+                }
+            }
+            Action::SetVolume { percent } => {
+                if es {
+                    format!("Volumen al {percent} %")
+                } else {
+                    format!("Volume to {percent}%")
+                }
+            }
+            Action::SetBrightness { percent } => {
+                if es {
+                    format!("Brillo al {percent} %")
+                } else {
+                    format!("Brightness to {percent}%")
                 }
             }
             Action::Menu { path } => {
@@ -211,6 +243,7 @@ mod tests {
                 secure: true,
                 enabled: true,
                 focused: true,
+                selected: false,
             }],
             ..AxSnapshot::default()
         };
@@ -225,5 +258,25 @@ mod tests {
         );
         assert_eq!(Narration::for_language(Some("es-MX")), Narration::Es);
         assert_eq!(Narration::for_language(None), Narration::En);
+    }
+
+    #[test]
+    fn endings_without_success_say_why() {
+        assert_eq!(
+            Narration::Es.lost("dale a enviar"),
+            "No supe cómo: dale a enviar"
+        );
+        assert_eq!(
+            Narration::En.failed("Photoshop is not installed"),
+            "Something failed: Photoshop is not installed"
+        );
+        assert_eq!(
+            Narration::Es.state(LiveState::Error, Some("sin red")),
+            Some("Algo falló: sin red".to_owned())
+        );
+        assert_eq!(
+            Narration::Es.action(&Action::SetVolume { percent: 30 }, &AxSnapshot::default()),
+            Some("Volumen al 30 %".to_owned())
+        );
     }
 }

@@ -66,6 +66,7 @@ fn request() -> PlanRequest {
         escalate: false,
         images: true,
         step: 1,
+        failure: None,
     }
 }
 

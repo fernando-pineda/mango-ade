@@ -131,11 +131,20 @@ pub enum Action {
     OpenApp {
         name: String,
     },
+    QuitApp {
+        name: String,
+    },
     OpenUrl {
         url: String,
     },
     Menu {
         path: Vec<String>,
+    },
+    SetVolume {
+        percent: u32,
+    },
+    SetBrightness {
+        percent: u32,
     },
     Wait {
         ms: u64,
@@ -165,8 +174,11 @@ impl Action {
             Self::Type { .. } => "type",
             Self::Hotkey { .. } => "hotkey",
             Self::OpenApp { .. } => "open_app",
+            Self::QuitApp { .. } => "quit_app",
             Self::OpenUrl { .. } => "open_url",
             Self::Menu { .. } => "menu",
+            Self::SetVolume { .. } => "set_volume",
+            Self::SetBrightness { .. } => "set_brightness",
             Self::Wait { .. } => "wait",
             Self::Annotate(_) => "annotate",
             Self::ClearAnnotations => "clear_annotations",
@@ -185,8 +197,11 @@ impl Action {
                 | Self::Type { .. }
                 | Self::Hotkey { .. }
                 | Self::OpenApp { .. }
+                | Self::QuitApp { .. }
                 | Self::OpenUrl { .. }
                 | Self::Menu { .. }
+                | Self::SetVolume { .. }
+                | Self::SetBrightness { .. }
         )
     }
 
@@ -436,6 +451,12 @@ mod tests {
     #[test]
     fn guide_classification() {
         assert!(Action::OpenUrl { url: "x".into() }.is_input());
+        assert!(Action::QuitApp { name: "x".into() }.is_input());
+        assert!(Action::SetVolume { percent: 30 }.is_input());
+        assert_eq!(
+            Action::SetBrightness { percent: 30 }.kind(),
+            "set_brightness"
+        );
         assert!(!Action::Annotate(Annotation::default()).is_input());
         assert!(!Action::Speak { text: "hi".into() }.is_input());
     }

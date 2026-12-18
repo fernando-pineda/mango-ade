@@ -1,28 +1,27 @@
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use mango_computer_use::swooplet::apps::AppCatalog;
-use mango_computer_use::swooplet::server::ModelFiles;
+use mango_computer_use::local::apps::{App, AppCatalog, Installed, catalog};
+use mango_computer_use::local::notes::Notebook;
+use mango_computer_use::local::server::ModelFiles;
 
 const REFRESH: Duration = Duration::from_secs(60);
 const SERVER_NAME: &str = "llama-server";
-const SWOOPLET_APP: &str = "/Applications/Swooplet.app/Contents/Resources";
+const SERVER_FOLDERS: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
+const MODEL_PREFIX: &str = "mango-live";
+const SUPPORT: &str = "Library/Application Support/Mango";
+const MODELS: &str = "live-models";
+const NOTES: &str = "live-notes.txt";
 
 #[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 pub enum LocateError {
-    #[error(
-        "llama-server was not found. Install Swooplet, run brew install llama.cpp, or choose the file in Settings"
-    )]
+    #[error("llama-server was not found. Run brew install llama.cpp")]
     NoServer,
     #[error("{0} is not a file")]
     ServerGone(String),
-    #[error("the Swooplet model (.gguf) was not found in {0}")]
+    #[error("the local model (a mango-live .gguf file) was not found in {0}")]
     NoModel(String),
-    #[error(
-        "the part of the Swooplet model that sees and hears (mmproj .gguf) was not found in {0}"
-    )]
-    NoProjector(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -49,150 +48,184 @@ fn home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
 }
 
-fn server_candidates() -> Vec<PathBuf> {
-    vec![
-        Path::new(SWOOPLET_APP).join("engine").join(SERVER_NAME),
-        Path::new("/opt/homebrew/bin").join(SERVER_NAME),
-        Path::new("/usr/local/bin").join(SERVER_NAME),
-    ]
+fn support() -> PathBuf {
+    home().unwrap_or_default().join(SUPPORT)
 }
 
-fn folder_candidates() -> Vec<PathBuf> {
-    let mut folders = vec![Path::new(SWOOPLET_APP).join("models")];
-    if let Some(home) = home() {
-        folders.push(home.join("Documents/swooplet/models"));
-    }
-    folders
+fn entries(folder: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(folder)
+        .map(|found| found.flatten().map(|entry| entry.path()).collect())
+        .unwrap_or_default()
 }
 
-fn weights(folder: &Path) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(folder)
-        .map(|entries| {
-            entries
-                .flatten()
-                .map(|entry| entry.path())
-                .filter(|path| {
-                    path.extension()
-                        .is_some_and(|extension| extension == "gguf")
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    files.sort_by_key(|path| std::fs::metadata(path).map_or(u64::MAX, |meta| meta.len()));
-    files
+fn is_model(path: &Path) -> bool {
+    let named = path.file_name().is_some_and(|name| {
+        name.to_string_lossy()
+            .to_lowercase()
+            .starts_with(MODEL_PREFIX)
+    });
+    named
+        && path
+            .extension()
+            .is_some_and(|extension| extension == "gguf")
 }
 
-fn is_projector(path: &Path) -> bool {
-    path.file_name()
-        .is_some_and(|name| name.to_string_lossy().contains("mmproj"))
+fn size(path: &Path) -> u64 {
+    std::fs::metadata(path).map_or(u64::MAX, |meta| meta.len())
 }
 
-fn in_folder(server: PathBuf, folder: &Path) -> Result<ModelFiles, LocateError> {
-    let files = weights(folder);
-    let shown = folder.display().to_string();
-    Ok(ModelFiles {
-        server,
-        model: files
-            .iter()
-            .find(|path| !is_projector(path))
-            .cloned()
-            .ok_or_else(|| LocateError::NoModel(shown.clone()))?,
-        projector: files
-            .iter()
-            .find(|path| is_projector(path))
-            .cloned()
-            .ok_or(LocateError::NoProjector(shown))?,
-    })
+fn model_in(folder: &Path) -> Option<PathBuf> {
+    entries(folder)
+        .into_iter()
+        .filter(|path| is_model(path))
+        .min_by_key(|path| (size(path), path.clone()))
 }
 
 pub fn locate(search: &ModelSearch) -> Result<ModelFiles, LocateError> {
     let server = match &search.server {
         Some(chosen) if chosen.is_file() => chosen.clone(),
         Some(chosen) => return Err(LocateError::ServerGone(chosen.display().to_string())),
-        None => server_candidates()
-            .into_iter()
+        None => SERVER_FOLDERS
+            .iter()
+            .map(|folder| Path::new(folder).join(SERVER_NAME))
             .find(|path| path.is_file())
             .ok_or(LocateError::NoServer)?,
     };
-    match &search.folder {
-        Some(folder) => in_folder(server, folder),
-        None => {
-            let folders = folder_candidates();
-            folders
-                .iter()
-                .find_map(|folder| in_folder(server.clone(), folder).ok())
-                .ok_or_else(|| {
-                    LocateError::NoModel(
-                        folders
-                            .iter()
-                            .map(|folder| folder.display().to_string())
-                            .collect::<Vec<_>>()
-                            .join(" or "),
-                    )
-                })
+    let folder = search
+        .folder
+        .clone()
+        .unwrap_or_else(|| support().join(MODELS));
+    let model =
+        model_in(&folder).ok_or_else(|| LocateError::NoModel(folder.display().to_string()))?;
+    Ok(ModelFiles { server, model })
+}
+
+fn is_app(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension == "app")
+}
+
+fn found_in(folders: &[PathBuf]) -> Vec<PathBuf> {
+    folders.iter().flat_map(|folder| entries(folder)).collect()
+}
+
+fn with_subfolders(found: Vec<PathBuf>) -> Vec<PathBuf> {
+    let inner: Vec<PathBuf> = found
+        .iter()
+        .filter(|path| !is_app(path) && path.is_dir())
+        .flat_map(|folder| entries(folder))
+        .collect();
+    found.into_iter().chain(inner).collect()
+}
+
+fn app_names(found: &[PathBuf]) -> Vec<String> {
+    found
+        .iter()
+        .filter(|path| is_app(path))
+        .filter_map(|path| path.file_stem()?.to_str().map(str::to_owned))
+        .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AppFolders {
+    pub user: Vec<PathBuf>,
+    pub system: Vec<PathBuf>,
+    pub utilities: Vec<PathBuf>,
+}
+
+impl AppFolders {
+    pub fn standard() -> Self {
+        let own = home().map(|home| home.join("Applications"));
+        Self {
+            user: std::iter::once(PathBuf::from("/Applications"))
+                .chain(own)
+                .collect(),
+            system: vec![PathBuf::from("/System/Applications")],
+            utilities: vec![PathBuf::from("/System/Applications/Utilities")],
+        }
+    }
+
+    fn installed(&self) -> Installed {
+        Installed {
+            user: app_names(&with_subfolders(found_in(&self.user))),
+            system: app_names(&found_in(&self.system)),
+            utilities: app_names(&found_in(&self.utilities)),
         }
     }
 }
 
 #[derive(Debug, Default)]
 pub struct InstalledApps {
-    roots: Vec<PathBuf>,
-    known: Mutex<Option<(Instant, Vec<String>)>>,
+    folders: AppFolders,
+    known: Mutex<Option<(Instant, Vec<App>)>>,
 }
 
 impl InstalledApps {
-    pub fn new(roots: Vec<PathBuf>) -> Self {
+    pub fn new(folders: AppFolders) -> Self {
         Self {
-            roots,
+            folders,
             known: Mutex::default(),
         }
     }
 
-    pub fn system() -> Self {
-        let mut roots: Vec<PathBuf> = [
-            "/Applications",
-            "/Applications/Utilities",
-            "/System/Applications",
-            "/System/Applications/Utilities",
-        ]
-        .iter()
-        .map(PathBuf::from)
-        .collect();
-        if let Some(home) = home() {
-            roots.push(home.join("Applications"));
-        }
-        Self::new(roots)
-    }
-
-    fn scan(&self) -> Vec<String> {
-        let mut names: Vec<String> = self
-            .roots
-            .iter()
-            .filter_map(|root| std::fs::read_dir(root).ok())
-            .flat_map(|entries| entries.flatten())
-            .map(|entry| entry.path())
-            .filter(|path| path.extension().is_some_and(|extension| extension == "app"))
-            .filter_map(|path| path.file_stem()?.to_str().map(str::to_owned))
-            .collect();
-        names.sort_by_key(|name| name.to_lowercase());
-        names.dedup();
-        names
+    pub fn standard() -> Self {
+        Self::new(AppFolders::standard())
     }
 }
 
 impl AppCatalog for InstalledApps {
-    fn names(&self) -> Vec<String> {
-        let mut known = self
-            .known
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    fn apps(&self) -> Vec<App> {
+        let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
         match known.as_ref() {
-            Some((at, names)) if at.elapsed() < REFRESH => names.clone(),
+            Some((at, apps)) if at.elapsed() < REFRESH => apps.clone(),
             _ => {
-                let names = self.scan();
-                *known = Some((Instant::now(), names.clone()));
-                names
+                let apps = catalog(&self.folders.installed());
+                *known = Some((Instant::now(), apps.clone()));
+                apps
             }
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct NotesFile {
+    path: PathBuf,
+}
+
+impl NotesFile {
+    pub fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+
+    pub fn standard() -> Self {
+        Self::new(support().join(NOTES))
+    }
+
+    fn write(&self, notes: &[String]) -> std::io::Result<()> {
+        if let Some(folder) = self.path.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        let draft = self.path.with_extension("tmp");
+        std::fs::write(&draft, notes.join("\n"))?;
+        std::fs::rename(&draft, &self.path)
+    }
+}
+
+impl Notebook for NotesFile {
+    fn notes(&self) -> Vec<String> {
+        std::fs::read_to_string(&self.path)
+            .map(|text| {
+                text.lines()
+                    .map(str::trim)
+                    .filter(|note| !note.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn keep(&self, notes: Vec<String>) {
+        if let Err(error) = self.write(&notes) {
+            eprintln!("Live Control notes not saved: {error}");
         }
     }
 }
@@ -208,22 +241,29 @@ mod tests {
     }
 
     #[test]
-    fn the_smallest_weights_and_the_projector_are_picked() {
+    fn the_smallest_mango_live_weights_are_picked() {
         let folder = folder("weights");
-        std::fs::write(folder.join("Swooplet.Q8.gguf"), vec![0; 64]).unwrap();
-        std::fs::write(folder.join("Swooplet.Q4.gguf"), vec![0; 32]).unwrap();
-        std::fs::write(folder.join("Swooplet.mmproj-Q4.gguf"), vec![0; 8]).unwrap();
+        std::fs::write(folder.join("mango-live-v1-Q8_0.gguf"), vec![0; 64]).unwrap();
+        std::fs::write(folder.join("mango-live-v1-Q4_K_M.gguf"), vec![0; 32]).unwrap();
+        std::fs::write(folder.join("LFM3-VL-2B-QAD-Q4_0.gguf"), vec![0; 8]).unwrap();
         std::fs::write(folder.join("LICENSE"), "text").unwrap();
         let search = ModelSearch {
             server: Some(PathBuf::from("/bin/sh")),
             folder: Some(folder.clone()),
         };
-        let files = locate(&search).unwrap();
-        assert_eq!(files.server, PathBuf::from("/bin/sh"));
-        assert_eq!(files.model, folder.join("Swooplet.Q4.gguf"));
-        assert_eq!(files.projector, folder.join("Swooplet.mmproj-Q4.gguf"));
-        std::fs::remove_file(folder.join("Swooplet.mmproj-Q4.gguf")).unwrap();
-        assert!(matches!(locate(&search), Err(LocateError::NoProjector(_))));
+        assert_eq!(
+            locate(&search),
+            Ok(ModelFiles {
+                server: PathBuf::from("/bin/sh"),
+                model: folder.join("mango-live-v1-Q4_K_M.gguf"),
+            })
+        );
+        std::fs::remove_file(folder.join("mango-live-v1-Q4_K_M.gguf")).unwrap();
+        std::fs::remove_file(folder.join("mango-live-v1-Q8_0.gguf")).unwrap();
+        assert_eq!(
+            locate(&search),
+            Err(LocateError::NoModel(folder.display().to_string()))
+        );
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -238,13 +278,54 @@ mod tests {
     }
 
     #[test]
-    fn installed_apps_are_read_from_the_given_folders() {
+    fn installed_apps_are_listed_with_the_ones_one_folder_down() {
         let root = folder("apps");
-        std::fs::create_dir_all(root.join("Notes.app")).unwrap();
-        std::fs::create_dir_all(root.join("Calculator.app")).unwrap();
-        std::fs::create_dir_all(root.join("not-an-app")).unwrap();
-        let apps = InstalledApps::new(vec![root.clone(), root.join("missing")]);
-        assert_eq!(apps.names(), ["Calculator", "Notes"]);
+        for app in [
+            "user/Notes.app",
+            "user/Calculator.app",
+            "user/Suite/Inner.app",
+            "user/Suite/Deep/Hidden.app",
+            "system/Mail.app",
+            "utilities/Terminal.app",
+            "utilities/Console.app",
+        ] {
+            std::fs::create_dir_all(root.join(app)).unwrap();
+        }
+        std::fs::write(root.join("user/notes.txt"), "text").unwrap();
+        let apps = InstalledApps::new(AppFolders {
+            user: vec![root.join("user"), root.join("missing")],
+            system: vec![root.join("system")],
+            utilities: vec![root.join("utilities")],
+        });
+        let names: Vec<String> = apps.apps().into_iter().map(|app| app.name).collect();
+        assert_eq!(
+            names,
+            [
+                "Finder",
+                "Calculator",
+                "Inner",
+                "Notes",
+                "Terminal",
+                "Console",
+                "Mail"
+            ]
+        );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn notes_are_kept_in_a_file_one_per_line() {
+        let folder = folder("notes");
+        let notes = NotesFile::new(folder.join("deep/live-notes.txt"));
+        assert!(notes.notes().is_empty());
+        notes.keep(vec!["mi jefe: Laura Ortiz".into(), "wifi: casa".into()]);
+        assert_eq!(notes.notes(), ["mi jefe: Laura Ortiz", "wifi: casa"]);
+        assert_eq!(
+            std::fs::read_to_string(folder.join("deep/live-notes.txt")).unwrap(),
+            "mi jefe: Laura Ortiz\nwifi: casa"
+        );
+        notes.keep(Vec::new());
+        assert!(notes.notes().is_empty());
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

@@ -134,6 +134,12 @@ final class Input {
             let item = try accessibility.menuItem(path: action.strings("path"))
             let result = AXUIElementPerformAction(item, kAXPressAction as CFString)
             guard result == .success else { throw HelperFailure.message("menu item did not respond (\(result.rawValue))") }
+        case "quit_app":
+            quitApp(action.string("name") ?? "")
+        case "volume":
+            try await Levels.setVolume(action.int("percent") ?? 0)
+        case "brightness":
+            try await Levels.setBrightness(action.int("percent") ?? 0)
         default:
             throw HelperFailure.message("unknown action \(op)")
         }
@@ -260,6 +266,16 @@ final class Input {
             let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: keyDown)
             event?.flags = flags
             post(event)
+        }
+    }
+
+    private func quitApp(_ name: String) {
+        let wanted = name.lowercased()
+        let own = ProcessInfo.processInfo.processIdentifier
+        for running in NSWorkspace.shared.runningApplications where running.processIdentifier != own {
+            let file = running.bundleURL?.deletingPathExtension().lastPathComponent
+            let names = [running.localizedName, file, running.bundleIdentifier]
+            if names.contains(where: { $0?.lowercased() == wanted }) { _ = running.terminate() }
         }
     }
 

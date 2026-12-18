@@ -113,9 +113,13 @@ pub fn speculative_safe(action: &Action, element: Option<&AxElement>) -> bool {
                 .iter()
                 .any(|allowed| allowed.iter().copied().eq(keys.iter().map(String::as_str)))
         }
-        Action::Drag { .. } | Action::Menu { .. } | Action::Type { .. } | Action::Done { .. } => {
-            false
-        }
+        Action::Drag { .. }
+        | Action::Menu { .. }
+        | Action::Type { .. }
+        | Action::QuitApp { .. }
+        | Action::SetVolume { .. }
+        | Action::SetBrightness { .. }
+        | Action::Done { .. } => false,
     }
 }
 
@@ -159,6 +163,7 @@ mod tests {
             secure,
             enabled: true,
             focused: false,
+            selected: false,
         }
     }
 
@@ -266,5 +271,11 @@ mod tests {
             check(&click(), context(false, Some(&send))),
             Verdict::HoldUntilFinal
         );
+        let quit = Action::QuitApp {
+            name: "Mail".into(),
+        };
+        assert_eq!(check(&quit, context(false, None)), Verdict::HoldUntilFinal);
+        let tab = element("tab", "Inbox", false);
+        assert_eq!(check(&click(), context(false, Some(&tab))), Verdict::Run);
     }
 }

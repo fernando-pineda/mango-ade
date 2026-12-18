@@ -6,26 +6,25 @@ use std::time::Duration;
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
-use super::model::LlamaClient;
+use super::llama::LlamaClient;
+use super::model::Lane;
 
 const START_TIMEOUT: Duration = Duration::from_secs(120);
 const START_POLL: Duration = Duration::from_millis(250);
 const STOP_GRACE: Duration = Duration::from_secs(3);
 const SERVER_FLAGS: &[&str] = &[
     "-c",
-    "4096",
-    "-np",
-    "1",
+    "8192",
+    "-b",
+    "256",
+    "-ub",
+    "256",
+    "-kvu",
+    "--no-cache-idle-slots",
     "-ngl",
     "99",
-    "-b",
-    "1024",
-    "-ub",
-    "1024",
     "--cache-ram",
-    "0",
-    "--image-max-tokens",
-    "600",
+    "256",
     "--no-webui",
     "--host",
     "127.0.0.1",
@@ -46,7 +45,6 @@ pub enum ServerError {
 pub struct ModelFiles {
     pub server: PathBuf,
     pub model: PathBuf,
-    pub projector: PathBuf,
 }
 
 fn secret() -> Result<String, ServerError> {
@@ -75,13 +73,12 @@ impl LlamaServer {
         let key = secret()?;
         let mut command = Command::new("/bin/sh");
         command
-            .args(["-c", LEASH, "mango-swooplet"])
+            .args(["-c", LEASH, "mango-live-model"])
             .arg(&files.server)
             .arg("-m")
             .arg(&files.model)
-            .arg("--mmproj")
-            .arg(&files.projector)
             .args(SERVER_FLAGS)
+            .args(["-np", &Lane::ALL.len().to_string()])
             .args(["--port", &port.to_string()])
             .env("LLAMA_API_KEY", &key)
             .stdin(Stdio::piped())
@@ -143,7 +140,6 @@ mod tests {
         let files = ModelFiles {
             server: PathBuf::from("/usr/bin/false"),
             model: PathBuf::from("model.gguf"),
-            projector: PathBuf::from("mmproj.gguf"),
         };
         assert_eq!(
             LlamaServer::start(&files).await.unwrap_err(),

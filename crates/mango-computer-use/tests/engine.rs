@@ -27,6 +27,7 @@ struct Seen {
     instructions: String,
     history: Vec<String>,
     images: bool,
+    failure: Option<String>,
 }
 
 const LOOK: u64 = 7;
@@ -81,6 +82,7 @@ impl Planner for Scripted {
             instructions: request.instructions.clone(),
             history: request.history.clone(),
             images: request.images,
+            failure: request.failure.clone(),
         });
         let next = self.replies.lock().unwrap().pop_front();
         let (delay, actions) = next.unwrap_or((
@@ -132,6 +134,7 @@ fn element(id: u32, role: &str, label: &str, secure: bool) -> AxElement {
         secure,
         enabled: true,
         focused: false,
+        selected: false,
     }
 }
 
@@ -698,6 +701,11 @@ async fn failed_step_stops_the_batch_and_reports_the_unattempted_suffix() {
         seen[1].escalate,
         "a failed step escalates the next planning turn"
     );
+    assert_eq!(seen[0].failure, None);
+    assert_eq!(
+        seen[1].failure.as_deref(),
+        Some("desktop action failed: Mail is not installed")
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -799,7 +807,7 @@ fn frames_never_touch_the_disk() {
             }
         }
     }
-    assert!(sources.iter().any(|path| path.ends_with("swooplet/mod.rs")));
+    assert!(sources.iter().any(|path| path.ends_with("local/mod.rs")));
     for path in sources {
         let text = std::fs::read_to_string(&path).unwrap();
         for forbidden in [
@@ -1141,6 +1149,96 @@ async fn a_request_that_never_finishes_stops_after_twelve_steps() {
     start(&live, "busca la canción").await;
     live.state(LiveState::Error).await;
     assert_eq!(live.driver.executed().len(), 12);
+}
+
+#[derive(Default)]
+struct Ahead {
+    prepared: Mutex<Vec<String>>,
+    planned: AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl Planner for Ahead {
+    async fn plan(&self, _request: &PlanRequest) -> Result<PlanOutcome, PlannerError> {
+        self.planned.fetch_add(1, Ordering::SeqCst);
+        Ok(PlanOutcome {
+            reply: ModelReply {
+                actions: vec![click_at(40.0, 300.0)],
+                ..ModelReply::default()
+            },
+            ..PlanOutcome::default()
+        })
+    }
+
+    fn speculative(&self) -> bool {
+        false
+    }
+
+    fn step_limit(&self) -> u32 {
+        2
+    }
+
+    fn reads_ahead(&self) -> bool {
+        true
+    }
+
+    async fn prepare(&self, snapshot: &AxSnapshot) {
+        self.prepared.lock().unwrap().push(snapshot.app.clone());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_planner_that_reads_ahead_and_sets_its_own_step_limit_is_obeyed() {
+    let driver = MockDriver::default();
+    driver.set_snapshot(AxSnapshot {
+        app: "Music".into(),
+        ..AxSnapshot::default()
+    });
+    let planner = Arc::new(Ahead::default());
+    let (sender, mut events) = mpsc::unbounded_channel();
+    let handle = LiveEngine::spawn(
+        Arc::new(driver.clone()),
+        planner.clone(),
+        EngineConfig::default(),
+        Arc::new(move |event| {
+            let _ = sender.send(event);
+        }),
+    );
+    for words in ["pon", "pon la", "pon la siguiente"] {
+        let partial = SpeechEvent::Partial { text: words.into() };
+        assert!(handle.send(LiveCommand::Speech(partial)).await);
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(*planner.prepared.lock().unwrap(), ["Music"]);
+    assert_eq!(planner.planned.load(Ordering::SeqCst), 0);
+    let last = SpeechEvent::Final {
+        text: "pon la siguiente".into(),
+    };
+    assert!(handle.send(LiveCommand::Speech(last)).await);
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let event = events.recv().await.expect("engine stopped");
+            if matches!(
+                event,
+                LiveEvent::State {
+                    state: LiveState::Error,
+                    ..
+                }
+            ) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the request stops at the step limit of its planner");
+    assert_eq!(planner.planned.load(Ordering::SeqCst), 2);
+    assert_eq!(driver.executed().len(), 2);
+    let partial = SpeechEvent::Partial {
+        text: "y luego".into(),
+    };
+    assert!(handle.send(LiveCommand::Speech(partial)).await);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(planner.prepared.lock().unwrap().len(), 2);
 }
 
 #[tokio::test(start_paused = true)]

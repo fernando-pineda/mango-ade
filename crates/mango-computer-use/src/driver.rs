@@ -22,6 +22,8 @@ pub struct AxElement {
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub focused: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub selected: bool,
 }
 
 fn enabled() -> bool {
@@ -224,6 +226,15 @@ pub enum ExecAction {
     Menu {
         path: Vec<String>,
     },
+    QuitApp {
+        name: String,
+    },
+    Volume {
+        percent: u32,
+    },
+    Brightness {
+        percent: u32,
+    },
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -408,7 +419,27 @@ mod tests {
             secure: false,
             enabled: true,
             focused: false,
+            selected: false,
         }
+    }
+
+    #[test]
+    fn new_actions_reach_the_helper_by_name() {
+        let wire = |action: &ExecAction| serde_json::to_value(action).unwrap();
+        assert_eq!(
+            wire(&ExecAction::QuitApp {
+                name: "Spotify".into()
+            }),
+            serde_json::json!({"op": "quit_app", "name": "Spotify"})
+        );
+        assert_eq!(
+            wire(&ExecAction::Volume { percent: 30 }),
+            serde_json::json!({"op": "volume", "percent": 30})
+        );
+        assert_eq!(
+            wire(&ExecAction::Brightness { percent: 80 }),
+            serde_json::json!({"op": "brightness", "percent": 80})
+        );
     }
 
     #[test]

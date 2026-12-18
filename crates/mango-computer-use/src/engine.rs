@@ -16,7 +16,7 @@ use crate::frame::{Frame, TileHash};
 use crate::geometry::{CoordinateSpace, Mapper, Point, Rect};
 use crate::guard::{self, GuardContext, Verdict};
 use crate::narration::Narration;
-use crate::protocol::{Action, Annotation, Mode, Target};
+use crate::protocol::{Action, Annotation, Mode, OCR_BASE, Target};
 use crate::speech::{Decision, IncrementalDispatcher, SpeechEvent};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -240,6 +240,8 @@ impl LiveEngine {
             started: Instant::now(),
             annotations: 0,
             failures: 0,
+            failure: None,
+            prepared: false,
             retry_at: None,
             resume_at: None,
         };
@@ -275,8 +277,8 @@ const MAX_FAILURES: u32 = 3;
 const STALL_LIMIT: u32 = 4;
 const REPEAT_LIMIT: u32 = 3;
 const SCROLL_LIMIT: u32 = 6;
-const STEP_LIMIT: u32 = 12;
 const LABELED_ENOUGH: usize = 8;
+const PLAIN_ROLES: [&str; 2] = ["text", "image"];
 const RECENT_TURNS: usize = 6;
 const USER_IDLE: Duration = Duration::from_secs(2);
 const THREAD_LINES: usize = 40;
@@ -310,6 +312,7 @@ struct TurnResult {
     unchanged: bool,
     look: bool,
     idle: bool,
+    failure: Option<String>,
 }
 
 enum Wake {
@@ -414,6 +417,8 @@ struct Runner {
     started: Instant,
     annotations: u64,
     failures: u32,
+    failure: Option<String>,
+    prepared: bool,
     retry_at: Option<Instant>,
     resume_at: Option<Instant>,
 }
@@ -570,6 +575,7 @@ impl Runner {
                     text: text.clone(),
                     is_final: false,
                 });
+                self.read_ahead();
                 self.dispatcher.on_partial(text, self.now())
             }
             SpeechEvent::Final { text } => {
@@ -577,12 +583,26 @@ impl Runner {
                     text: text.clone(),
                     is_final: true,
                 });
+                self.prepared = false;
                 Some(self.dispatcher.on_final(text))
             }
         };
         if let Some(decision) = decision {
             self.decide(decision).await;
         }
+    }
+
+    fn read_ahead(&mut self) {
+        if self.prepared || self.turn.is_some() || !self.planner.reads_ahead() {
+            return;
+        }
+        self.prepared = true;
+        let (driver, planner) = (self.driver.clone(), self.planner.clone());
+        tokio::spawn(async move {
+            if let Ok(snapshot) = driver.accessibility().await {
+                planner.prepare(&snapshot).await;
+            }
+        });
     }
 
     async fn decide(&mut self, decision: Decision) {
@@ -632,6 +652,7 @@ impl Runner {
         self.paused = None;
         self.errored = false;
         self.failures = 0;
+        self.failure = None;
         self.retry_at = None;
         self.frame_changed = true;
         self.stalled = 0;
@@ -694,6 +715,7 @@ impl Runner {
         self.goal = None;
         self.held = false;
         self.paused = None;
+        self.prepared = false;
         self.dispatcher = IncrementalDispatcher::new(self.config.stability);
         let _ = self.driver.set_agent_active(false).await;
         if self.config.overlay {
@@ -748,6 +770,7 @@ impl Runner {
             look: self.look,
             idle: self.idle,
             escalate,
+            failure: self.failure.clone(),
             previous: self.frames.clone(),
             last_hash: self.last_hash,
             annotation_base: self.annotations,
@@ -781,6 +804,7 @@ impl Runner {
         if !matches!(result.outcome, Outcome::Failed(_)) {
             self.failures = 0;
         }
+        self.failure.clone_from(&result.failure);
         self.annotations = result.annotations;
         self.frame_changed = match (result.hash, self.last_hash) {
             (Some(now), Some(before)) => now.differs(&before),
@@ -845,7 +869,9 @@ impl Runner {
                 self.state(LiveState::Holding, None);
             }
             Outcome::Continue
-                if self.stalled >= STALL_LIMIT || looping || self.step >= STEP_LIMIT =>
+                if self.stalled >= STALL_LIMIT
+                    || looping
+                    || self.step >= self.planner.step_limit() =>
             {
                 self.goal = None;
                 let _ = self.driver.set_agent_active(false).await;
@@ -911,6 +937,7 @@ struct TurnContext {
     look: bool,
     idle: bool,
     escalate: bool,
+    failure: Option<String>,
     previous: Vec<Frame>,
     last_hash: Option<TileHash>,
     annotation_base: u64,
@@ -972,6 +999,7 @@ impl TurnContext {
             unchanged: false,
             look: false,
             idle: false,
+            failure: None,
         };
         let _ = self.driver.set_agent_active(self.mode == Mode::Act).await;
         self.state(LiveState::Seeing);
@@ -1031,6 +1059,7 @@ impl TurnContext {
                     escalate: self.escalate,
                     images,
                     step: self.step,
+                    failure: self.failure.clone(),
                 };
                 let inference = Instant::now();
                 let planned = self.cancellable(self.planner.plan(&request)).await;
@@ -1139,6 +1168,7 @@ impl TurnContext {
                                 }
                                 Action::Hotkey { .. }
                                 | Action::OpenApp { .. }
+                                | Action::QuitApp { .. }
                                 | Action::OpenUrl { .. }
                                 | Action::Menu { .. } => Some(None),
                                 _ => focus,
@@ -1335,8 +1365,11 @@ fn describe(action: &Action) -> String {
         Action::Type { text, .. } => format!("type {} chars", text.chars().count()),
         Action::Hotkey { keys } => format!("hotkey {}", keys.join("+")),
         Action::OpenApp { name } => format!("open_app {name}"),
+        Action::QuitApp { name } => format!("quit_app {name}"),
         Action::OpenUrl { url } => format!("open_url {url}"),
         Action::Menu { path } => format!("menu {}", path.join(" > ")),
+        Action::SetVolume { percent } => format!("set_volume {percent}"),
+        Action::SetBrightness { percent } => format!("set_brightness {percent}"),
         Action::Wait { ms } => format!("wait {ms} ms"),
         Action::Annotate(annotation) => format!(
             "annotate {}",
@@ -1351,11 +1384,17 @@ fn describe(action: &Action) -> String {
     }
 }
 
+fn actionable(element: &AxElement) -> bool {
+    element.id > OCR_BASE || !PLAIN_ROLES.contains(&element.role.as_str())
+}
+
 fn sparse(snapshot: &AxSnapshot) -> bool {
     snapshot
         .elements
         .iter()
-        .filter(|element| element.enabled && !element.label.trim().is_empty())
+        .filter(|element| {
+            element.enabled && !element.label.trim().is_empty() && actionable(element)
+        })
         .count()
         < LABELED_ENOUGH
 }
@@ -1371,6 +1410,7 @@ fn failed(
     telemetry.actions.push(record(action, "failed"));
     skip(telemetry, &actions[index + 1..], "not_attempted");
     result.errored = true;
+    result.failure = Some(error.to_owned());
     let rest: Vec<String> = actions[index + 1..].iter().map(describe).collect();
     result.history.push(if rest.is_empty() {
         format!("you: {} failed: {error}", describe(action))
@@ -1434,7 +1474,10 @@ fn quantize(value: f64) -> i64 {
 
 fn reshapes(action: &Action) -> bool {
     match action {
-        Action::OpenUrl { .. } | Action::OpenApp { .. } | Action::Menu { .. } => true,
+        Action::OpenUrl { .. }
+        | Action::OpenApp { .. }
+        | Action::QuitApp { .. }
+        | Action::Menu { .. } => true,
         Action::Hotkey { keys } => keys.iter().any(|key| {
             ["cmd", "ctrl", "return", "enter", "escape", "esc"]
                 .contains(&key.to_ascii_lowercase().as_str())
@@ -1523,8 +1566,15 @@ fn resolve(action: &Action, snapshot: &AxSnapshot, mapper: &Mapper) -> Option<Ex
             keys: keys.iter().map(|key| guard::canonical_key(key)).collect(),
         },
         Action::OpenApp { name } => ExecAction::OpenApp { name: name.clone() },
+        Action::QuitApp { name } => ExecAction::QuitApp { name: name.clone() },
         Action::OpenUrl { url } => ExecAction::OpenUrl { url: url.clone() },
         Action::Menu { path } => ExecAction::Menu { path: path.clone() },
+        Action::SetVolume { percent } => ExecAction::Volume {
+            percent: (*percent).min(100),
+        },
+        Action::SetBrightness { percent } => ExecAction::Brightness {
+            percent: (*percent).min(100),
+        },
         _ => return None,
     })
 }

@@ -11,7 +11,7 @@ export type VoiceEngine = v.InferOutput<typeof voiceEngineSchema>
 export const actionSpeedSchema = v.picklist(["deliberate", "balanced", "fast"])
 export type ActionSpeed = v.InferOutput<typeof actionSpeedSchema>
 
-export const plannerKindSchema = v.picklist(["swooplet", "cerebras"])
+export const plannerKindSchema = v.picklist(["local", "cerebras"])
 export type PlannerKind = v.InferOutput<typeof plannerKindSchema>
 
 export const settingsSchema = v.object({

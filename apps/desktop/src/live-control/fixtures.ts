@@ -1,7 +1,7 @@
 import type { LiveSettings, LiveStatus } from "./ipc"
 
 export const SETTINGS: LiveSettings = {
-  engine: "swooplet",
+  engine: "local",
   local_server: "",
   local_models: "",
   model: "qwen-3.8-27b",
