@@ -7,13 +7,14 @@ use crate::driver::{
     AxSnapshot, DesktopDriver, DriverError, DriverEvent, ExecAction, OverlayCommand,
     PermissionKind, Permissions,
 };
-use crate::frame::Frame;
+use crate::frame::{Frame, TileHash};
 use crate::geometry::DisplayGeometry;
 use crate::voice::{VoiceModelStatus, VoiceSettings};
 
 #[derive(Debug, Default)]
 struct MockState {
     frame_seq: u64,
+    frames: usize,
     executed: Vec<ExecAction>,
     overlays: Vec<OverlayCommand>,
     snapshot: AxSnapshot,
@@ -56,6 +57,10 @@ impl MockDriver {
         self.with(|state| state.snapshot = snapshot);
     }
 
+    pub fn frames(&self) -> usize {
+        self.with(|state| state.frames)
+    }
+
     pub fn executed(&self) -> Vec<ExecAction> {
         self.with(|state| state.executed.clone())
     }
@@ -92,6 +97,10 @@ impl MockDriver {
         let level = u8::try_from((seq * 37) % 200).unwrap_or(0) + 20;
         [level, 255 - level, level / 2]
     }
+
+    fn picture(seq: u64) -> Frame {
+        Frame::solid(seq, 64, 36, Self::shade(seq))
+    }
 }
 
 #[async_trait::async_trait]
@@ -105,8 +114,14 @@ impl DesktopDriver for MockDriver {
     }
 
     async fn frame(&self) -> Result<Frame, DriverError> {
-        let seq = self.with(|state| state.frame_seq);
-        Ok(Frame::solid(seq, 64, 36, Self::shade(seq)))
+        Ok(self.with(|state| {
+            state.frames += 1;
+            Self::picture(state.frame_seq)
+        }))
+    }
+
+    async fn tiles(&self) -> Result<TileHash, DriverError> {
+        Ok(self.with(|state| Self::picture(state.frame_seq)).hash())
     }
 
     async fn display(&self) -> Result<DisplayGeometry, DriverError> {

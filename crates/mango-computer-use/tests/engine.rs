@@ -1291,3 +1291,65 @@ async fn a_reply_without_actions_mid_task_gets_another_turn() {
     );
     assert!(seen[1].images);
 }
+
+#[derive(Default)]
+struct Sightless {
+    frames: Mutex<Vec<bool>>,
+}
+
+#[async_trait::async_trait]
+impl Planner for Sightless {
+    async fn plan(&self, request: &PlanRequest) -> Result<PlanOutcome, PlannerError> {
+        self.frames.lock().unwrap().push(request.frame.is_some());
+        Ok(PlanOutcome {
+            reply: ModelReply {
+                actions: vec![click_at(40.0, 300.0), done()],
+                ..ModelReply::default()
+            },
+            ..PlanOutcome::default()
+        })
+    }
+
+    fn sees_pixels(&self) -> bool {
+        false
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_planner_that_reads_no_pixels_is_never_handed_a_screenshot() {
+    let driver = MockDriver::default();
+    let planner = Arc::new(Sightless::default());
+    let (sender, mut events) = mpsc::unbounded_channel();
+    let handle = LiveEngine::spawn(
+        Arc::new(driver.clone()),
+        planner.clone(),
+        EngineConfig::default(),
+        Arc::new(move |event| {
+            let _ = sender.send(event);
+        }),
+    );
+    let order = LiveCommand::Start {
+        goal: "pulsa guardar".into(),
+        mode: Mode::Act,
+    };
+    assert!(handle.send(order).await);
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let event = events.recv().await.expect("engine stopped");
+            if matches!(
+                event,
+                LiveEvent::State {
+                    state: LiveState::Done,
+                    ..
+                }
+            ) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the request finishes");
+    assert_eq!(*planner.frames.lock().unwrap(), [false]);
+    assert_eq!(driver.frames(), 0);
+    assert_eq!(driver.executed().len(), 1);
+}

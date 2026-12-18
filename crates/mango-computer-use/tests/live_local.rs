@@ -3,7 +3,6 @@ use std::sync::{Arc, Mutex};
 
 use mango_computer_use::cerebras::PlanRequest;
 use mango_computer_use::driver::{AxElement, AxSnapshot};
-use mango_computer_use::frame::Frame;
 use mango_computer_use::geometry::{CoordinateSpace, DisplayGeometry, Mapper, Rect};
 use mango_computer_use::local::apps::{App, AppCatalog};
 use mango_computer_use::local::notes::Notebook;
@@ -68,7 +67,7 @@ fn request(goal: &str) -> PlanRequest {
         goal: goal.into(),
         finalized: true,
         mode: Mode::Act,
-        frame: Frame::solid(1, 1280, 720, [240, 240, 240]),
+        frame: None,
         snapshot: AxSnapshot {
             token: "s1".into(),
             app: "TextEdit".into(),

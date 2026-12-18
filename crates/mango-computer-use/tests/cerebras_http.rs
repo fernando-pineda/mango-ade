@@ -52,7 +52,7 @@ fn request() -> PlanRequest {
         goal: "click save".into(),
         finalized: true,
         mode: Mode::Act,
-        frame: Frame::solid(1, 64, 36, [1, 2, 3]),
+        frame: Some(Frame::solid(1, 64, 36, [1, 2, 3])),
         snapshot: AxSnapshot::default(),
         mapper: Mapper {
             display: DisplayGeometry::default(),

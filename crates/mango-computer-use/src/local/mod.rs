@@ -139,6 +139,10 @@ impl Planner for LocalPlanner {
         true
     }
 
+    fn sees_pixels(&self) -> bool {
+        false
+    }
+
     async fn prepare(&self, snapshot: &AxSnapshot) {
         self.pilot.prepare(&sight::screen(snapshot)).await;
     }

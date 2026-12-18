@@ -978,6 +978,14 @@ impl TurnContext {
             .collect()
     }
 
+    async fn sight(&self) -> Result<(TileHash, Option<Frame>), DriverError> {
+        if self.planner.sees_pixels() {
+            let frame = self.driver.frame().await?;
+            return Ok((frame.hash(), Some(frame)));
+        }
+        Ok((self.driver.tiles().await?, None))
+    }
+
     async fn run(self) -> TurnResult {
         let started = Instant::now();
         let mut telemetry = StepTelemetry {
@@ -1004,14 +1012,14 @@ impl TurnContext {
         let _ = self.driver.set_agent_active(self.mode == Mode::Act).await;
         self.state(LiveState::Seeing);
         let capture = Instant::now();
-        let frame = match self.cancellable(self.driver.frame()).await {
+        let (hash, frame) = match self.cancellable(self.sight()).await {
             None => return self.cancelled(result, telemetry, started),
             Some(Err(error)) => return self.failed(result, telemetry, started, error.to_string()),
-            Some(Ok(frame)) => frame,
+            Some(Ok(sight)) => sight,
         };
         telemetry.capture_ms = ms(capture);
-        result.hash = Some(frame.hash());
-        result.frame = Some(frame.clone());
+        result.hash = Some(hash);
+        result.frame.clone_from(&frame);
         let ax = Instant::now();
         let (snapshot, display) = match self
             .cancellable(async { tokio::join!(self.driver.accessibility(), self.driver.display()) })
@@ -1026,20 +1034,22 @@ impl TurnContext {
             Ok(display) => display,
             Err(error) => return self.failed(result, telemetry, started, error.to_string()),
         };
+        let (frame_width, frame_height) = frame
+            .as_ref()
+            .map_or_else(|| display.points(), |frame| (frame.width, frame.height));
         let mapper = Mapper {
             display,
-            frame_width: frame.width,
-            frame_height: frame.height,
+            frame_width,
+            frame_height,
             space: self.config.space,
         };
         let actions = {
             {
                 self.state(LiveState::Thinking);
-                let images = self.look || sparse(&snapshot);
-                let previous = if images {
-                    self.window(&frame)
-                } else {
-                    Vec::new()
+                let images = frame.is_some() && (self.look || sparse(&snapshot));
+                let previous = match &frame {
+                    Some(frame) if images => self.window(frame),
+                    _ => Vec::new(),
                 };
                 telemetry.frames_sent = if images {
                     u32::try_from(previous.len() + 1).unwrap_or(u32::MAX)

@@ -68,7 +68,7 @@ pub struct PlanRequest {
     pub goal: String,
     pub finalized: bool,
     pub mode: Mode,
-    pub frame: Frame,
+    pub frame: Option<Frame>,
     pub snapshot: AxSnapshot,
     pub mapper: Mapper,
     pub history: Vec<String>,
@@ -119,6 +119,10 @@ pub trait Planner: Send + Sync + 'static {
 
     fn reads_ahead(&self) -> bool {
         false
+    }
+
+    fn sees_pixels(&self) -> bool {
+        true
     }
 
     async fn prepare(&self, snapshot: &AxSnapshot) {
@@ -505,7 +509,7 @@ pub fn request_body(
     let content = if images && request.images {
         let mut content = vec![json!({"type": "text", "text": user_text(request)})];
         content.extend(request.previous.iter().map(image));
-        content.push(image(&request.frame));
+        content.extend(request.frame.iter().map(image));
         Value::Array(content)
     } else {
         Value::String(format!(
@@ -607,7 +611,7 @@ mod tests {
             goal: "entra a mi correo".into(),
             finalized: false,
             mode: Mode::Act,
-            frame: Frame::solid(1, 1280, 831, [10, 20, 30]),
+            frame: Some(Frame::solid(1, 1280, 831, [10, 20, 30])),
             snapshot: AxSnapshot {
                 token: "s7".into(),
                 app: "Safari".into(),
