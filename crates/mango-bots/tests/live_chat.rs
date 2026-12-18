@@ -90,6 +90,7 @@ fn send(daemon: &Daemon, bot: BotId, text: &str) -> tokio::task::JoinHandle<()> 
                 images: Vec::new(),
                 videos: Vec::new(),
                 files: Vec::new(),
+                reply_to: None,
             })
             .await
             .unwrap();
@@ -109,6 +110,7 @@ fn queue(bot: BotId, text: &str) -> BotsRequest {
         images: Vec::new(),
         videos: Vec::new(),
         files: Vec::new(),
+        reply_to: None,
     }
 }
 
@@ -338,6 +340,7 @@ async fn editing_keeps_the_attachments_of_the_message_and_removes_those_of_later
                         data: name.as_bytes().to_vec(),
                         upload: None,
                     }],
+                    reply_to: None,
                 })
                 .await,
             BotsResponse::Accepted
@@ -590,6 +593,7 @@ async fn steering_interrupts_the_turn_and_runs_before_the_queue() {
                 images: Vec::new(),
                 videos: Vec::new(),
                 files: Vec::new(),
+                reply_to: None,
             })
             .await,
         BotsResponse::Accepted
@@ -811,6 +815,7 @@ fn steer(bot: BotId, text: &str) -> BotsRequest {
         images: Vec::new(),
         videos: Vec::new(),
         files: Vec::new(),
+        reply_to: None,
     }
 }
 
@@ -917,6 +922,7 @@ async fn removing_a_queued_message_deletes_its_stored_attachments() {
                     data: b"queued notes".to_vec(),
                     upload: None,
                 }],
+                reply_to: None,
             })
             .await,
         BotsResponse::Accepted

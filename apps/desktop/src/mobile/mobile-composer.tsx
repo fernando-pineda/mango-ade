@@ -54,6 +54,7 @@ export function MobileComposer({
   initialHistory = [],
   tools = null,
   attachmentTiles = false,
+  attachments = true,
   mentions,
   above = null,
   onSubmit,
@@ -77,6 +78,7 @@ export function MobileComposer({
   initialHistory?: readonly string[]
   tools?: ReactNode
   attachmentTiles?: boolean
+  attachments?: boolean
   mentions?: { place: PlaceId; suggestions: readonly AgentSuggestion[] | null }
   above?: ReactNode
   onSubmit: (message: PromptInputMessage) => void | Promise<void>
@@ -222,10 +224,12 @@ export function MobileComposer({
                 <RiAddLine size={17} />
               </PromptInputButton>
             ) : null}
-            <PromptInputAttachButton
-              className="size-8 rounded-full text-text-secondary hover:bg-background-tertiary-default hover:text-text-primary"
-              size="small"
-            />
+            {attachments ? (
+              <PromptInputAttachButton
+                className="size-8 rounded-full text-text-secondary hover:bg-background-tertiary-default hover:text-text-primary"
+                size="small"
+              />
+            ) : null}
             <PromptInputSlashButton
               className="size-8 rounded-full text-text-secondary hover:bg-background-tertiary-default hover:text-text-primary"
               size="small"

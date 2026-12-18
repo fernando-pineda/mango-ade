@@ -1,4 +1,4 @@
-import { RiArchiveStackLine, RiCalendarScheduleLine, RiEraserLine } from "@remixicon/react"
+import { RiArchiveStackLine, RiCalendarScheduleLine, RiEraserLine, RiPauseCircleLine } from "@remixicon/react"
 import { useState, type ReactNode } from "react"
 
 import { ProgramIcon } from "@/sidebar/programs"
@@ -107,8 +107,21 @@ export function ScheduledTaskNotice({ message }: { message: MessageDto }) {
   )
 }
 
+export function GroupNotice({ message }: { message: MessageDto }) {
+  return (
+    <CenteredNotice kind="notice">
+      <p className="flex max-w-full items-start justify-center gap-1.5 text-caption-1-medium text-text-secondary">
+        <RiPauseCircleLine aria-hidden className="mt-0.5 shrink-0 text-foreground-icon-tertiary" size={12} />
+        <span>{messageText(message)}</span>
+      </p>
+    </CenteredNotice>
+  )
+}
+
 export function ChatEventNotice({ message }: { message: MessageDto }) {
   switch (message.kind) {
+    case "notice":
+      return <GroupNotice message={message} />
     case "bot-message":
       return <PeerMessageNotice message={message} />
     case "compaction":

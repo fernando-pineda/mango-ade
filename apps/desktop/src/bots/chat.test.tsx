@@ -27,6 +27,7 @@ import { ChatTranscript, DesktopComposer, QueuedMessages, useChatActions } from 
 import { EMPTY_CHAT, forgetChat, type BotChatState } from "./chat-store"
 import { getBotDraft, getBotDraftFiles, setBotDraft, setBotDraftFiles } from "./drafts"
 import { botBeginUpload, botDiscardUploads, sendToBot, type Bot } from "./ipc"
+import { getReplyTarget, setReplyTarget } from "./reply"
 
 const BOT: Bot = {
   id: 1,
@@ -217,6 +218,22 @@ describe("desktop composer draft attachments", () => {
     expect(sendToBot).not.toHaveBeenCalled()
     expect(getBotDraft("host", 1)).toBe("Look")
     expect(getBotDraftFiles("host", 1)).toEqual([attachment])
+  })
+
+  it("sends the picked reply with the message, clears it, and puts it back when sending fails", async () => {
+    const reply = { messageId: 7, author: "Keeper", bot: 1, excerpt: "the plan" }
+    vi.mocked(sendToBot).mockResolvedValueOnce(undefined)
+    setReplyTarget("host:1", reply)
+    await useChatActions("host", 1).submit({ text: "why?", files: [] })
+    expect(vi.mocked(sendToBot).mock.calls.at(-1)?.[2].reply).toEqual(reply)
+    expect(getReplyTarget("host:1")).toBeUndefined()
+
+    forgetChat("host", 1)
+    vi.mocked(sendToBot).mockRejectedValueOnce(new Error("offline"))
+    setReplyTarget("host:1", reply)
+    await useChatActions("host", 1).submit({ text: "again", files: [] })
+    expect(getReplyTarget("host:1")).toEqual(reply)
+    setReplyTarget("host:1", undefined)
   })
 
   it("releases the preview urls once the message went out", async () => {

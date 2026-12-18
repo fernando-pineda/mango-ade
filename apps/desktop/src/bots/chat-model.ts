@@ -105,7 +105,7 @@ export function editedMessage(original: MessageDto, text: string, sentAtMs: numb
 }
 
 export function hasMedia(message: Pick<MessageDto, "parts">): boolean {
-  return message.parts.some((part) => part.type !== "text")
+  return message.parts.some((part) => part.type !== "text" && part.type !== "reply")
 }
 
 export const KEPT_BEFORE_COMPACTION = 10

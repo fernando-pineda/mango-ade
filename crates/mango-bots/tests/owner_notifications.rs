@@ -201,6 +201,7 @@ async fn owner_messages_still_notify_the_owner() {
             images: Vec::new(),
             videos: Vec::new(),
             files: Vec::new(),
+            reply_to: None,
         })
         .await
         .unwrap();

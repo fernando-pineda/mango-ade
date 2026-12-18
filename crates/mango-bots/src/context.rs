@@ -2,7 +2,7 @@ use std::fmt::Write;
 use std::path::Path;
 
 use mango_protocol::bots::{
-    Bot, BotSpec, ChatMessage, Effort, GenerationStatus, ImageGeneration, Model, Part, Role,
+    Bot, BotId, BotSpec, ChatMessage, Effort, GenerationStatus, ImageGeneration, Model, Part, Role,
     SessionOptions, UiComponent,
 };
 use mango_protocol::session::SessionInfo;
@@ -143,7 +143,12 @@ one bot, id <id> on the machine <place>, and the owner sees it as a chip with th
 When the owner asks you to message, ask or hand work to a mentioned bot, pass <place>:<id> (here \
 macbook:3) as the message_bot target exactly as written, never the name, so bots that share a \
 name on other machines are never confused. Only if message_bot finds no such bot, call bots and \
-pick the one with that id on the machine named <place>. Call the bot by its name in your replies.";
+pick the one with that id on the machine named <place>. Call the bot by its name in your replies. \
+The owner may also tag a group chat as [@Name](group:<place>:<id>), for example [@Launch](group:macbook:4). \
+When the owner asks you to tell, ask or post something to a tagged group, pass <place>:<id> (here \
+macbook:4) as the message_group target exactly as written, and use groups to see its members. In \
+the group, other agents only answer when you tag them with their exact [@Name](agent:<place>:<id>) \
+token, so tag one only when you really need it to act, never to confirm or thank.";
 
 const FILE_SHARING: &str = "Sharing files: never paste file contents into a reply to show them. \
 Write the file to a temporary folder (mktemp -d), send it to the owner's device over the tailnet \
@@ -164,7 +169,8 @@ pub(crate) fn system_prompt(bot: &Bot, private: &Path, generative_ui: bool) -> S
          directly under you and cannot start sessions of their own; inside a worker, the coding \
          agent may use its own in-process subagents. You can also search the web with \
          web_search, read public web pages with web_fetch, discover and message other bots \
-         across this machine and connected peer machines (bots, message_bot), keep a memory \
+         across this machine and connected peer machines (bots, message_bot), list and post to the \
+         group chats you belong to (groups, message_group), keep a memory \
          (remember, forget), drive your own browser display directly (open pages with \
          browser_open, which answers with the page and its elements as refs such as e12; read \
          the page with browser_snapshot, where diff: true lists only what changed; act with \
@@ -483,12 +489,14 @@ fn summary(prefix: String, previous: Option<&ChatMessage>, messages: &[ChatMessa
         let item = match &message.role {
             Role::User => format!("Owner: {excerpt}"),
             Role::Bot => format!("Bot: {excerpt}"),
-            Role::Agent { name, .. } => format!("Agent {name}: {excerpt}"),
+            Role::Agent { name, .. } | Role::Member { name, .. } => {
+                format!("Agent {name}: {excerpt}")
+            }
             Role::PeerBot { place, name, .. } => format!("Bot {name} ({place}): {excerpt}"),
             Role::Task { name, .. } => format!("Scheduled task {name}: {excerpt}"),
             Role::SideAsk => format!("Owner (while busy): {excerpt}"),
             Role::SideReply => format!("Bot (quick reply): {excerpt}"),
-            Role::Compaction | Role::Clear => continue,
+            Role::Compaction | Role::Clear | Role::Notice => continue,
         };
         let extra = if kept.is_empty() {
             item.len()
@@ -629,10 +637,46 @@ fn generation_label(generation: &ImageGeneration) -> String {
     }
 }
 
-fn message_text(message: &ChatMessage) -> String {
+const QUOTE_EXCERPT_CHARS: usize = 160;
+
+pub(crate) fn reply_line(author: &str, excerpt: &str) -> String {
+    format!("[Replying to {author}: \"{excerpt}\"]")
+}
+
+pub(crate) fn quote(message: &ChatMessage, own: Option<(BotId, &str)>) -> Option<Part> {
+    let (author, bot) = match (&message.role, own) {
+        (Role::User | Role::SideAsk, _) => ("You".to_owned(), None),
+        (Role::Bot | Role::SideReply, Some((bot, name))) => (name.to_owned(), Some(bot)),
+        (Role::Member { bot, name, .. }, _) => (name.clone(), Some(*bot)),
+        (Role::PeerBot { name, .. } | Role::Agent { name, .. }, _) => (name.clone(), None),
+        _ => return None,
+    };
+    let text = parts_text(
+        message
+            .parts
+            .iter()
+            .filter(|part| !matches!(part, Part::Reply { .. })),
+    );
+    let excerpt = truncate_chars(&collapse_whitespace(&text), QUOTE_EXCERPT_CHARS);
+    (!excerpt.is_empty()).then_some(Part::Reply {
+        message_id: message.id,
+        author,
+        bot,
+        excerpt,
+    })
+}
+
+pub(crate) fn message_text(message: &ChatMessage) -> String {
+    parts_text(message.parts.iter())
+}
+
+fn parts_text<'a>(parts: impl Iterator<Item = &'a Part>) -> String {
     let mut chunks = Vec::new();
-    for part in &message.parts {
+    for part in parts {
         match part {
+            Part::Reply {
+                author, excerpt, ..
+            } => chunks.push(reply_line(author, excerpt)),
             Part::Text(text) if !text.is_empty() => chunks.push(text.clone()),
             Part::Image {
                 name, mime_type, ..
@@ -716,6 +760,8 @@ pub(crate) fn conversation(recent: &[ChatMessage]) -> String {
             Role::SideAsk => format!("Owner (while you were busy): {trimmed}"),
             Role::SideReply => format!("You (quick reply while busy): {trimmed}"),
             Role::Compaction => format!("Previous conversation summary: {trimmed}"),
+            Role::Member { name, .. } => format!("Agent {name} said: {trimmed}"),
+            Role::Notice => continue,
             Role::Clear => break,
         };
         used += line.len();
@@ -1757,6 +1803,7 @@ mod tests {
             "forget",
             "bots",
             "message_bot",
+            "message_group",
             "schedule_create",
             "schedule_run",
             "task_create",
@@ -1900,6 +1947,8 @@ mod tests {
         assert!(prompt.contains(
             "pass <place>:<id> (here macbook:3) as the message_bot target exactly as written"
         ));
+        assert!(prompt.contains("[@Name](group:<place>:<id>)"));
+        assert!(prompt.contains("pass <place>:<id> (here macbook:4) as the message_group target"));
     }
 
     #[test]
