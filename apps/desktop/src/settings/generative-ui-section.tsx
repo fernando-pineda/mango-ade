@@ -3,6 +3,7 @@ import {
   RiCarouselView,
   RiCheckboxMultipleLine,
   RiImageLine,
+  RiLayoutColumnLine,
   RiLayoutMasonryLine,
   RiListCheck3,
   RiMapPin2Line,
@@ -41,6 +42,7 @@ export const GENERATIVE_UI_CATALOG: readonly { kind: UiComponent["kind"]; title:
   { kind: "weather", title: "Weather", detail: "Now, the week ahead and today's hours over a live sky.", icon: RiSunCloudyLine },
   { kind: "places_map", title: "Places map", detail: "Pins and place cards on a map that expands full screen.", icon: RiMapPin2Line },
   { kind: "questionnaire", title: "Questionnaire", detail: "Questions you answer in the card; the answers go back to the agent.", icon: RiCheckboxMultipleLine },
+  { kind: "ui_options", title: "Design options", detail: "Two or more UI mockups side by side; the one you choose goes back to the agent.", icon: RiLayoutColumnLine },
 ]
 
 export type GenerativeUiState = { enabled: boolean | null; saving: boolean; error: string | null }

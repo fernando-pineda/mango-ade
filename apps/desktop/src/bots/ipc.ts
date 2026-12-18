@@ -202,6 +202,22 @@ const uiComponentSchema = v.variant("kind", [
   v.object({ kind: v.literal("progress"), title: v.optional(v.string()), steps: v.array(v.string()), completed: v.number() }),
   v.object({ kind: v.literal("custom"), slug: v.string(), name: v.string(), format: v.number(), template: v.string(), data: v.string() }),
   v.object({ kind: v.literal("widget"), slug: v.string(), title: v.string(), size: v.optional(v.picklist(["small", "medium", "large"])) }),
+  v.object({
+    kind: v.literal("ui_options"),
+    title: v.optional(v.string()),
+    prompt: v.optional(v.string()),
+    options: v.array(
+      v.object({
+        id: v.string(),
+        title: v.string(),
+        description: v.optional(v.string()),
+        preview: v.variant("type", [
+          v.object({ type: v.literal("html"), html: v.string(), height: v.optional(v.number()) }),
+          v.object({ type: v.literal("image"), media: uiMediaSchema }),
+        ]),
+      }),
+    ),
+  }),
 ])
 
 const generationSchema = v.object({
