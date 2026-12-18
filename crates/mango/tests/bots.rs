@@ -12,8 +12,8 @@ use mango_protocol::MAX_FRAME_LENGTH;
 use mango_protocol::apps::{Apps, AppsRequest, AppsResponse};
 use mango_protocol::bots::{
     Action, AttachmentKind, Avatar, BotEvent, BotId, BotSpec, Bots, BotsError, BotsRequest,
-    BotsResponse, Login, MAX_TRANSFER_CHUNK_BYTES, Outcome, Part, Provider, ProviderStatus, Role,
-    Schedule, SessionOptions, Tone, UiComponent,
+    BotsResponse, GroupMember, GroupSpec, Login, MAX_TRANSFER_CHUNK_BYTES, Outcome, Part, Provider,
+    ProviderStatus, Role, Schedule, SessionOptions, Tone, UiComponent,
 };
 use mango_protocol::session::{Session, SessionId, SessionKey, SessionRequest, SessionResponse};
 use mango_protocol::widgets::{WidgetSize, Widgets, WidgetsRequest, WidgetsResponse};
@@ -544,7 +544,7 @@ async fn models_and_efforts_come_from_the_agent_and_switch_live_and_across_fresh
     assert_eq!(max.effort.as_deref(), Some("max"));
     assert_eq!(
         said(&host.turn(bot, "context").await),
-        "model=\"fake-large\" effort=\"max\" system=\"override\" first=true"
+        "model=\"fake-large\" effort=\"max\" system=\"append\" first=false"
     );
 
     let plain = session_options(&host, set_model(bot, "fake-plain")).await;
@@ -567,7 +567,7 @@ async fn models_and_efforts_come_from_the_agent_and_switch_live_and_across_fresh
     ));
     assert_eq!(
         said(&host.turn(bot, "context").await),
-        "model=\"fake-large\" effort=\"max\" system=\"override\" first=true"
+        "model=\"fake-large\" effort=\"max\" system=\"append\" first=true"
     );
     let BotsResponse::Bots(listed) = host.request(BotsRequest::List).await else {
         panic!("no bots");
@@ -591,7 +591,7 @@ async fn models_and_efforts_come_from_the_agent_and_switch_live_and_across_fresh
     assert_eq!(edited.spec.effort.as_deref(), Some("max"));
     assert_eq!(
         said(&host.turn(bot, "context").await),
-        "model=\"fake-large\" effort=\"max\" system=\"override\" first=true"
+        "model=\"fake-large\" effort=\"max\" system=\"append\" first=true"
     );
 }
 
@@ -659,7 +659,7 @@ async fn a_bot_replies_prompts_an_agent_and_is_held_to_its_tools() {
     let first = host.turn(bot, "context").await;
     assert_eq!(
         said(&first),
-        "model=\"fake-small\" effort=\"high\" system=\"override\" first=true"
+        "model=\"fake-small\" effort=\"high\" system=\"append\" first=false"
     );
     assert_eq!(first.last(), Some(&BotEvent::Finished));
     let echoed = host.turn(bot, "echo hello there").await;
@@ -753,7 +753,7 @@ async fn a_bot_replies_prompts_an_agent_and_is_held_to_its_tools() {
     assert!(matches!(updated, BotsResponse::Bot(_)), "{updated:?}");
     assert_eq!(
         said(&host.turn(bot, "context").await),
-        "model=\"fake-small\" effort=\"high\" system=\"override\" first=true"
+        "model=\"fake-small\" effort=\"high\" system=\"append\" first=true"
     );
 
     host.mango(&["session", "close", &agent.0.to_string()]);
@@ -885,7 +885,7 @@ async fn a_bot_and_its_memory_survive_a_daemon_restart() {
     );
     assert_eq!(
         said(&host.turn(bot, "context").await),
-        "model=\"fake-small\" effort=\"medium\" system=\"override\" first=true"
+        "model=\"fake-small\" effort=\"medium\" system=\"append\" first=true"
     );
 }
 
@@ -1306,7 +1306,7 @@ async fn bot_tools_are_a_closed_set_and_act_only_on_own_reporting_workers() {
     assert_eq!(low.effort.as_deref(), Some("low"));
     assert_eq!(
         said(&host.turn(bot, "context").await),
-        "model=\"fake-small\" effort=\"low\" system=\"override\" first=true"
+        "model=\"fake-small\" effort=\"low\" system=\"append\" first=true"
     );
 
     let demo = host.turn(bot, &format!("demo {}", agent.0)).await;
@@ -4357,6 +4357,100 @@ async fn a_new_agent_session_leaves_auto_mode_with_the_exact_rpc_for_its_provide
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_group_session_sends_the_system_prompt_only_in_session_new() {
+    let helper_dir =
+        std::env::temp_dir().join(format!("mango-group-prompt-{}", std::process::id()));
+    let _cleanup = TempDirGuard(helper_dir.clone());
+    std::fs::create_dir_all(&helper_dir).unwrap();
+    let script = write_prompt_capture_acp_agent(&helper_dir, "acp_sys.py", true);
+    let log = helper_dir.join("group.jsonl");
+    let host = Host::with_providers(&format!(
+        "[[provider]]\nid = \"capture-sys\"\nlabel = \"Capture Sys\"\ncommand = \"{}\"\nrestricted = true\n\n[provider.env]\nPROMPT_CAPTURE_LOG = \"{}\"\n",
+        script.display(),
+        log.display(),
+    ));
+    let BotsResponse::Bot(bot) = host
+        .request(BotsRequest::Create(BotSpec {
+            name: "GroupBot".to_owned(),
+            avatar: Avatar {
+                shape: "mug".to_owned(),
+                color: "#ff6a1a".to_owned(),
+                eyes: None,
+            },
+            provider: "capture-sys".to_owned(),
+            model: None,
+            effort: None,
+            soul: String::new(),
+            instructions: String::new(),
+            workspace: None,
+            extra_args: String::new(),
+        }))
+        .await
+    else {
+        panic!("expected Bot");
+    };
+    let BotsResponse::Group(group) = host
+        .request(BotsRequest::CreateGroup(GroupSpec {
+            name: "Crew".to_owned(),
+            members: vec![GroupMember {
+                bot: bot.id,
+                reply_without_mention: true,
+            }],
+        }))
+        .await
+    else {
+        panic!("expected Group");
+    };
+    assert_eq!(
+        host.request(BotsRequest::SendGroup {
+            group: group.id,
+            text: "hello crew".to_owned(),
+            reply_to: None,
+        })
+        .await,
+        BotsResponse::Accepted
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let captured = loop {
+        let captured = if log.exists() {
+            read_captured_events(&log)
+        } else {
+            Vec::new()
+        };
+        if captured
+            .iter()
+            .any(|entry| entry["method"] == "session/prompt")
+        {
+            break captured;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no group prompt: {captured:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let system = captured
+        .iter()
+        .find(|entry| entry["method"] == "session/new")
+        .unwrap()["systemPrompt"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(system.contains("Base rules (always apply"), "{system}");
+    let prompt = captured
+        .iter()
+        .find(|entry| entry["method"] == "session/prompt")
+        .unwrap()["text"]
+        .as_str()
+        .unwrap();
+    assert!(prompt.contains("hello crew"), "{prompt}");
+    assert!(
+        !prompt.contains("Base rules (always apply"),
+        "the system prompt must not be sent twice: {prompt}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_daemon_base_prompt_and_hidden_reminder_inject_and_custom_instructions_persist() {
     let helper_dir = std::env::temp_dir().join(format!("mango-base-prompt-{}", std::process::id()));
     let _cleanup = TempDirGuard(helper_dir.clone());
@@ -4404,16 +4498,22 @@ async fn the_daemon_base_prompt_and_hidden_reminder_inject_and_custom_instructio
     host.turn(bot, "second message").await;
 
     let captured = read_captured_events(&with_sys_log);
-    let sys_text = captured
+    let session_new = captured
         .iter()
         .find(|entry| entry["method"] == "session/new")
-        .unwrap()["systemPrompt"]["content"][0]["text"]
+        .unwrap();
+    assert_eq!(
+        session_new["systemPrompt"]["mode"], "append",
+        "the provider's own coding-agent prompt must be kept"
+    );
+    let sys_text = session_new["systemPrompt"]["content"][0]["text"]
         .as_str()
         .unwrap();
     assert!(
         sys_text.contains("Base rules (always apply"),
         "expected the daemon base prompt in session/new: {sys_text}"
     );
+    assert!(sys_text.contains("never announce what you are about to check"));
     assert!(sys_text.contains("orchestrator of your own workers"));
     assert!(sys_text.contains("knowledge_for"));
     assert!(sys_text.contains("knowledge_save"));
@@ -4428,6 +4528,12 @@ async fn the_daemon_base_prompt_and_hidden_reminder_inject_and_custom_instructio
         .map(|entry| entry["text"].as_str().unwrap())
         .collect();
     assert_eq!(prompt_texts.len(), 2, "{prompt_texts:?}");
+    for text in &prompt_texts {
+        assert!(
+            !text.contains("Base rules (always apply"),
+            "the system prompt must not be sent twice: {text}"
+        );
+    }
     let override_clause = "If the owner explicitly instructs you to do something directly, do it directly — the user's explicit instructions take priority over this preference.";
     for (idx, text) in prompt_texts.iter().enumerate() {
         assert!(

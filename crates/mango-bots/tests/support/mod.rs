@@ -729,6 +729,11 @@ for line in sys.stdin:
         if command == "fail":
             send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "task exploded"}})
             continue
+        if command in ("refuse", "max-requests", "self-cancel"):
+            update(session, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "I will check that."}})
+            reason = {"refuse": "refusal", "max-requests": "max_turn_requests", "self-cancel": "cancelled"}[command]
+            send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": reason}})
+            continue
         draw(session, command)
         if "Worker report from" in text and "report-say: " in text:
             said = text.split("report-say: ", 1)[1].splitlines()[0]

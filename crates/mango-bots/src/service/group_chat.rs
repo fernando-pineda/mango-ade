@@ -990,9 +990,10 @@ impl<H: Host> Shared<H> {
                     return Err(fatal(self, &running, describe(&error)));
                 }
             };
-            let system =
-                context::system_prompt(bot, &self.workspace(bot.id), settings.generative_ui);
-            context::first_prompt(Some(&system), false, &memory, &[], &body)
+            let system = (!running.system_delivered).then(|| {
+                context::system_prompt(bot, &self.workspace(bot.id), settings.generative_ui)
+            });
+            context::first_prompt(system.as_deref(), false, &memory, &[], &body)
         } else {
             body
         };
