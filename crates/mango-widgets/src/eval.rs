@@ -1,7 +1,7 @@
 use mango_protocol::widgets::WidgetsError;
 use serde_json::{Map, Number, Value};
 
-use crate::schema::Action;
+use crate::schema::{Action, Condition};
 
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
@@ -17,6 +17,7 @@ pub struct Scope<'a> {
     pub data: &'a Value,
     pub item: Option<&'a Value>,
     pub index: Option<usize>,
+    pub now: &'a Value,
 }
 
 pub fn lookup<'a>(scope: &'a Scope<'a>, path: &str) -> Option<Value> {
@@ -25,6 +26,7 @@ pub fn lookup<'a>(scope: &'a Scope<'a>, path: &str) -> Option<Value> {
         "state" => scope.state,
         "data" => scope.data,
         "item" => scope.item?,
+        "now" => scope.now,
         "index" => return scope.index.map(|index| Value::from(index as u64)),
         _ => return None,
     };
@@ -108,6 +110,35 @@ pub fn render(template: &str, scope: &Scope<'_>) -> String {
     }
     out.push_str(rest);
     out
+}
+
+pub fn visible(condition: &Condition, scope: &Scope<'_>) -> bool {
+    let value = lookup(scope, &condition.path);
+    let shown = match (&condition.equals_path, &condition.equals) {
+        (Some(other), _) => match (value, lookup(scope, other)) {
+            (Some(left), Some(right)) => same(&left, &right),
+            _ => false,
+        },
+        (None, Some(expected)) => same(value.as_ref().unwrap_or(&Value::Null), expected),
+        (None, None) => truthy(value.as_ref()),
+    };
+    shown != condition.not
+}
+
+fn same(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Number(left), Value::Number(right)) => left.as_f64() == right.as_f64(),
+        (Value::Array(left), Value::Array(right)) => {
+            left.len() == right.len() && left.iter().zip(right).all(|(a, b)| same(a, b))
+        }
+        (Value::Object(left), Value::Object(right)) => {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .all(|(key, value)| right.get(key).is_some_and(|other| same(value, other)))
+        }
+        _ => left == right,
+    }
 }
 
 pub fn truthy(value: Option<&Value>) -> bool {
@@ -249,6 +280,11 @@ pub fn merge_top(target: &mut Value, patch: Value) -> Result<(), WidgetsError> {
             "the change must be a JSON object".to_owned(),
         ));
     };
+    merge_object(target, patch);
+    Ok(())
+}
+
+pub fn merge_object(target: &mut Value, patch: Map<String, Value>) {
     if !target.is_object() {
         *target = Value::Object(Map::new());
     }
@@ -261,7 +297,6 @@ pub fn merge_top(target: &mut Value, patch: Value) -> Result<(), WidgetsError> {
             }
         }
     }
-    Ok(())
 }
 
 pub fn pick(value: Value, path: Option<&str>) -> Result<Value, String> {

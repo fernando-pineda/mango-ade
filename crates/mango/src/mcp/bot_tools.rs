@@ -6,9 +6,9 @@ use base64::engine::general_purpose::STANDARD;
 use mango_protocol::bots::{
     Action, Bots, BotsError, BotsRequest, BotsResponse, BrowserStep, BrowserWait, Computer,
     FlowCommand, ImageFormat, Key, MAX_SENT_KEYS, MediaKind, MediaSource, Metric, Outcome,
-    PageRequest, PageToolCall, ScrollDirection, Tone, UiChartKind, UiComponent, UiMedia, UiNumber,
-    UiOption, UiPlace, UiQuestion, UiSelect, UiSeries, UiSky, UiWeather, UiWeatherCondition,
-    UiWeatherDay, UiWeatherHour,
+    PageRequest, PageToolCall, ScrollDirection, Tone, UiChartKind, UiComponent, UiDesignOption,
+    UiMedia, UiNumber, UiOption, UiOptionPreview, UiPlace, UiQuestion, UiSelect, UiSeries, UiSky,
+    UiWeather, UiWeatherCondition, UiWeatherDay, UiWeatherHour,
 };
 use mango_protocol::session::SessionId;
 use mango_protocol::widgets::WidgetSize;
@@ -223,7 +223,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "render_ui",
-            description: "Show the owner a Generative UI card in the chat, rendered with the app's design system. One card per call, by kind: image (a screenshot or evidence picture), carousel (several images or videos), video, metrics (stat cards), table, chart (area: trends over labels; bar: per-label comparison, a second series draws as a line; ranked: one series as a sorted breakdown), progress (multi-step task status), callout (a status notice), weather (a forecast card), places_map (places on a map), questionnaire (questions the owner answers in the card; their answers come back as a chat message), custom (a saved custom component by slug, with data for its props) or widget (a live preview of a Mango Home Screen widget by slug, with an optional size, plus the hint to add it on the Home Screen). Media src and place photos are absolute local file paths on this machine or http(s) URLs; local files are copied into the chat so the owner sees them on every device.",
+            description: "Show the owner a Generative UI card in the chat, rendered with the app's design system. One card per call, by kind: image (a screenshot or evidence picture), carousel (several images or videos), video, metrics (stat cards), table, chart (area: trends over labels; bar: per-label comparison, a second series draws as a line; ranked: one series as a sorted breakdown), progress (multi-step task status), callout (a status notice), weather (a forecast card), places_map (places on a map), questionnaire (questions the owner answers in the card; their answers come back as a chat message), custom (a saved custom component by slug, with data for its props), widget (a live preview of a Mango Home Screen widget by slug, with an optional size, plus the hint to add it on the Home Screen) or ui_options (2 to 4 design options side by side, each a pure HTML + Tailwind mockup or an image; the owner picks one and the choice comes back as a chat message). Media src and place photos are absolute local file paths on this machine or http(s) URLs; local files are copied into the chat so the owner sees them on every device.",
             input_schema: || {
                 let media = json!({
                     "type": "object",
@@ -322,9 +322,36 @@ pub fn tools() -> Vec<Tool> {
                         "additionalProperties": false,
                     },
                 });
+                let options = json!({
+                    "type": "array",
+                    "minItems": 2,
+                    "maxItems": 4,
+                    "description": "ui_options: 2 to 4 distinct design options shown in two columns. Give each either html or image.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": { "type": "string", "minLength": 1, "description": "Unique id, such as option-a." },
+                            "title": { "type": "string", "minLength": 1, "description": "Short option name." },
+                            "description": { "type": "string", "description": "One line on the idea or its tradeoff." },
+                            "html": { "type": "string", "minLength": 1, "maxLength": 65536, "description": "Body markup styled only with Tailwind CSS v4 classes (dark: variants, arbitrary values and mango-* theme colors work). No scripts, event handlers or external stylesheets; images only as https or data URLs." },
+                            "height": { "type": "integer", "minimum": 120, "maximum": 1600, "description": "html: preview height in px, default 320." },
+                            "image": {
+                                "type": "object",
+                                "properties": {
+                                    "src": { "type": "string", "minLength": 1, "description": "Absolute local file path or http(s) URL." },
+                                    "alt": { "type": "string" },
+                                },
+                                "required": ["src"],
+                                "additionalProperties": false,
+                            },
+                        },
+                        "required": ["id", "title"],
+                        "additionalProperties": false,
+                    },
+                });
                 object(
                     json!({
-                        "kind": { "type": "string", "enum": ["image", "carousel", "video", "metrics", "table", "chart", "progress", "callout", "weather", "places_map", "questionnaire", "custom", "widget"] },
+                        "kind": { "type": "string", "enum": ["image", "carousel", "video", "metrics", "table", "chart", "progress", "callout", "weather", "places_map", "questionnaire", "custom", "widget", "ui_options"] },
                         "title": { "type": "string", "description": "Optional heading (required for callout)." },
                         "src": { "type": "string", "minLength": 1, "description": "image and video: absolute local file path or http(s) URL." },
                         "alt": { "type": "string", "description": "image and video: short description of the media." },
@@ -362,6 +389,8 @@ pub fn tools() -> Vec<Tool> {
                         "data": { "type": "object", "description": "custom: values for the component's props." },
                         "slug": { "type": "string", "minLength": 1, "description": "widget: the slug of a Mango widget (widget_list)." },
                         "size": { "type": "string", "enum": ["small", "medium", "large"], "description": "widget: preview size, default the widget's first supported size." },
+                        "prompt": { "type": "string", "description": "ui_options: what the owner is choosing, shown under the title." },
+                        "options": options,
                     }),
                     &["kind"],
                 )
@@ -768,6 +797,36 @@ pub fn tools() -> Vec<Tool> {
                         target: message.target,
                         text: message.text,
                     })
+                })
+            },
+        },
+        Tool {
+            name: "groups",
+            description: "List the group chats on this machine that you belong to as JSON: id, target (place:id), name and the member agents (id, name).",
+            input_schema: || object(json!({}), &[]),
+            annotations: READS,
+            call: |arguments| {
+                act_with(arguments, |_: NoArguments| {
+                    knowledge_action("groups", &json!({}))
+                })
+            },
+        },
+        Tool {
+            name: "message_group",
+            description: "Post a message to a group chat you belong to, as yourself. Target is place:id (from groups or a [@Name](group:place:id) mention) or the numeric id. Other members only answer when you tag them with their exact [@Name](agent:place:id) token; never tag an agent just to confirm or thank.",
+            input_schema: || {
+                object(
+                    json!({
+                        "target": { "type": "string", "minLength": 1, "description": "Group address: place:id (e.g. local:4) or the numeric group id." },
+                        "text": { "type": "string", "minLength": 1, "description": "Message text to post to the group." },
+                    }),
+                    &["target", "text"],
+                )
+            },
+            annotations: WRITES,
+            call: |arguments| {
+                act_with(arguments, |message: MessageGroupArguments| {
+                    knowledge_action("message_group", &message)
                 })
             },
         },
@@ -1266,6 +1325,30 @@ enum RenderUi {
         slug: String,
         size: Option<WidgetSize>,
     },
+    #[serde(rename = "ui_options")]
+    UiOptions {
+        title: Option<String>,
+        prompt: Option<String>,
+        options: Vec<DesignOptionArg>,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DesignOptionArg {
+    id: String,
+    title: String,
+    description: Option<String>,
+    html: Option<String>,
+    height: Option<u32>,
+    image: Option<OptionImageArg>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OptionImageArg {
+    src: String,
+    alt: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1526,7 +1609,43 @@ fn render_ui(input: RenderUi) -> Result<Action, CommandError> {
             title: String::new(),
             size,
         },
+        RenderUi::UiOptions {
+            title,
+            prompt,
+            options,
+        } => UiComponent::UiOptions {
+            title,
+            prompt,
+            options: options
+                .into_iter()
+                .map(design_option)
+                .collect::<Result<_, _>>()?,
+        },
     }))
+}
+
+fn design_option(option: DesignOptionArg) -> Result<UiDesignOption, CommandError> {
+    let preview = match (option.html, option.image) {
+        (Some(html), None) => UiOptionPreview::Html {
+            html,
+            height: option.height,
+        },
+        (None, Some(image)) if option.height.is_none() => UiOptionPreview::Image {
+            media: media(MediaKind::Image, image.src, image.alt, None, None),
+        },
+        _ => {
+            return Err(CommandError::Refused(format!(
+                "ui_options option {:?} needs either html (with an optional height) or image",
+                option.id
+            )));
+        }
+    };
+    Ok(UiDesignOption {
+        id: option.id,
+        title: option.title,
+        description: option.description,
+        preview,
+    })
 }
 
 #[derive(Deserialize)]
@@ -2065,6 +2184,13 @@ struct ScheduleArgs {
     enabled: Option<bool>,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MessageGroupArguments {
+    target: String,
+    text: String,
+}
+
 fn knowledge_action(tool: &str, args: &impl Serialize) -> Result<Action, CommandError> {
     let input =
         serde_json::to_string(args).map_err(|error| CommandError::Refused(error.to_string()))?;
@@ -2384,6 +2510,52 @@ mod tests {
                 size: Some(WidgetSize::Small),
             }
         );
+        assert_eq!(
+            parse(json!({
+                "kind": "ui_options", "title": "Sidebar",
+                "options": [
+                    { "id": "a", "title": "Compact", "html": "<div class=\"flex\">A</div>", "height": 240 },
+                    { "id": "b", "title": "Photo", "description": "Moodboard", "image": { "src": "/tmp/b.png" } },
+                ],
+            })),
+            UiComponent::UiOptions {
+                title: Some("Sidebar".to_owned()),
+                prompt: None,
+                options: vec![
+                    UiDesignOption {
+                        id: "a".to_owned(),
+                        title: "Compact".to_owned(),
+                        description: None,
+                        preview: UiOptionPreview::Html {
+                            html: r#"<div class="flex">A</div>"#.to_owned(),
+                            height: Some(240),
+                        },
+                    },
+                    UiDesignOption {
+                        id: "b".to_owned(),
+                        title: "Photo".to_owned(),
+                        description: Some("Moodboard".to_owned()),
+                        preview: UiOptionPreview::Image {
+                            media: UiMedia {
+                                kind: MediaKind::Image,
+                                source: MediaSource::Path("/tmp/b.png".to_owned()),
+                                alt: String::new(),
+                                title: None,
+                                caption: None,
+                            },
+                        },
+                    },
+                ],
+            }
+        );
+        for broken in [
+            json!({ "id": "a", "title": "Both", "html": "<p>a</p>", "image": { "src": "/tmp/a.png" } }),
+            json!({ "id": "a", "title": "Neither" }),
+            json!({ "id": "a", "title": "Sized image", "height": 200, "image": { "src": "/tmp/a.png" } }),
+        ] {
+            let input = json!({ "kind": "ui_options", "options": [broken, { "id": "b", "title": "B", "html": "<p>b</p>" }] });
+            assert!(render_ui(serde_json::from_value(input).unwrap()).is_err());
+        }
         assert_eq!(
             parse(json!({ "kind": "progress", "steps": ["Build", "Ship"] })),
             UiComponent::Progress {

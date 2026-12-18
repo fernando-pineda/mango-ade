@@ -90,6 +90,16 @@
         "word": "é"
       },
       "expect": "[][b][2]"
+    },
+    {
+      "template": "{{now.weekday_short}} {{now.date}} {{now.hour}}h",
+      "state": {},
+      "data": {},
+      "now": {
+        "at_ms": 1797831000000,
+        "timezone": "America/Merida"
+      },
+      "expect": "Sun 2026-12-20 23h"
     }
   ],
   "apply": [
@@ -267,6 +277,389 @@
         "path": "items.+1"
       },
       "error": true
+    }
+  ],
+  "now": [
+    {
+      "at_ms": 1797831000000,
+      "timezone": "America/Merida",
+      "expect": {
+        "date": "2026-12-20",
+        "year": 2026,
+        "month": 12,
+        "day": 20,
+        "weekday": 6,
+        "weekday_name": "Sunday",
+        "weekday_short": "Sun",
+        "month_name": "December",
+        "month_short": "Dec",
+        "hour": 23,
+        "days_in_month": 31
+      }
+    },
+    {
+      "at_ms": 1797832800000,
+      "timezone": "America/Merida",
+      "expect": {
+        "date": "2026-12-21",
+        "year": 2026,
+        "month": 12,
+        "day": 21,
+        "weekday": 0,
+        "weekday_name": "Monday",
+        "weekday_short": "Mon",
+        "month_name": "December",
+        "month_short": "Dec",
+        "hour": 0,
+        "days_in_month": 31
+      }
+    },
+    {
+      "at_ms": 1835438400000,
+      "timezone": "UTC",
+      "expect": {
+        "date": "2028-02-29",
+        "year": 2028,
+        "month": 2,
+        "day": 29,
+        "weekday": 1,
+        "weekday_name": "Tuesday",
+        "weekday_short": "Tue",
+        "month_name": "February",
+        "month_short": "Feb",
+        "hour": 12,
+        "days_in_month": 29
+      }
+    },
+    {
+      "at_ms": 1772955000000,
+      "timezone": "America/New_York",
+      "expect": {
+        "date": "2026-03-08",
+        "year": 2026,
+        "month": 3,
+        "day": 8,
+        "weekday": 6,
+        "weekday_name": "Sunday",
+        "weekday_short": "Sun",
+        "month_name": "March",
+        "month_short": "Mar",
+        "hour": 3,
+        "days_in_month": 31
+      }
+    },
+    {
+      "at_ms": 1798729200000,
+      "timezone": "Asia/Tokyo",
+      "expect": {
+        "date": "2027-01-01",
+        "year": 2027,
+        "month": 1,
+        "day": 1,
+        "weekday": 4,
+        "weekday_name": "Friday",
+        "weekday_short": "Fri",
+        "month_name": "January",
+        "month_short": "Jan",
+        "hour": 0,
+        "days_in_month": 31
+      }
+    }
+  ],
+  "when": [
+    {
+      "when": {
+        "path": "index",
+        "equals_path": "now.weekday"
+      },
+      "state": {},
+      "data": {},
+      "index": 6,
+      "now": {
+        "at_ms": 1797831000000,
+        "timezone": "America/Merida"
+      },
+      "expect": true
+    },
+    {
+      "when": {
+        "path": "index",
+        "equals_path": "now.weekday"
+      },
+      "state": {},
+      "data": {},
+      "index": 0,
+      "now": {
+        "at_ms": 1797831000000,
+        "timezone": "America/Merida"
+      },
+      "expect": false
+    },
+    {
+      "when": {
+        "path": "item.weekday",
+        "equals_path": "state.today"
+      },
+      "state": {
+        "today": 1.0
+      },
+      "data": {},
+      "item": {
+        "weekday": 1
+      },
+      "expect": true
+    },
+    {
+      "when": {
+        "path": "state.days.6.taken",
+        "equals_path": "data.missing"
+      },
+      "state": {
+        "days": [
+          {
+            "taken": false
+          }
+        ]
+      },
+      "data": {},
+      "expect": false
+    },
+    {
+      "when": {
+        "path": "state.missing",
+        "equals_path": "data.missing",
+        "not": true
+      },
+      "state": {},
+      "data": {},
+      "expect": true
+    },
+    {
+      "when": {
+        "path": "state.view",
+        "equals": "week"
+      },
+      "state": {
+        "view": "week"
+      },
+      "data": {},
+      "expect": true
+    },
+    {
+      "when": {
+        "path": "state.view",
+        "equals": "week",
+        "not": true
+      },
+      "state": {
+        "view": "week"
+      },
+      "data": {},
+      "expect": false
+    },
+    {
+      "when": {
+        "path": "data.missing"
+      },
+      "state": {},
+      "data": {},
+      "expect": false
+    },
+    {
+      "when": {
+        "path": "now.hour"
+      },
+      "state": {},
+      "data": {},
+      "now": {
+        "at_ms": 1797832800000,
+        "timezone": "America/Merida"
+      },
+      "expect": false
+    },
+    {
+      "when": {
+        "path": "now.date",
+        "equals": "2026-12-20"
+      },
+      "state": {},
+      "data": {},
+      "now": {
+        "at_ms": 1797831000000,
+        "timezone": "America/Merida"
+      },
+      "expect": true
+    }
+  ],
+  "roll": [
+    {
+      "spec": {
+        "timezone": "UTC",
+        "state": {
+          "taken": [
+            true,
+            false
+          ],
+          "note": "keep"
+        },
+        "reset": {
+          "every": "week",
+          "state": {
+            "taken": [
+              false,
+              false
+            ]
+          },
+          "upcoming": [
+            1000,
+            2000
+          ]
+        }
+      },
+      "at_ms": 1500,
+      "rolled": true,
+      "expect": {
+        "taken": [
+          false,
+          false
+        ],
+        "note": "keep"
+      }
+    },
+    {
+      "spec": {
+        "timezone": "UTC",
+        "state": {
+          "taken": [
+            true,
+            false
+          ],
+          "note": "keep"
+        },
+        "reset": {
+          "every": "week",
+          "state": {
+            "taken": [
+              false,
+              false
+            ]
+          },
+          "upcoming": [
+            1000,
+            2000
+          ]
+        }
+      },
+      "at_ms": 1000,
+      "rolled": true,
+      "expect": {
+        "taken": [
+          false,
+          false
+        ],
+        "note": "keep"
+      }
+    },
+    {
+      "spec": {
+        "timezone": "UTC",
+        "state": {
+          "taken": [
+            true,
+            false
+          ],
+          "note": "keep"
+        },
+        "reset": {
+          "every": "week",
+          "state": {
+            "taken": [
+              false,
+              false
+            ]
+          },
+          "upcoming": [
+            1000,
+            2000
+          ]
+        }
+      },
+      "at_ms": 999,
+      "rolled": false,
+      "expect": {
+        "taken": [
+          true,
+          false
+        ],
+        "note": "keep"
+      }
+    },
+    {
+      "spec": {
+        "timezone": "UTC",
+        "state": {
+          "taken": [
+            true,
+            false
+          ],
+          "note": "keep"
+        },
+        "reset": {
+          "every": "week",
+          "state": {
+            "taken": [
+              false,
+              false
+            ]
+          },
+          "upcoming": []
+        }
+      },
+      "at_ms": 5000,
+      "rolled": false,
+      "expect": {
+        "taken": [
+          true,
+          false
+        ],
+        "note": "keep"
+      }
+    },
+    {
+      "spec": {
+        "timezone": "UTC",
+        "state": {
+          "streak": 3,
+          "taken": true
+        },
+        "reset": {
+          "every": "day",
+          "state": {
+            "streak": null,
+            "taken": false
+          },
+          "upcoming": [
+            10
+          ]
+        }
+      },
+      "at_ms": 20,
+      "rolled": true,
+      "expect": {
+        "taken": false
+      }
+    },
+    {
+      "spec": {
+        "state": {
+          "taken": true
+        }
+      },
+      "at_ms": 20,
+      "rolled": false,
+      "expect": {
+        "taken": true
+      }
     }
   ]
 }

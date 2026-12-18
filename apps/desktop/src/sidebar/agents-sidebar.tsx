@@ -1,11 +1,14 @@
-import { RiRobot2Line } from "@remixicon/react"
+import { RiFolderAddLine, RiGroupLine, RiRobot2Line } from "@remixicon/react"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react"
 import * as v from "valibot"
 
 import { NoReadyProvider } from "@/bots/bot-dialog"
 import { BotRow, useBotEntries, useBotsRefresh } from "@/bots/bot-row"
-import { botEditorStore, botKey, botsStore, loadProviders, shownBotStore, usableProviders } from "@/bots/store"
+import { folderEditorStore, groupEditorStore, useOrganized } from "@/bots/organization"
+import { organizationErrorStore, useRootDropActive } from "@/bots/organization-drag"
+import { FolderRow, GroupRow, OrganizationDragPill } from "@/bots/organization-rows"
+import { botEditorStore, botKey, botsStore, groupKey, loadProviders, shownBotStore, shownGroupStore, usableProviders } from "@/bots/store"
 import { MangoLogo } from "@/components/brand/mango-logo"
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/base/context-menu/context-menu"
 import { DropdownMenuItem } from "@/components/base/dropdown-menu/dropdown-menu"
@@ -156,15 +159,23 @@ function AgentsPanel() {
   const pinned = useMemo(() => new Set(pinnedList), [pinnedList])
   const collapsed = useMemo(() => new Set(collapsedList), [collapsedList])
   const botEntries = useBotEntries()
+  const organized = useOrganized(botEntries)
   const connected = useMemo(() => places.filter(isConnected), [places])
   useBotsRefresh(connected.map((snapshot) => snapshot.place))
   const rows = useMemo(
-    () => sidebarRows(sessions.values(), pinned, collapsed, botEntries, pinnedBots),
-    [sessions, pinned, collapsed, botEntries, pinnedBots],
+    () => sidebarRows(sessions.values(), pinned, collapsed, botEntries, pinnedBots, organized),
+    [sessions, pinned, collapsed, botEntries, pinnedBots, organized],
   )
   const shownBot = shownBotStore.use((current) => current)
+  const shownGroup = shownGroupStore.use((current) => current)
   const botsShown = viewStore.use((current) => current === "bots")
-  const selectedBotRow = botsShown && shownBot !== null ? botRowKey(botKey(shownBot.place, shownBot.bot)) : null
+  const selectedBotRow = !botsShown
+    ? null
+    : shownGroup !== null
+      ? groupKey(shownGroup.place, shownGroup.group)
+      : shownBot !== null
+        ? botRowKey(botKey(shownBot.place, shownBot.bot))
+        : null
   const selected = useMemo(
     () => selectedRowKey(rows, sessions, focusedAgent, { bots: botEntries, botRow: selectedBotRow }),
     [rows, sessions, focusedAgent, botEntries, selectedBotRow],
@@ -197,6 +208,8 @@ function AgentsPanel() {
       if (botsStore.get().get(place)?.providers == null) void loadProviders(place)
     }
   }, [noBots, connectedKey])
+  const rootDropActive = useRootDropActive()
+  const moveError = organizationErrorStore.use((current) => current)
   const providerLists = connected.map((snapshot) => botsByPlace.get(snapshot.place)?.providers)
   const noReadyProvider =
     providerLists.length > 0 &&
@@ -204,25 +217,48 @@ function AgentsPanel() {
 
   return (
       <div className="flex min-h-0 flex-1 flex-col">
+        <OrganizationDragPill />
         <SectionHeader
           addLabel="New session"
           extra={
-            <DropdownMenuItem
-              data-new-bot=""
-              onClick={() => {
-                botEditorStore.set({ place: null, bot: null })
-              }}
-            >
-              <RiRobot2Line className="text-foreground-icon-secondary" size={16} />
-              New persistent agent
-            </DropdownMenuItem>
+            <>
+              <DropdownMenuItem
+                data-new-bot=""
+                onClick={() => {
+                  botEditorStore.set({ place: null, bot: null })
+                }}
+              >
+                <RiRobot2Line className="text-foreground-icon-secondary" size={16} />
+                New persistent agent
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                data-new-group=""
+                onClick={() => {
+                  groupEditorStore.set({ place: null, group: null })
+                }}
+              >
+                <RiGroupLine className="text-foreground-icon-secondary" size={16} />
+                New group
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                data-new-folder=""
+                onClick={() => {
+                  folderEditorStore.set({ place: null, folder: null })
+                }}
+              >
+                <RiFolderAddLine className="text-foreground-icon-secondary" size={16} />
+                New folder
+              </DropdownMenuItem>
+            </>
           }
           title="Agents"
         />
         <div
           ref={scroller}
-          className="min-h-0 flex-1 overflow-y-auto px-[7px] pb-1"
+          className={cx("min-h-0 flex-1 overflow-y-auto px-[7px] pb-1 transition-colors duration-100", rootDropActive && "bg-background-tertiary-default/60")}
           data-agents-list=""
+          data-drop-active={rootDropActive ? "true" : undefined}
+          data-drop-root=""
         >
           {rows.length === 0 ? (
             noReadyProvider ? (
@@ -250,11 +286,24 @@ function AgentsPanel() {
                       <span>{row.title}</span>
                       <span className="text-text-tertiary tabular-nums">{row.count}</span>
                     </div>
+                  ) : row.kind === "folder" ? (
+                    <FolderRow
+                      collapsed={row.collapsed}
+                      count={row.count}
+                      entering={entering.has(key)}
+                      entry={row.entry}
+                      indicator={row.indicator}
+                      rowKey={row.rowKey}
+                      selected={selected === row.rowKey}
+                    />
+                  ) : row.kind === "group" ? (
+                    <GroupRow entering={entering.has(key)} entry={row.entry} guides={row.guides} selected={selected === row.rowKey} />
                   ) : row.kind === "bot" ? (
                     <BotRow
                       collapsed={row.collapsed}
                       entering={entering.has(key)}
                       entry={row.entry}
+                      guides={row.guides}
                       hasWorkers={row.hasChildren}
                       pinned={pinnedBots.includes(row.entry.key)}
                       selected={selected === row.rowKey}
@@ -336,6 +385,11 @@ function AgentsPanel() {
               )
             })}
           </div>
+          {moveError === null ? null : (
+            <p className="px-2 py-1 text-caption-1-regular break-words text-text-destructive" role="alert">
+              {moveError}
+            </p>
+          )}
           {errors.map((error) => (
             <p key={error} className="px-2 py-1 text-caption-1-regular break-words text-text-destructive" role="alert">
               {error}

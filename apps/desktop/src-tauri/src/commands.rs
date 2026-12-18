@@ -4,7 +4,8 @@ use std::sync::Arc;
 use mango_design::{DesignRequest, DesignResponse, JourneyId};
 use mango_display::family::OwnerInput;
 use mango_protocol::bots::{
-    Avatar, Bot, BotId, BotSpec, BotsRequest, ListedBot, PeerBot, SessionOptions,
+    Avatar, Bot, BotId, BotSpec, BotsRequest, Folder, FolderId, Group, GroupId, GroupSpec,
+    ListedBot, PeerBot, SessionOptions,
 };
 use mango_protocol::session::{
     AgentProviderInfo, ProviderAuthStatus, ProviderTransport, Session, SessionId, SessionInfo,
@@ -1032,6 +1033,7 @@ pub async fn send_to_bot(
     images: Option<Vec<bots::MediaAttachmentInput>>,
     videos: Option<Vec<bots::MediaAttachmentInput>>,
     files: Option<Vec<bots::MediaAttachmentInput>>,
+    reply_to: Option<u64>,
     chunks: Channel<ChunkDto>,
 ) -> Result<(), CommandError> {
     let _guard = keep_alive.acquire();
@@ -1043,6 +1045,7 @@ pub async fn send_to_bot(
             images: images.unwrap_or_default(),
             videos: videos.unwrap_or_default(),
             files: files.unwrap_or_default(),
+            reply_to,
         },
         chunks,
     )
@@ -1073,6 +1076,7 @@ pub async fn queue_bot_message(
     images: Option<Vec<bots::MediaAttachmentInput>>,
     videos: Option<Vec<bots::MediaAttachmentInput>>,
     files: Option<Vec<bots::MediaAttachmentInput>>,
+    reply_to: Option<u64>,
     steer: bool,
 ) -> Result<(), CommandError> {
     bots::enqueue(
@@ -1083,6 +1087,7 @@ pub async fn queue_bot_message(
             images: images.unwrap_or_default(),
             videos: videos.unwrap_or_default(),
             files: files.unwrap_or_default(),
+            reply_to,
         },
         steer,
     )
@@ -1136,7 +1141,7 @@ pub async fn subscribe_bot(
 ) -> Result<bool, CommandError> {
     bots::subscribe(
         &places.connector(place)?,
-        bot,
+        BotsRequest::Subscribe(BotId(bot)),
         chunks,
         keep_alive.inner().clone(),
     )
@@ -1206,6 +1211,191 @@ pub async fn clear_bot(
     bot: u64,
 ) -> Result<(), CommandError> {
     bots::accepted(&places.connector(place)?, BotsRequest::Clear(BotId(bot))).await
+}
+
+#[tauri::command]
+pub async fn bot_organization(
+    places: State<'_, Places>,
+    place: PlaceId,
+) -> Result<bots::OrganizationDto, CommandError> {
+    bots::organization(&places.connector(place.clone())?)
+        .await
+        .map_err(bots::needs_update(&place, "use folders and groups"))
+}
+
+#[tauri::command]
+pub async fn create_bot_folder(
+    places: State<'_, Places>,
+    place: PlaceId,
+    name: String,
+) -> Result<Folder, CommandError> {
+    bots::folder(
+        &places.connector(place)?,
+        BotsRequest::CreateFolder { name },
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn rename_bot_folder(
+    places: State<'_, Places>,
+    place: PlaceId,
+    folder: u64,
+    name: String,
+) -> Result<Folder, CommandError> {
+    bots::folder(
+        &places.connector(place)?,
+        BotsRequest::RenameFolder {
+            folder: FolderId(folder),
+            name,
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_bot_folder(
+    places: State<'_, Places>,
+    place: PlaceId,
+    folder: u64,
+) -> Result<(), CommandError> {
+    bots::accepted(
+        &places.connector(place)?,
+        BotsRequest::DeleteFolder(FolderId(folder)),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn move_bot(
+    places: State<'_, Places>,
+    place: PlaceId,
+    bot: u64,
+    folder: Option<u64>,
+) -> Result<(), CommandError> {
+    bots::accepted(
+        &places.connector(place)?,
+        BotsRequest::MoveBot {
+            bot: BotId(bot),
+            folder: folder.map(FolderId),
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn save_bot_group(
+    places: State<'_, Places>,
+    place: PlaceId,
+    group: Option<u64>,
+    spec: GroupSpec,
+) -> Result<Group, CommandError> {
+    bots::save_group(&places.connector(place)?, group, spec).await
+}
+
+#[tauri::command]
+pub async fn delete_bot_group(
+    places: State<'_, Places>,
+    place: PlaceId,
+    group: u64,
+) -> Result<(), CommandError> {
+    bots::accepted(
+        &places.connector(place)?,
+        BotsRequest::DeleteGroup(GroupId(group)),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn move_bot_group(
+    places: State<'_, Places>,
+    place: PlaceId,
+    group: u64,
+    folder: Option<u64>,
+) -> Result<(), CommandError> {
+    bots::accepted(
+        &places.connector(place)?,
+        BotsRequest::MoveGroup {
+            group: GroupId(group),
+            folder: folder.map(FolderId),
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn bot_group_history(
+    places: State<'_, Places>,
+    place: PlaceId,
+    group: u64,
+) -> Result<bots::GroupHistoryDto, CommandError> {
+    bots::group_history(&places.connector(place)?, group).await
+}
+
+#[tauri::command]
+pub async fn send_to_bot_group(
+    places: State<'_, Places>,
+    place: PlaceId,
+    group: u64,
+    text: String,
+    reply_to: Option<u64>,
+) -> Result<(), CommandError> {
+    bots::accepted(
+        &places.connector(place)?,
+        BotsRequest::SendGroup {
+            group: GroupId(group),
+            text,
+            reply_to,
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn subscribe_bot_group(
+    places: State<'_, Places>,
+    keep_alive: State<'_, KeepAlive>,
+    place: PlaceId,
+    group: u64,
+    bot: u64,
+    chunks: Channel<ChunkDto>,
+) -> Result<bool, CommandError> {
+    bots::subscribe(
+        &places.connector(place)?,
+        BotsRequest::SubscribeGroup {
+            group: GroupId(group),
+            bot: BotId(bot),
+        },
+        chunks,
+        keep_alive.inner().clone(),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn stop_bot_group(
+    places: State<'_, Places>,
+    place: PlaceId,
+    group: u64,
+) -> Result<(), CommandError> {
+    bots::accepted(
+        &places.connector(place)?,
+        BotsRequest::StopGroup(GroupId(group)),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn clear_bot_group(
+    places: State<'_, Places>,
+    place: PlaceId,
+    group: u64,
+) -> Result<(), CommandError> {
+    bots::accepted(
+        &places.connector(place)?,
+        BotsRequest::ClearGroup(GroupId(group)),
+    )
+    .await
 }
 
 #[tauri::command]

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use mango_protocol::widgets::{MAX_DEPTH, MAX_NODES, MIN_REFRESH_SECS, WidgetSize, WidgetsError};
 use serde::Deserialize;
 use serde::de::{self, Deserializer};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 pub const SCHEMA: u16 = 1;
 const MAX_TITLE_CHARS: usize = 60;
@@ -61,6 +61,67 @@ pub struct WidgetSpec {
     pub source: Source,
     #[serde(default)]
     pub url: Option<String>,
+    #[serde(default)]
+    pub timezone: Option<String>,
+    #[serde(default)]
+    pub reset: Option<Reset>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reset {
+    pub every: Every,
+    #[serde(default)]
+    pub week_start: Option<WeekStart>,
+    #[serde(default)]
+    pub at: Option<String>,
+    pub state: Map<String, Value>,
+    #[serde(default)]
+    pub upcoming: Vec<u64>,
+    #[serde(default)]
+    pub last_at: Option<u64>,
+}
+
+impl Reset {
+    pub fn clock(&self) -> Option<(i8, i8)> {
+        let Some(at) = &self.at else {
+            return Some((0, 0));
+        };
+        let (hour, minute) = at.split_once(':')?;
+        let digits = |part: &str| part.len() == 2 && part.bytes().all(|byte| byte.is_ascii_digit());
+        if !digits(hour) || !digits(minute) {
+            return None;
+        }
+        let (hour, minute) = (hour.parse().ok()?, minute.parse().ok()?);
+        ((0..24).contains(&hour) && (0..60).contains(&minute)).then_some((hour, minute))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Every {
+    Day,
+    Week,
+    Month,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WeekStart {
+    #[default]
+    Monday,
+    Tuesday,
+    Wednesday,
+    Thursday,
+    Friday,
+    Saturday,
+    Sunday,
+}
+
+impl WeekStart {
+    pub const fn monday_offset(self) -> i8 {
+        self as i8
+    }
 }
 
 fn schema_version() -> u16 {
@@ -242,6 +303,8 @@ pub struct Condition {
     pub path: String,
     #[serde(default)]
     pub equals: Option<Value>,
+    #[serde(default)]
+    pub equals_path: Option<String>,
     #[serde(default)]
     pub not: bool,
 }
@@ -569,6 +632,16 @@ fn check_spec(spec: &WidgetSpec) -> Result<(), WidgetsError> {
         check_link(url)?;
     }
     check_source(&spec.source)?;
+    if let Some(name) = &spec.timezone
+        && jiff::tz::TimeZone::get(name).is_err()
+    {
+        return Err(invalid(format!(
+            "unknown timezone {name:?}: use an IANA name such as America/New_York"
+        )));
+    }
+    if let Some(reset) = &spec.reset {
+        check_reset(reset)?;
+    }
     let mut count = 0;
     for layout in [
         Some(&spec.layout),
@@ -613,6 +686,12 @@ fn check_node(node: &Node, depth: usize, count: &mut usize) -> Result<(), Widget
     }
     if let Some(condition) = condition(node) {
         check_path(&condition.path, true)?;
+        if let Some(other) = &condition.equals_path {
+            if condition.equals.is_some() {
+                return Err(invalid("when takes equals or equals_path, not both"));
+            }
+            check_path(other, true)?;
+        }
     }
     match node {
         Node::Vstack { children, .. }
@@ -757,13 +836,31 @@ fn check_path(path: &str, rooted: bool) -> Result<(), WidgetsError> {
     let trimmed = path.trim();
     let bad = trimmed.is_empty() || trimmed.split('.').any(str::is_empty);
     let root = trimmed.split('.').next().unwrap_or_default();
-    if bad || (rooted && !matches!(root, "state" | "data" | "item" | "index")) {
+    if bad || (rooted && !matches!(root, "state" | "data" | "item" | "index" | "now")) {
         let expected = if rooted {
-            "a dotted path that starts with state., data. or item."
+            "a dotted path that starts with state., data., item. or now."
         } else {
             "a dotted state path such as score.home"
         };
         return Err(invalid(format!("invalid path {path:?}: use {expected}")));
+    }
+    Ok(())
+}
+
+fn check_reset(reset: &Reset) -> Result<(), WidgetsError> {
+    if reset.clock().is_none() {
+        return Err(invalid(format!(
+            "reset.at {:?} is not a 24-hour HH:MM time",
+            reset.at.as_deref().unwrap_or_default()
+        )));
+    }
+    if reset.week_start.is_some() && reset.every != Every::Week {
+        return Err(invalid("reset.week_start only applies to every: week"));
+    }
+    if reset.state.is_empty() {
+        return Err(invalid(
+            "reset.state needs at least one state key to set when the period starts",
+        ));
     }
     Ok(())
 }

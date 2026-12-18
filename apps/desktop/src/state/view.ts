@@ -16,6 +16,7 @@ export type SettingsSection =
   | "usage"
   | "mods"
   | "live-control"
+  | "voice"
 
 export const settingsSectionStore = createStore<SettingsSection>("appearance")
 

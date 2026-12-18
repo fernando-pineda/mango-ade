@@ -141,8 +141,9 @@ When **Generative UI** is on for a machine in the desktop app's Settings > Gener
 | `questionnaire` | `questions` (required, 1 to 10): `{ id, question, select: "single" \| "multiple", options: [{ value, label, description }], other }`; `title` |
 | `custom` | `component` (required): the slug of a saved custom component; `data`: values for its props |
 | `widget` | `slug` (required): a Mango Home Screen widget (see Mango Widgets); `size`: `small`, `medium` or `large` |
+| `ui_options` | `options` (required, 2 to 4): `{ id, title, description }` plus either `html` (a static mockup styled with Tailwind CSS v4 classes, up to 64 KiB, optional `height` 120 to 1600 px) or `image` `{ src, alt }`; `title`, `prompt` |
 
-`tone` is `neutral`, `info`, `success`, `warning` or `danger`. `sky` is `sunny`, `cloudy`, `rain`, `snow`, `storm` or `fog`; a day's `condition` also allows `partly-cloudy`. Media `src` and place `photo` are absolute local file paths on the bot's machine or http(s) URLs. Local images (png, jpeg, gif, webp, svg) and videos (mp4, webm, mov, mkv, ogv) up to 12 MiB are copied into the chat, so the owner sees them on every device. A card holds at most 24 items and 128 KiB. When the owner completes a questionnaire, their answers arrive as their next chat message: wait for it instead of guessing.
+`tone` is `neutral`, `info`, `success`, `warning` or `danger`. `sky` is `sunny`, `cloudy`, `rain`, `snow`, `storm` or `fog`; a day's `condition` also allows `partly-cloudy`. Media `src` and place `photo` are absolute local file paths on the bot's machine or http(s) URLs. Local images (png, jpeg, gif, webp, svg) and videos (mp4, webm, mov, mkv, ogv) up to 12 MiB are copied into the chat, so the owner sees them on every device. A card holds at most 24 items and 128 KiB. When the owner completes a questionnaire, their answers arrive as their next chat message: wait for it instead of guessing. Before building a new UI component, screen, card or layout, propose at least 2 options with `ui_options`: html mockups render sandboxed with no scripts or network (theme classes such as `bg-mango-surface`, `text-mango-text`, `border-mango-border`, `bg-mango-accent`, `rounded-mango` and `dark:` variants follow Mango's light and dark mode), and the owner's pick arrives as `[Selected UI option "<title>" (<id>)]`.
 
 ```
 render_ui {"kind":"image","src":"/tmp/shots/settings-after.png","alt":"Settings page after the fix","caption":"Dark mode"}
@@ -152,6 +153,7 @@ render_ui {"kind":"chart","chart":"bar","title":"Build minutes","labels":["Mon",
 render_ui {"kind":"progress","title":"Release","steps":["Build","Test","Ship"],"completed":1}
 render_ui {"kind":"callout","tone":"warning","title":"Deploy paused","body":"Staging is red; I am waiting for the fix before production."}
 render_ui {"kind":"questionnaire","questions":[{"id":"scope","question":"Which parts should change?","select":"multiple","options":[{"label":"API"},{"label":"UI"}],"other":true}]}
+render_ui {"kind":"ui_options","title":"Sidebar header","options":[{"id":"compact","title":"Compact rail","html":"<div class=\"flex items-center gap-3 rounded-mango bg-mango-surface p-3 text-mango-text\">...</div>"},{"id":"card","title":"Profile card","image":{"src":"/tmp/mockups/card.png","alt":"Profile card"}}]}
 ```
 
 ### Custom components

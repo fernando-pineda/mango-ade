@@ -10,8 +10,9 @@ import { BotGalleryToggle, BotImageGallery, GALLERY_PANEL_ID } from "./bot-image
 import { botSubtitle, useBotPanels, useBotViewed } from "./bot-panels"
 import { chatAvatarState, ChatTranscript, DesktopComposer, useBotChat } from "./chat"
 import { BotSidebarPanel, BotSidebarRail, BotSidebarToggle } from "./bot-sidebar"
+import { GroupPane } from "./group-view"
 import type { ListedBot, Provider } from "./ipc"
-import { botGalleryStore, botSidebarStore, botsStore, loadProviders, shownBotStore } from "./store"
+import { botGalleryStore, botSidebarStore, botsStore, loadProviders, organizationStore, shownBotStore, shownGroupStore } from "./store"
 
 function BotPane({
   place,
@@ -96,6 +97,10 @@ function BotPane({
 }
 
 export function BotView() {
+  const shownGroup = shownGroupStore.use((current) => current)
+  const listedGroup = organizationStore.use((current) =>
+    shownGroup === null ? undefined : current.get(shownGroup.place)?.groups.find((listed) => listed.group.id === shownGroup.group),
+  )
   const shown = shownBotStore.use((current) => current)
   const placeBots = botsStore.use((current) => (shown === null ? undefined : current.get(shown.place)))
   const listedBot = placeBots?.bots.find((listed) => listed.bot.id === shown?.bot)
@@ -106,7 +111,9 @@ export function BotView() {
 
   return (
     <section className="flex h-full flex-col" data-screen="bots">
-      {shown === null || listedBot === undefined ? (
+      {shownGroup !== null && listedGroup !== undefined ? (
+        <GroupPane key={`${shownGroup.place}-group-${String(shownGroup.group)}`} listed={listedGroup} place={shownGroup.place} />
+      ) : shown === null || listedBot === undefined ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center text-text-secondary">
           <RiRobot2Line size={32} />
           <p>Choose an agent in the sidebar, or add one with +.</p>

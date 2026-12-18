@@ -21,6 +21,17 @@ describe("MobileComposer floating overlay sheet", () => {
     expect(html).toContain("bottom-full")
   })
 
+  it("renders the content before Send directly left of the Send button", () => {
+    const html = renderToStaticMarkup(
+      <MobileComposer beforeSubmit={<button data-voice-mode="ready" type="button" />} placeholder="Ask Ops Assistant" onSubmit={() => {}} />,
+    )
+    const voice = html.indexOf('data-voice-mode="ready"')
+    const send = html.indexOf('aria-label="Send message"')
+    expect(voice).toBeGreaterThan(-1)
+    expect(send).toBeGreaterThan(voice)
+    expect(html.slice(voice, send).match(/<button/g)).toHaveLength(1)
+  })
+
   it("sends with the arrow while busy and typing, stops when empty, and renders content above the input", () => {
     const busy = (value: string, allowSubmitWhileBusy: boolean) =>
       renderToStaticMarkup(
@@ -135,5 +146,10 @@ describe("workspaceSelectedKey", () => {
         },
       }),
     ).toBe("host:2")
+  })
+
+  it("hides the attach button when the chat takes text only", () => {
+    expect(renderToStaticMarkup(<MobileComposer placeholder="Ask Ops Assistant" onSubmit={() => {}} />)).toContain("data-prompt-attach")
+    expect(renderToStaticMarkup(<MobileComposer attachments={false} placeholder="Message Launch" onSubmit={() => {}} />)).not.toContain("data-prompt-attach")
   })
 })

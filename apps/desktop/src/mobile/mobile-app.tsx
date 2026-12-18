@@ -4,8 +4,7 @@ import { BotDialogs } from "@/bots/bot-dialogs"
 import { botWorkerStore } from "@/bots/store"
 import { CloseDialog } from "@/dialogs/close-dialog"
 import { BotNotificationToasts } from "@/notifications/bot-toast"
-import { QuickReplyDialog } from "@/notifications/quick-reply-dialog"
-import { quickReplyStore, timelineStore } from "@/notifications/targets"
+import { timelineStore } from "@/notifications/targets"
 import { setAppForeground } from "@/lib/ipc"
 import { report } from "@/lib/report"
 import { useSettings } from "@/settings/use-settings"
@@ -54,7 +53,6 @@ export function MobileApp() {
   const workspaceKey = workspaceStore.use(workspaceSelectedKey)
   const closeOpen = closeRequestStore.use((request) => request !== null)
   const timelineOpen = timelineStore.use((target) => target !== null)
-  const quickReplyOpen = quickReplyStore.use((target) => target !== null)
   const restoring = useStartupBotRestore(places, settings)
   const view = viewStore.use((current) => current)
 
@@ -63,7 +61,7 @@ export function MobileApp() {
   const sessions = useMemo(() => remoteSessions(allSessions), [allSessions])
   const requestedKey = selection !== null && selection.workspaceKey === workspaceKey ? selection.key : workspaceKey
   const activeSession = useMemo(() => resolveActiveMobileSession(sessions, requestedKey), [sessions, requestedKey])
-  const terminalCovered = drawerOpen || newTerminal || workerRequest !== null || closeOpen || timelineOpen || quickReplyOpen
+  const terminalCovered = drawerOpen || newTerminal || workerRequest !== null || closeOpen || timelineOpen
 
   const openDrawer = useCallback(() => {
     if (tablet) setRailOpen((open) => !open)
@@ -191,7 +189,6 @@ export function MobileApp() {
       <BotDialogs />
       <MobileCompatibilityNotice places={remotes} />
       <BotNotificationToasts className="mobile-safe-top fixed inset-x-3 top-2 z-40" />
-      <QuickReplyDialog />
       <TimelineDialog />
     </div>
   )

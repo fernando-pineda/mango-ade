@@ -593,6 +593,7 @@ fn matches_mango_tool_name(name: &str) -> bool {
             MANGO_TOOLS.contains(&tool)
                 || crate::knowledge::KNOWLEDGE_TOOLS.contains(&tool)
                 || crate::schedule::SCHEDULE_TOOLS.contains(&tool)
+                || crate::service::GROUP_TOOLS.contains(&tool)
                 || crate::custom_ui::TOOLS.contains(&tool)
         })
     })
@@ -919,6 +920,7 @@ mod tests {
 
         for tool in crate::knowledge::KNOWLEDGE_TOOLS
             .iter()
+            .chain(crate::service::GROUP_TOOLS)
             .chain(crate::custom_ui::TOOLS)
         {
             let reply = answer(

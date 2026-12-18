@@ -72,11 +72,19 @@ class AndroidProjectTest(unittest.TestCase):
         self.assertEqual(application.get(android("resizeableActivity")), "true")
         self.assertEqual(application.get(android("enableOnBackInvokedCallback")), "true")
 
-    def test_network_permissions_are_added_once_and_cleartext_stays_a_placeholder(self):
+    def test_network_and_microphone_permissions_are_added_once_and_cleartext_stays_a_placeholder(self):
         android_project.manifest(self.manifest)
         android_project.manifest(self.manifest)
         permissions = [node.get(android("name")) for node in self.root().findall("uses-permission")]
-        self.assertEqual(permissions, ["android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE"])
+        self.assertEqual(
+            permissions,
+            [
+                "android.permission.INTERNET",
+                "android.permission.ACCESS_NETWORK_STATE",
+                "android.permission.RECORD_AUDIO",
+                "android.permission.MODIFY_AUDIO_SETTINGS",
+            ],
+        )
         self.assertEqual(self.root().find("application").get(android("usesCleartextTraffic")), "${usesCleartextTraffic}")
         self.assertIn('xmlns:android="http://schemas.android.com/apk/res/android"', self.manifest.read_text(encoding="utf-8"))
 

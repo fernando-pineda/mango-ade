@@ -2,7 +2,10 @@ import { isObject, type Json, type JsonObject } from "./schema"
 
 const MAX_SAFE = Number.MAX_SAFE_INTEGER
 
-export type Scope = { state: Json; data: Json; item?: Json; index?: number }
+export type Scope = { state: Json; data: Json; item?: Json; index?: number; now?: Json }
+
+const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"] as const
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"] as const
 
 function child(value: Json, segment: string): Json | undefined {
   if (Array.isArray(value)) return /^\d+$/.test(segment) ? value[Number(segment)] : undefined
@@ -25,6 +28,9 @@ export function lookup(scope: Scope, path: string): Json | undefined {
       break
     case "index":
       return scope.index
+    case "now":
+      current = scope.now
+      break
     default:
       return undefined
   }
@@ -104,7 +110,11 @@ export function visible(node: JsonObject, scope: Scope): boolean {
   const condition = node.when
   if (!isObject(condition) || typeof condition.path !== "string") return true
   const value = lookup(scope, condition.path)
-  let shown = Object.hasOwn(condition, "equals") ? jsonEqual(value ?? null, condition.equals ?? null) : truthy(value)
+  let shown: boolean
+  if (typeof condition.equals_path === "string") {
+    const other = lookup(scope, condition.equals_path)
+    shown = value !== undefined && other !== undefined && jsonEqual(value, other)
+  } else shown = Object.hasOwn(condition, "equals") ? jsonEqual(value ?? null, condition.equals ?? null) : truthy(value)
   if (condition.not === true) shown = !shown
   return shown
 }
@@ -116,6 +126,63 @@ export function jsonEqual(left: Json, right: Json): boolean {
     return keys.length === Object.keys(right).length && keys.every((key) => Object.hasOwn(right, key) && jsonEqual(left[key] ?? null, right[key] ?? null))
   }
   return left === right
+}
+
+function calendar(timezone: Json | undefined): Intl.DateTimeFormat {
+  const options: Intl.DateTimeFormatOptions = { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", hourCycle: "h23" }
+  if (typeof timezone !== "string") return new Intl.DateTimeFormat("en-US", options)
+  try {
+    return new Intl.DateTimeFormat("en-US", { ...options, timeZone: timezone })
+  } catch {
+    return new Intl.DateTimeFormat("en-US", options)
+  }
+}
+
+export function nowScope(atMs: number, timezone?: Json): JsonObject {
+  const parts = Object.fromEntries(
+    calendar(timezone)
+      .formatToParts(atMs)
+      .map((part) => [part.type, Number(part.value)]),
+  )
+  const year = parts.year ?? 0
+  const month = parts.month ?? 1
+  const day = parts.day ?? 1
+  const weekday = (new Date(Date.UTC(year, month - 1, day)).getUTCDay() + 6) % 7
+  const weekdayName = WEEKDAYS[weekday] ?? ""
+  const monthName = MONTHS[month - 1] ?? ""
+  return {
+    date: `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`,
+    year,
+    month,
+    day,
+    weekday,
+    weekday_name: weekdayName,
+    weekday_short: weekdayName.slice(0, 3),
+    month_name: monthName,
+    month_short: monthName.slice(0, 3),
+    hour: (parts.hour ?? 0) % 24,
+    days_in_month: new Date(Date.UTC(year, month, 0)).getUTCDate(),
+  }
+}
+
+function mergeTop(target: Json | undefined, patch: JsonObject): JsonObject {
+  const kept = Object.entries(isObject(target) ? target : {}).filter(([key]) => !Object.hasOwn(patch, key))
+  return Object.fromEntries([...kept, ...Object.entries(patch).filter(([, value]) => value !== null)])
+}
+
+export function rollSpec(spec: JsonObject, nowMs: number): JsonObject {
+  const reset = spec.reset
+  if (!isObject(reset) || !isObject(reset.state) || !Array.isArray(reset.upcoming)) return spec
+  const upcoming = reset.upcoming.filter((at): at is number => typeof at === "number")
+  const passed = upcoming.filter((at) => at <= nowMs)
+  if (passed.length === 0) return spec
+  return { ...spec, state: mergeTop(spec.state, reset.state), reset: { ...reset, upcoming: upcoming.filter((at) => at > nowMs), last_at: Math.max(...passed) } }
+}
+
+const CLOCK_PATH = /"now\.|\{\{\s*now\./
+
+export function usesClock(spec: JsonObject): boolean {
+  return isObject(spec.reset) || [spec.layout, spec.layouts, spec.url].some((part) => CLOCK_PATH.test(JSON.stringify(part ?? null)))
 }
 
 export class WidgetActionError extends Error {}

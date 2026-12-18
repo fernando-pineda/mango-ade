@@ -56,10 +56,10 @@ describe("Generative UI settings section", () => {
 
   it("lists every component kind agents can render in the catalog", () => {
     const html = renderToStaticMarkup(<GenerativeUiSection />)
-    for (const kind of ["image", "carousel", "video", "metrics", "table", "chart", "progress", "callout", "weather", "places_map", "questionnaire"]) {
+    for (const kind of ["image", "carousel", "video", "metrics", "table", "chart", "progress", "callout", "weather", "places_map", "questionnaire", "ui_options"]) {
       expect(html).toContain(`data-generative-ui-kind="${kind}"`)
     }
-    expect(GENERATIVE_UI_CATALOG).toHaveLength(11)
+    expect(GENERATIVE_UI_CATALOG).toHaveLength(12)
   })
 
   it("says so when no machine is connected", () => {
