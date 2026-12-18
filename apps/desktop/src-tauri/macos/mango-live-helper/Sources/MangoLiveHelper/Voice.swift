@@ -179,7 +179,7 @@ final class Voice: @unchecked Sendable {
         self.engine.prepare()
         try self.engine.start()
         running = true
-        NSLog("mango-voice listening language=%@ threshold=%.0f dB silence=%ld ms vad=%@", language ?? "auto", thresholdDb, silenceMs, vad == nil ? "off" : "on")
+        VoiceLog.note("listening language=\(language ?? "auto") threshold=\(VoiceLog.level(thresholdDb)) dB silence=\(silenceMs) ms vad=\(vad == nil ? "off" : "on")")
     }
 
     func stop() async {
@@ -255,7 +255,7 @@ final class Voice: @unchecked Sendable {
                 accepted = accepted.filter { $0 >= generation - 1 }
                 partials = partials.filter { $0.key >= generation - 1 }
                 samples.removeAll()
-                NSLog("mango-voice utterance %ld began at %.0f dB (threshold %.0f dB)", generation, db, noise.threshold(minimum: thresholdDb))
+                VoiceLog.note("utterance \(generation) began at \(VoiceLog.level(db)) dB (threshold \(VoiceLog.level(noise.threshold(minimum: thresholdDb))) dB)")
             }
             voicedSamples += mono.count
         }
@@ -314,7 +314,7 @@ final class Voice: @unchecked Sendable {
         speaking = false
         await vadTask?.value
         if isSpeech(generation) { accepted.insert(generation) }
-        NSLog("mango-voice utterance %ld ended: heard %.2f s, vad confirmed=%@, accepted=%@", generation, Double(voicedSamples) / sampleRate, confirmed.contains(generation) ? "yes" : "no", accepted.contains(generation) ? "yes" : "no")
+        VoiceLog.note("utterance \(generation) ended: heard \(VoiceLog.seconds(voicedSamples)) s of \(VoiceLog.seconds(samples.count)) s, vad confirmed=\(confirmed.contains(generation) ? "yes" : "no"), accepted=\(accepted.contains(generation) ? "yes" : "no")")
         guard isSpeech(generation) else { return }
         transcribe(final: true)
     }
@@ -330,6 +330,7 @@ final class Voice: @unchecked Sendable {
             guard let self else { return }
             var text = ""
             var failed = false
+            let began = Date()
             if audio.count > Int(sampleRate * 0.3), let whisper {
                 do {
                     let options = DecodingOptions(
@@ -343,7 +344,7 @@ final class Voice: @unchecked Sendable {
                 }
             }
             let trimmed = SpeechFilter.clean(text)
-            NSLog("mango-voice %@ transcript for utterance %ld: %@", final ? "final" : "partial", utterance, trimmed.isEmpty ? "(empty)" : trimmed)
+            VoiceLog.note("\(final ? "final" : "partial") transcript for utterance \(utterance): \(trimmed.count) chars from \(VoiceLog.seconds(audio.count)) s in \(Int(Date().timeIntervalSince(began) * 1000)) ms")
             if final {
                 let result = failed || trimmed.isEmpty ? self.partials[utterance] ?? "" : trimmed
                 self.partials[utterance] = nil
