@@ -10,7 +10,7 @@ beforeEach(() => {
 describe("agents view memory", () => {
   it("remembers the last Agents view while other views are open", () => {
     viewStore.set("bots")
-    viewStore.set("scheduled")
+    viewStore.set("apps")
     viewStore.set("design")
     viewStore.set("vault")
     viewStore.set("settings")
@@ -37,9 +37,9 @@ describe("agents view memory", () => {
   })
 
   it("closing Settings still returns to the workspace view it came from", () => {
-    viewStore.set("scheduled")
+    viewStore.set("apps")
     viewStore.set("settings")
     closeSettings()
-    expect(viewStore.get()).toBe("scheduled")
+    expect(viewStore.get()).toBe("apps")
   })
 })

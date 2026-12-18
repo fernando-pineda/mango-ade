@@ -69,8 +69,6 @@ import { StateIndicator } from "@/sidebar/state-indicator"
 import { placesStore, type SessionEntry, type SessionKey } from "@/state/places"
 import { toggleView, viewStore } from "@/state/view"
 import { toggleCollapsed, workspaceStore } from "@/state/workspace"
-import { ScheduledSidebar } from "@/tasks/scheduled-sidebar"
-import { useScheduled } from "@/tasks/use-scheduled"
 
 import { useBackLayer } from "./mobile-back"
 import { attachMobileDrawerGesture } from "./mobile-drawer-gesture"
@@ -197,13 +195,6 @@ function DrawerSessionRow({
       </span>
       <StateIndicator state={indicatorState(entry, unseen)} />
     </div>
-  )
-}
-
-function DrawerScheduled({ places, onClose }: { places: readonly PlaceSnapshot[]; onClose: () => void }) {
-  const scheduled = useScheduled(places, false)
-  return (
-    <ScheduledSidebar agent={scheduled.filter} agents={scheduled.agents} counts={scheduled.counts} total={scheduled.total} onPick={onClose} />
   )
 }
 
@@ -610,11 +601,7 @@ function MobileDrawerContent({
 
       <MobileOfflineBanner message={offlineMessage} reconnect={reconnect} />
 
-      {view === "scheduled" ? (
-        <div aria-labelledby={sidebarTabId("scheduled")} className="flex min-h-0 flex-1 flex-col pt-1" id={sidebarPanelId("scheduled")} role="tabpanel">
-          <DrawerScheduled places={remotes} onClose={afterPick} />
-        </div>
-      ) : view === "apps" ? (
+      {view === "apps" ? (
         <div aria-labelledby={sidebarTabId("apps")} className="flex min-h-0 flex-1 flex-col pt-1" id={sidebarPanelId("apps")} role="tabpanel">
           <Suspense fallback={null}>
             <DrawerApps places={remotes} onClose={afterPick} />
@@ -868,7 +855,7 @@ export function MobileDrawer({
   const byPlace = botsStore.use((current) => current)
   const anyWorking = replyingBots(byPlace).some((target) => remotes.some((snapshot) => snapshot.place === target.place))
 
-  useRemoteBotsRefresh(remotes, hostConfigured, open || view === "bots" || view === "scheduled" || anyWorking)
+  useRemoteBotsRefresh(remotes, hostConfigured, open || view === "bots" || anyWorking)
   useBackLayer(open && !rail, onClose)
 
   if (rail) {

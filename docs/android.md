@@ -5,7 +5,7 @@ Mango for Android is the same Tauri 2 client as Mango for iOS (`apps/desktop`). 
 ## Layouts
 
 - Phone (narrower than 768 px, or shorter than 480 px): the touch-first drawer and full-screen views from iOS. Swipe from the left edge or tap the drawer button to navigate.
-- Tablet (768 px wide and 480 px tall or more, portrait or landscape): a persistent sidebar rail (Agents, Scheduled, Apps, Design, Vault, Settings, Machines) beside the active pane. The drawer button collapses and expands the rail, and chat, Settings and Vault keep a readable column width.
+- Tablet (768 px wide and 480 px tall or more, portrait or landscape): a persistent sidebar rail (Agents, Apps, Design, Vault, Settings, Machines) beside the active pane. The drawer button collapses and expands the rail, and chat, Settings and Vault keep a readable column width.
 
 The layout follows the window size live (`apps/desktop/src/mobile/mobile-layout.ts`), so rotation, split screen, free-form windows and foldables switch between the two without restarting. The activity handles `orientation`, `screenSize`, `smallestScreenSize`, `screenLayout`, keyboard, navigation and density changes itself, so the WebView and open sessions survive them.
 
@@ -15,7 +15,7 @@ The Android back button or gesture closes the topmost dialog, menu or the drawer
 
 | Feature | Android | Notes |
 | --- | --- | --- |
-| Agents, chat, terminals, Scheduled, Apps, Design, Vault, Settings | Yes | Same remote client as iOS. |
+| Agents, chat, terminals, Apps, Design, Vault, Settings | Yes | Same remote client as iOS. |
 | Open a file from a Host | Yes | `tauri-plugin-mango-open` shares it through a `FileProvider` with an `ACTION_VIEW` chooser. |
 | Export Design frames as PNG | Yes | Frames are written to the app cache (replacing the previous export) and shared with `ACTION_SEND` / `ACTION_SEND_MULTIPLE`. |
 | Attachments | Yes | Files under the attachment limit upload as they are. On-device video compression is iOS-only, so a larger video is refused with a message instead of being compressed. |
