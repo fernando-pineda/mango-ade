@@ -10,9 +10,10 @@ use mango_daemon::{Caller, EventSink, Service};
 use mango_protocol::push::{Push, PushRequest, PushResponse};
 
 use crate::apns::{ApnsClient, PushType, SendOutcome};
-use crate::config::{ApnsConfig, load_apns_config};
+use crate::config::{ApnsConfig, PushConfig, load_push_config};
 use crate::payload::{BotPushNotification, WidgetReloadPayload};
-use crate::store::{Store, normalize_token};
+use crate::relay::RelayClient;
+use crate::store::{RegisteredDevice, Store, normalize_token};
 
 const DATABASE: &str = "push.sqlite3";
 const MAX_DEVICE_NAME_CHARS: usize = 128;
@@ -38,8 +39,47 @@ pub struct PushService(Arc<Shared>);
 
 struct Shared {
     store: Store,
-    apns: Option<ApnsClient>,
+    delivery: Option<Delivery>,
     reload: Mutex<Reload>,
+}
+
+enum Delivery {
+    Apns(Box<ApnsClient>),
+    Relay(RelayClient),
+}
+
+impl Delivery {
+    fn from_config(config: PushConfig) -> Option<Self> {
+        if let Some(apns) = config.apns {
+            match ApnsClient::new(&apns) {
+                Ok(client) => return Some(Self::Apns(Box::new(client))),
+                Err(error) => eprintln!("push: {error}; direct APNs delivery disabled"),
+            }
+        }
+        if let Some(relay) = config.relay {
+            match RelayClient::new(&relay) {
+                Ok(client) => {
+                    eprintln!("push: delivering through the push relay at {}", relay.url);
+                    return Some(Self::Relay(client));
+                }
+                Err(error) => eprintln!("push: {error}; push relay disabled"),
+            }
+        }
+        eprintln!("push: no [push.apns] key or push relay configured; push delivery disabled");
+        None
+    }
+
+    async fn send(
+        &self,
+        device: &RegisteredDevice,
+        payload: &(impl serde::Serialize + Sync),
+        push_type: PushType,
+    ) -> SendOutcome {
+        match self {
+            Self::Apns(client) => client.send(device, payload, push_type).await,
+            Self::Relay(client) => client.send(device, payload, push_type).await,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -81,17 +121,14 @@ impl Reload {
 
 impl PushService {
     pub fn open(state_dir: &Path, config_file: &Path) -> Result<Self, OpenError> {
-        let apns = match load_apns_config(config_file) {
-            Ok(config) => config,
-            Err(error) => {
-                eprintln!("push: {error}; APNs delivery disabled");
-                None
-            }
-        };
-        Self::open_with_apns(state_dir, apns)
+        Self::open_with(state_dir, load_push_config(config_file))
     }
 
     pub fn open_with_apns(state_dir: &Path, apns: Option<ApnsConfig>) -> Result<Self, OpenError> {
+        Self::open_with(state_dir, PushConfig { apns, relay: None })
+    }
+
+    pub fn open_with(state_dir: &Path, config: PushConfig) -> Result<Self, OpenError> {
         DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -101,22 +138,15 @@ impl PushService {
                 source,
             })?;
         let store = Store::open(&state_dir.join(DATABASE))?;
-        let client = apns.and_then(|config| match ApnsClient::new(&config) {
-            Ok(client) => Some(client),
-            Err(error) => {
-                eprintln!("push: {error}; APNs delivery disabled");
-                None
-            }
-        });
         Ok(Self(Arc::new(Shared {
             store,
-            apns: client,
+            delivery: Delivery::from_config(config),
             reload: Mutex::new(Reload::default()),
         })))
     }
 
     pub fn is_configured(&self) -> bool {
-        self.0.apns.is_some()
+        self.0.delivery.is_some()
     }
 
     pub fn device_count(&self) -> u64 {
@@ -184,7 +214,7 @@ impl Shared {
         payload: &(impl serde::Serialize + Sync),
         push_type: PushType,
     ) -> DispatchReport {
-        let Some(apns) = self.apns.as_ref() else {
+        let Some(delivery) = self.delivery.as_ref() else {
             return DispatchReport::default();
         };
         let devices = match self.store.list() {
@@ -198,11 +228,10 @@ impl Shared {
             return DispatchReport::default();
         }
 
-        let outcomes =
-            join_all(devices.iter().map(|device| async move {
-                (device, apns.send(device, payload, push_type).await)
-            }))
-            .await;
+        let outcomes = join_all(devices.iter().map(|device| async move {
+            (device, delivery.send(device, payload, push_type).await)
+        }))
+        .await;
 
         let mut report = DispatchReport::default();
         for (device, outcome) in outcomes {
@@ -216,7 +245,7 @@ impl Shared {
                         eprintln!("push: cannot prune rejected device token: {error}");
                     } else {
                         eprintln!(
-                            "push: pruned APNs device token (status {status}, reason {:?})",
+                            "push: pruned device token (status {status}, reason {:?})",
                             reason
                         );
                     }
@@ -224,13 +253,13 @@ impl Shared {
                 SendOutcome::Rejected { status, reason } => {
                     report.failed += 1;
                     eprintln!(
-                        "push: APNs rejected notification (status {status}, reason {:?})",
+                        "push: notification rejected (status {status}, reason {:?})",
                         reason
                     );
                 }
                 SendOutcome::TransportError(error) => {
                     report.failed += 1;
-                    eprintln!("push: APNs request failed: {error}");
+                    eprintln!("push: delivery request failed: {error}");
                 }
             }
         }

@@ -33,8 +33,9 @@ pub enum ApnsInitError {
     Http(#[from] reqwest::Error),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PushType {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PushType {
     Alert,
     Background,
 }
@@ -49,7 +50,7 @@ impl PushType {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SendOutcome {
+pub enum SendOutcome {
     Delivered,
     PruneToken { status: u16, reason: Option<String> },
     Rejected { status: u16, reason: Option<String> },
@@ -61,7 +62,7 @@ struct ApnsErrorBody {
     reason: Option<String>,
 }
 
-pub(crate) struct ApnsClient {
+pub struct ApnsClient {
     http: Client,
     signer: JwtSigner,
     topic: HeaderValue,
@@ -69,7 +70,7 @@ pub(crate) struct ApnsClient {
 }
 
 impl ApnsClient {
-    pub(crate) fn new(config: &ApnsConfig) -> Result<Self, ApnsInitError> {
+    pub fn new(config: &ApnsConfig) -> Result<Self, ApnsInitError> {
         let pem =
             fs::read_to_string(&config.key_path).map_err(|source| ApnsInitError::ReadKey {
                 path: config.key_path.display().to_string(),
@@ -79,16 +80,8 @@ impl ApnsClient {
         let topic = HeaderValue::from_str(&config.topic)
             .map_err(|error| ApnsInitError::InvalidTopic(error.to_string()))?;
 
-        RUSTLS_PROVIDER.call_once(|| {
-            let _ = rustls::crypto::ring::default_provider().install_default();
-        });
-        let http = Client::builder()
-            .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(REQUEST_TIMEOUT)
-            .build()?;
-
         Ok(Self {
-            http,
+            http: http_client()?,
             signer,
             topic,
             endpoint_override: config.endpoint.clone(),
@@ -106,7 +99,7 @@ impl ApnsClient {
         format!("{base}/3/device/{}", device.token)
     }
 
-    pub(crate) async fn send(
+    pub async fn send(
         &self,
         device: &RegisteredDevice,
         payload: &impl Serialize,
@@ -171,6 +164,16 @@ impl ApnsClient {
             reason,
         }
     }
+}
+
+pub(crate) fn http_client() -> Result<Client, reqwest::Error> {
+    RUSTLS_PROVIDER.call_once(|| {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+    Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(REQUEST_TIMEOUT)
+        .build()
 }
 #[cfg(test)]
 mod tests {

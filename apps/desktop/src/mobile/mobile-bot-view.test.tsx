@@ -539,6 +539,7 @@ import {
   peerBots,
   queueBotMessage,
   clearBot,
+  sendToBot,
   steerQueuedBotMessage,
   subscribeBot,
   unqueueBotMessage,
@@ -548,6 +549,7 @@ import { botDeletionStore, botEditorStore, botSidebarStore, botsStore, shownBotS
 import { placesStore } from "@/state/places"
 
 import { MobileBotView } from "./mobile-bot-view"
+import { resumeGraceStore } from "./mobile-reconnect"
 
 const TEST_BOT: Bot = {
   id: 1,
@@ -1061,6 +1063,59 @@ describe("MobileBotView header actions menu", () => {
         false,
       )
     } finally {
+      await act(async () => {
+        root.unmount()
+        await flush()
+      })
+      setBotDraft("host", TEST_BOT.id, "")
+    }
+  })
+
+  it("keeps a message sent during the resume grace and delivers it once the Host is back", async () => {
+    vi.mocked(botHistory).mockResolvedValue({ messages: [], replying: null, queue: [], side: [] })
+    let reconnected: () => void = () => {}
+    vi.mocked(sendToBot).mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          reconnected = resolve
+        }),
+    )
+    const connected = placesStore.get().places
+    setBotDraft("host", TEST_BOT.id, "Ship the release notes")
+    const root = createRoot(harness.container as unknown as HTMLElement)
+    const composer = () => harness.container.querySelector("textarea") as unknown as { disabled: boolean } | null
+    try {
+      await act(async () => {
+        root.render(<MobileBotView onOpenDrawer={() => {}} />)
+        await flush()
+      })
+      await act(async () => {
+        resumeGraceStore.set(new Map([["host", { kind: "connected", daemonVersion: "1.4.0", display: true }]]))
+        placesStore.set({
+          ...placesStore.get(),
+          places: connected.map((snapshot) => ({ ...snapshot, status: { kind: "connecting" as const } })),
+        })
+        await flush()
+      })
+      expect(harness.container.querySelector("[data-mobile-offline-banner]")).toBeNull()
+      expect(composer()?.disabled).toBe(false)
+
+      await act(async () => {
+        harness.container.querySelector("form")?.dispatchEvent({ type: "submit", bubbles: true })
+        await flush()
+      })
+      expect(vi.mocked(sendToBot).mock.calls.map((call) => call[2].text)).toEqual(["Ship the release notes"])
+      expect(harness.container.textContent).toContain("Ship the release notes")
+
+      await act(async () => {
+        placesStore.set({ ...placesStore.get(), places: connected })
+        reconnected()
+        await flush()
+      })
+      expect(harness.container.textContent).toContain("Ship the release notes")
+      expect(harness.container.textContent).not.toContain("Could not send")
+    } finally {
+      resumeGraceStore.set(new Map())
       await act(async () => {
         root.unmount()
         await flush()

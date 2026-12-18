@@ -10,6 +10,7 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
 mango-apps = { path = "crates/mango-apps" }
 mango-bots = { path = "crates/mango-bots" }
 mango-bus = { path = "crates/mango-bus" }

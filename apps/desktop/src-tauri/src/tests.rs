@@ -14,7 +14,9 @@ use mango_protocol::session::{
     Session, SessionId, SessionInfo, SessionRequest, SessionResponse, SplitDirection, TimelineEvent,
 };
 use mango_test_support::{Guard, Owner, is_alive, parent_pid};
-use tokio::sync::{mpsc, oneshot};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
 
 use crate::attach::{self, Attachments, Size};
 use crate::config::{PlaceConfig, PlaceId, Target};
@@ -551,6 +553,115 @@ async fn reconnect_replaces_a_live_connection_and_keeps_its_sessions() {
         watch.places.reconnect(PlaceId::parse("gone").unwrap()),
         Err(CommandError::UnknownPlace(_))
     ));
+    daemon.stop().await;
+}
+
+const STARTUP_CONNECTIONS: usize = 3;
+
+struct Freezer {
+    socket: PathBuf,
+    epoch: Arc<watch::Sender<u64>>,
+    accepted: Arc<watch::Sender<usize>>,
+    accepting: JoinHandle<()>,
+}
+
+impl Freezer {
+    fn start(dir: &Path, target: PathBuf) -> Self {
+        let socket = dir.join("freezer.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let epoch = Arc::new(watch::Sender::new(0_u64));
+        let accepted = Arc::new(watch::Sender::new(0_usize));
+        let (epochs, counted) = (epoch.clone(), accepted.clone());
+        let accepting = tokio::spawn(async move {
+            while let Ok((inbound, _)) = listener.accept().await {
+                counted.send_modify(|count| *count += 1);
+                let Ok(outbound) = UnixStream::connect(&target).await else {
+                    continue;
+                };
+                tokio::spawn(forward_until_frozen(inbound, outbound, epochs.subscribe()));
+            }
+        });
+        Self {
+            socket,
+            epoch,
+            accepted,
+            accepting,
+        }
+    }
+
+    async fn until_accepted(&self, count: usize) {
+        within(
+            self.accepted
+                .subscribe()
+                .wait_for(|accepted| *accepted >= count),
+        )
+        .await
+        .unwrap();
+    }
+
+    fn freeze_open_connections(&self) {
+        self.epoch.send_modify(|epoch| *epoch += 1);
+    }
+}
+
+impl Drop for Freezer {
+    fn drop(&mut self) {
+        self.accepting.abort();
+    }
+}
+
+async fn forward_until_frozen(
+    mut inbound: UnixStream,
+    mut outbound: UnixStream,
+    mut epoch: watch::Receiver<u64>,
+) {
+    let born = *epoch.borrow_and_update();
+    tokio::select! {
+        biased;
+        _ = epoch.wait_for(|now| *now != born) => {}
+        _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound) => return,
+    }
+    std::future::pending::<()>().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn foreground_resume_replaces_a_frozen_connection_without_showing_it_lost() {
+    let host = Host::new();
+    let daemon = Daemon::sessions(&host).await;
+    let session = host.create("exec cat").await;
+    let freezer = Freezer::start(&host.dir, host.socket());
+    let mut watch = Watch::local(&freezer.socket);
+    watch.until(is_connected).await;
+    freezer.until_accepted(STARTUP_CONNECTIONS).await;
+
+    watch.places.set_foreground(false);
+    let connector = watch.places.connector(PlaceId::local()).unwrap();
+    drop(within(connector.connect()).await.unwrap());
+    freezer.freeze_open_connections();
+    watch.places.set_foreground(true);
+
+    let mut between = Vec::new();
+    let again = within(async {
+        loop {
+            let snapshot = watch.updates.recv().await.unwrap();
+            if is_connected(&snapshot) && !between.is_empty() {
+                return snapshot;
+            }
+            if !is_connected(&snapshot) {
+                between.push(snapshot.status);
+            }
+        }
+    })
+    .await;
+    assert_eq!(between, [PlaceStatus::Connecting]);
+    assert_eq!(
+        again
+            .sessions
+            .iter()
+            .map(|listed| listed.id)
+            .collect::<Vec<_>>(),
+        [session.0]
+    );
     daemon.stop().await;
 }
 

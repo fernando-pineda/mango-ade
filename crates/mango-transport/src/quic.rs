@@ -14,7 +14,9 @@ use quinn::rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use quinn::rustls::{
     self, CertificateError, DigitallySignedStruct, DistinguishedName, SignatureScheme,
 };
-use quinn::{Connection, Endpoint, Incoming, RecvStream, SendStream, TransportConfig};
+use quinn::{
+    Connection, Endpoint, IdleTimeout, Incoming, RecvStream, SendStream, TransportConfig, VarInt,
+};
 use tokio::io::{AsyncWriteExt, Join};
 use tokio::sync::mpsc;
 
@@ -25,7 +27,8 @@ const ALPN: &[u8] = b"mango/1";
 const SERVER_NAME: &str = "mango";
 const MAX_PENDING_INCOMING: usize = 64;
 const MAX_PENDING_PER_SOURCE: usize = 4;
-const KEEP_ALIVE: Duration = Duration::from_secs(20);
+const KEEP_ALIVE: Duration = Duration::from_secs(15);
+pub const QUIC_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 const PRIVATE_FILE_MODE: u32 = 0o600;
 
 #[derive(Debug, thiserror::Error)]
@@ -376,6 +379,7 @@ fn server_config(
     tls.alpn_protocols = vec![ALPN.to_vec()];
     let mut config = quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
     config.max_incoming(MAX_PENDING_INCOMING);
+    config.transport_config(transport());
     Ok(config)
 }
 
@@ -399,11 +403,18 @@ fn client_config(credential: Option<HostCredential>) -> Result<quinn::ClientConf
             .with_no_client_auth(),
     };
     tls.alpn_protocols = vec![ALPN.to_vec()];
-    let mut transport = TransportConfig::default();
-    transport.keep_alive_interval(Some(KEEP_ALIVE));
     let mut config = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
-    config.transport_config(Arc::new(transport));
+    config.transport_config(transport());
     Ok(config)
+}
+
+fn transport() -> Arc<TransportConfig> {
+    let idle_ms = u32::try_from(QUIC_IDLE_TIMEOUT.as_millis()).unwrap_or(u32::MAX);
+    let mut transport = TransportConfig::default();
+    transport
+        .keep_alive_interval(Some(KEEP_ALIVE))
+        .max_idle_timeout(Some(IdleTimeout::from(VarInt::from_u32(idle_ms))));
+    Arc::new(transport)
 }
 
 #[derive(Debug)]
