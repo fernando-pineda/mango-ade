@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 use futures_util::future::join_all;
 use mango_daemon::EventSink;
@@ -8,13 +9,17 @@ use mango_protocol::bots::{
     Bot, BotEvent, BotId, Bots, BotsError, BotsResponse, ChatMessage, FolderId, Group, GroupId,
     GroupSpec, ListedGroup, Part, Role,
 };
+use mango_protocol::session::SessionId;
 
 use super::{
     Attached, Host, IDLE_STOP, Live, ReplyError, Running, STOP_GRACE, Shared, Turn, describe,
     forward_events, now_ms, validate_message_input,
 };
 use crate::context;
-use crate::groups::{self, HOP_NOTICE, MAX_AGENT_HOPS};
+use crate::groups::{
+    self, AGENT_ROUND_REFILL, HOP_NOTICE, MAX_AGENT_HOPS, MAX_AGENT_ROUNDS_BETWEEN_OWNER_MSGS,
+    MAX_AGENT_TURNS_PER_USER_MSG, MAX_PAIR_HANDOFFS_PER_USER_MSG,
+};
 
 const MAX_NAME_BYTES: usize = 128;
 const HISTORY_LIMIT: u32 = 100;
@@ -26,6 +31,58 @@ pub(super) struct GroupState {
     hops: u32,
     capped: bool,
     epoch: u64,
+    turns: HashMap<BotId, u32>,
+    pairs: HashMap<(u64, u64), u32>,
+    agent_rounds: u32,
+    agent_round_at: Option<Instant>,
+}
+
+impl GroupState {
+    fn new_round(&mut self) {
+        self.hops = 0;
+        self.capped = false;
+        self.turns.clear();
+        self.pairs.clear();
+    }
+
+    fn owner_round(&mut self) {
+        self.new_round();
+        self.agent_rounds = 0;
+        self.agent_round_at = None;
+    }
+
+    fn agent_round(&mut self) {
+        if self
+            .agent_round_at
+            .is_none_or(|at| at.elapsed() >= AGENT_ROUND_REFILL)
+        {
+            self.agent_rounds = 0;
+        }
+        if self.agent_rounds < MAX_AGENT_ROUNDS_BETWEEN_OWNER_MSGS {
+            self.agent_rounds += 1;
+            self.agent_round_at = Some(Instant::now());
+            self.new_round();
+        }
+    }
+
+    fn admit(&mut self, from: BotId, targets: Vec<BotId>) -> (Vec<(BotId, u32)>, bool) {
+        let mut admitted = Vec::new();
+        let mut blocked = false;
+        for target in targets {
+            let pair = (from.0.min(target.0), from.0.max(target.0));
+            let allowed = self.hops < MAX_AGENT_HOPS
+                && self.turns.get(&target).copied().unwrap_or(0) < MAX_AGENT_TURNS_PER_USER_MSG
+                && self.pairs.get(&pair).copied().unwrap_or(0) < MAX_PAIR_HANDOFFS_PER_USER_MSG;
+            if allowed {
+                self.hops += 1;
+                *self.pairs.entry(pair).or_default() += 1;
+                admitted.push((target, self.hops));
+            } else {
+                blocked = true;
+            }
+        }
+        (admitted, blocked)
+    }
 }
 
 #[derive(Default)]
@@ -33,6 +90,9 @@ struct MemberState {
     agent: Option<Running>,
     turn: Option<Arc<Turn>>,
     again: bool,
+    by: Option<(BotId, u32)>,
+    reports: Vec<ChatMessage>,
+    inflight: Vec<ChatMessage>,
     seen: u64,
     idle: u64,
     refresh: bool,
@@ -328,8 +388,10 @@ impl<H: Host> Shared<H> {
         group: GroupId,
         state: &mut GroupState,
         bot: BotId,
+        by: Option<(BotId, u32)>,
     ) -> Option<(BotId, Arc<Turn>)> {
         let member = state.members.entry(bot).or_default();
+        member.by = by;
         if member.turn.is_some() {
             member.again = true;
             return None;
@@ -345,6 +407,115 @@ impl<H: Host> Shared<H> {
         Some((bot, turn))
     }
 
+    fn hand_off(
+        &self,
+        group: GroupId,
+        state: &mut GroupState,
+        from: BotId,
+        targets: Vec<BotId>,
+    ) -> (Vec<(BotId, Arc<Turn>)>, bool) {
+        let (admitted, blocked) = state.admit(from, targets);
+        let notice = blocked && !std::mem::replace(&mut state.capped, true);
+        let started = admitted
+            .into_iter()
+            .filter_map(|(target, handoff)| self.wake(group, state, target, Some((from, handoff))))
+            .collect();
+        (started, notice)
+    }
+
+    fn post_hop_notice(&self, group: GroupId) {
+        let _ = self.post_group_message(
+            group,
+            ChatMessage {
+                id: 0,
+                role: Role::Notice,
+                parts: vec![Part::Text(HOP_NOTICE.to_owned())],
+                sent_at_ms: now_ms(),
+            },
+        );
+    }
+
+    pub(super) async fn group_tool(
+        self: Arc<Self>,
+        bot: BotId,
+        name: &str,
+        input: &str,
+        from: Option<GroupId>,
+    ) -> Result<String, String> {
+        let place = self.host.place_name().await;
+        if name == "groups" {
+            return self.groups_of(bot, &place);
+        }
+        let input: serde_json::Value =
+            serde_json::from_str(input).map_err(|error| error.to_string())?;
+        let target = input["target"].as_str().unwrap_or_default();
+        let text = input["text"].as_str().unwrap_or_default().trim();
+        let group = groups::parse_target(target, &place)?;
+        let record = self.store.group(group).map_err(|error| describe(&error))?;
+        if !record.spec.members.iter().any(|member| member.bot == bot) {
+            return Err(format!(
+                "you are not a member of group {}",
+                record.spec.name
+            ));
+        }
+        if text.is_empty() {
+            return Err("write a message first".to_owned());
+        }
+        validate_message_input(text, &[], &[], &[]).map_err(|error| describe(&error))?;
+        let author = self.store.bot(bot).map_err(|error| describe(&error))?;
+        self.post_group_message(
+            group,
+            ChatMessage {
+                id: 0,
+                role: Role::Member {
+                    bot,
+                    name: author.spec.name,
+                    avatar: Some(author.spec.avatar),
+                },
+                parts: vec![Part::Text(text.to_owned())],
+                sent_at_ms: now_ms(),
+            },
+        )
+        .map_err(|error| describe(&error))?;
+        let targets = groups::triggered(&record.spec, Some(bot), text, None, &place);
+        let (started, notice) = {
+            let mut live = self.live();
+            let state = live.groups.entry(group).or_default();
+            if from != Some(group) {
+                state.agent_round();
+            }
+            self.hand_off(group, state, bot, targets)
+        };
+        if notice {
+            self.post_hop_notice(group);
+        }
+        self.spawn_group_turns(group, started);
+        Ok(format!("posted to group {}", record.spec.name))
+    }
+
+    fn groups_of(&self, bot: BotId, place: &str) -> Result<String, String> {
+        let mut listed = Vec::new();
+        for group in self.store.groups().map_err(|error| describe(&error))? {
+            if !group.spec.members.iter().any(|member| member.bot == bot) {
+                continue;
+            }
+            let members: Vec<serde_json::Value> = group
+                .spec
+                .members
+                .iter()
+                .filter_map(|member| self.store.bot(member.bot).ok())
+                .map(|member| serde_json::json!({ "id": member.id.0, "name": member.spec.name }))
+                .collect();
+            listed.push(serde_json::json!({
+                "id": group.id.0,
+                "target": format!("{place}:{}", group.id.0),
+                "name": group.spec.name,
+                "members": members,
+            }));
+        }
+        Ok(serde_json::Value::Array(listed).to_string())
+    }
+
     fn spawn_group_turns(self: &Arc<Self>, group: GroupId, started: Vec<(BotId, Arc<Turn>)>) {
         for (bot, turn) in started {
             tokio::spawn(self.clone().run_group_turn(group, bot, turn));
@@ -355,6 +526,7 @@ impl<H: Host> Shared<H> {
         self: Arc<Self>,
         group: GroupId,
         text: String,
+        reply_to: Option<u64>,
     ) -> Result<BotsResponse, BotsError> {
         let record = self.store.group(group)?;
         let text = text.trim().to_owned();
@@ -362,28 +534,66 @@ impl<H: Host> Shared<H> {
             return Err(BotsError::Refused("write a message first".to_owned()));
         }
         validate_message_input(&text, &[], &[], &[])?;
+        let quote = reply_to
+            .map(|id| self.store.group_message(group, id))
+            .transpose()?
+            .flatten()
+            .and_then(|message| context::quote(&message, None));
+        let replied = match &quote {
+            Some(Part::Reply { bot, .. }) => *bot,
+            _ => None,
+        };
+        let parts = quote
+            .into_iter()
+            .chain([Part::Text(text.clone())])
+            .collect();
         self.post_group_message(
             group,
             ChatMessage {
                 id: 0,
                 role: Role::User,
-                parts: vec![Part::Text(text.clone())],
+                parts,
                 sent_at_ms: now_ms(),
             },
         )?;
         let place = self.host.place_name().await;
-        let targets = groups::triggered(&record.spec, None, &text, &place);
+        let targets = groups::triggered(&record.spec, None, &text, replied, &place);
         let started = {
             let mut live = self.live();
             let state = live.groups.entry(group).or_default();
-            state.hops = 0;
-            state.capped = false;
+            state.owner_round();
             targets
                 .into_iter()
-                .filter_map(|bot| self.wake(group, state, bot))
+                .filter_map(|bot| self.wake(group, state, bot, None))
                 .collect()
         };
         self.spawn_group_turns(group, started);
+        Ok(BotsResponse::Accepted)
+    }
+
+    pub(super) fn deliver_worker_entry(
+        self: Arc<Self>,
+        bot: Bot,
+        session: SessionId,
+        entry: ChatMessage,
+    ) -> Result<BotsResponse, BotsError> {
+        let group = self
+            .store
+            .worker_group(session)?
+            .filter(|(_, owner)| *owner == bot.id)
+            .and_then(|(group, _)| self.store.group(group).ok())
+            .filter(|group| group.spec.members.iter().any(|member| member.bot == bot.id));
+        let Some(group) = group else {
+            return self.deliver_incoming(bot, entry);
+        };
+        let started = {
+            let mut live = self.live();
+            let state = live.groups.entry(group.id).or_default();
+            state.agent_round();
+            state.members.entry(bot.id).or_default().reports.push(entry);
+            self.wake(group.id, state, bot.id, None)
+        };
+        self.spawn_group_turns(group.id, started.into_iter().collect());
         Ok(BotsResponse::Accepted)
     }
 
@@ -424,12 +634,12 @@ impl<H: Host> Shared<H> {
             let live = &mut *live;
             let state = live.groups.entry(group).or_default();
             state.epoch += 1;
-            state.hops = 0;
-            state.capped = false;
+            state.owner_round();
             let mut dropped = Vec::new();
             for member in state.members.values_mut() {
                 member.seen = 0;
                 member.again = false;
+                member.reports.clear();
                 if let Some(running) = member.agent.take() {
                     dropped.push(running.key);
                 }
@@ -470,6 +680,7 @@ impl<H: Host> Shared<H> {
             if let Err(error) = &outcome {
                 parts.push(Part::Text(format!("\n\n[{error}]")));
             }
+            let silent = outcome.is_ok() && groups::is_no_reply(&parts);
             let stopped = turn.stop.is_cancelled() || turn.discard.load(Ordering::Relaxed);
             let current = self
                 .live()
@@ -478,7 +689,10 @@ impl<H: Host> Shared<H> {
                 .is_some_and(|state| state.epoch == epoch);
             let posted = match self.store.bot(bot) {
                 Ok(record)
-                    if !parts.is_empty() && current && !turn.discard.load(Ordering::Relaxed) =>
+                    if !silent
+                        && !parts.is_empty()
+                        && current
+                        && !turn.discard.load(Ordering::Relaxed) =>
                 {
                     self.post_group_message(
                         group,
@@ -503,6 +717,7 @@ impl<H: Host> Shared<H> {
                 }
                 _ => None,
             };
+            let counted = posted.is_some();
             let targets = match (&outcome, posted, self.store.group(group)) {
                 (Ok(()), Some(message), Ok(record)) if !stopped => {
                     let place = self.host.place_name().await;
@@ -510,31 +725,33 @@ impl<H: Host> Shared<H> {
                         &record.spec,
                         Some(bot),
                         &groups::reply_text(&message.parts),
+                        None,
                         &place,
                     )
                 }
                 _ => Vec::new(),
             };
-            let (next, started, notice, idle) = {
+            let (next, started, notice, idle, rescued) = {
                 let mut live = self.live();
                 let Some(state) = live.groups.get_mut(&group) else {
                     turn.finish(BotEvent::Finished);
                     turn.ended.cancel();
                     return;
                 };
-                let mut started = Vec::new();
-                let mut notice = false;
-                if !targets.is_empty() {
-                    if state.hops >= MAX_AGENT_HOPS {
-                        notice = !std::mem::replace(&mut state.capped, true);
-                    } else {
-                        state.hops += 1;
-                        started = targets
-                            .into_iter()
-                            .filter_map(|target| self.wake(group, state, target))
-                            .collect();
+                if counted {
+                    *state.turns.entry(bot).or_default() += 1;
+                }
+                let mut rescued = Vec::new();
+                if let Some(member) = state.members.get_mut(&bot) {
+                    let inflight = std::mem::take(&mut member.inflight);
+                    if !counted {
+                        rescued.extend(inflight);
+                    }
+                    if outcome.is_err() && (!member.again || stopped) {
+                        rescued.append(&mut member.reports);
                     }
                 }
+                let (started, notice) = self.hand_off(group, state, bot, targets);
                 let mut owner = state.members.get_mut(&bot).filter(|member| {
                     member
                         .turn
@@ -562,18 +779,22 @@ impl<H: Host> Shared<H> {
                     }
                     None => (None, None),
                 };
-                (next, started, notice, idle)
+                (next, started, notice, idle, rescued)
             };
+            if !rescued.is_empty()
+                && let Ok(record) = self.store.bot(bot)
+            {
+                for entry in rescued {
+                    if let Err(error) = self.clone().deliver_incoming(record.clone(), entry) {
+                        eprintln!(
+                            "bots cannot hand a worker report of bot {} back to its chat: {error:?}",
+                            bot.0
+                        );
+                    }
+                }
+            }
             if notice {
-                let _ = self.post_group_message(
-                    group,
-                    ChatMessage {
-                        id: 0,
-                        role: Role::Notice,
-                        parts: vec![Part::Text(HOP_NOTICE.to_owned())],
-                        sent_at_ms: now_ms(),
-                    },
-                );
+                self.post_hop_notice(group);
             }
             self.spawn_group_turns(group, started);
             turn.finish(match outcome {
@@ -656,24 +877,32 @@ impl<H: Host> Shared<H> {
         epoch: u64,
         turn: &Turn,
     ) -> Result<(), ReplyError> {
-        let (idle, seen) = {
+        let (idle, seen, round, reports) = {
             let mut live = self.live();
             let live = &mut *live;
-            let Some(member) = live
-                .groups
-                .get_mut(&group.id)
-                .and_then(|state| state.members.get_mut(&bot.id))
-            else {
+            let Some(state) = live.groups.get_mut(&group.id) else {
                 return Ok(());
             };
+            let used = state.turns.get(&bot.id).copied().unwrap_or(0);
+            let exhausted =
+                state.hops >= MAX_AGENT_HOPS || used + 1 >= MAX_AGENT_TURNS_PER_USER_MSG;
+            let Some(member) = state.members.get_mut(&bot.id) else {
+                return Ok(());
+            };
+            let round = groups::Round {
+                by: member.by,
+                last: member.by.is_some() && exhausted,
+                worker: !member.reports.is_empty(),
+            };
+            let reports = member.reports.clone();
             let stale = std::mem::take(&mut member.refresh);
             let seen = member.seen;
             match member.agent.take() {
                 Some(running) if stale || running.agent.is_stopped() => {
                     forget_key(live, &running.key);
-                    (None, seen)
+                    (None, seen, round, reports)
                 }
-                idle => (idle, seen),
+                idle => (idle, seen, round, reports),
             }
         };
         let mut running = match idle {
@@ -731,7 +960,7 @@ impl<H: Host> Shared<H> {
             Ok(messages) => messages,
             Err(error) => return Err(fatal(self, &running, describe(&error))),
         };
-        if !fresh && messages.is_empty() {
+        if !fresh && messages.is_empty() && reports.is_empty() {
             self.keep_group_agent(group.id, bot.id, epoch, running, turn);
             return Ok(());
         }
@@ -742,13 +971,17 @@ impl<H: Host> Shared<H> {
             .filter_map(|member| self.store.bot(member.bot).ok())
             .collect();
         let place = self.host.place_name().await;
-        let body = context::with_turn_reminder(&groups::prompt(
-            &group.spec.name,
-            &members,
-            &place,
-            bot.id,
-            &messages,
-            fresh,
+        let body = context::with_turn_reminder(&groups::with_worker_reports(
+            groups::prompt(
+                &group.spec.name,
+                &members,
+                &place,
+                bot.id,
+                &messages,
+                fresh,
+                round,
+            ),
+            &reports,
         ));
         let prompt_text = if fresh {
             let (memory, settings) = match (self.store.memory(bot.id), self.store.settings()) {
@@ -780,6 +1013,16 @@ impl<H: Host> Shared<H> {
         }
         match self.prompt(&mut running, blocks, turn).await {
             Ok(()) => {
+                if let Some(member) = self
+                    .live()
+                    .groups
+                    .get_mut(&group.id)
+                    .and_then(|state| state.members.get_mut(&bot.id))
+                {
+                    let delivered = reports.len().min(member.reports.len());
+                    let consumed: Vec<ChatMessage> = member.reports.drain(..delivered).collect();
+                    member.inflight.extend(consumed);
+                }
                 self.keep_group_agent(group.id, bot.id, epoch, running, turn);
                 Ok(())
             }
@@ -788,5 +1031,42 @@ impl<H: Host> Shared<H> {
                 Err(self.classify_agent_failure(&bot.spec.provider, error))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agents_can_restart_the_round_only_a_couple_of_times_between_owner_messages() {
+        let mut state = GroupState::default();
+        for _ in 0..MAX_AGENT_ROUNDS_BETWEEN_OWNER_MSGS {
+            state.hops = MAX_AGENT_HOPS;
+            state.capped = true;
+            state.agent_round();
+            assert_eq!((state.hops, state.capped), (0, false));
+        }
+        state.hops = MAX_AGENT_HOPS;
+        state.capped = true;
+        state.agent_round();
+        assert_eq!((state.hops, state.capped), (MAX_AGENT_HOPS, true));
+
+        state.owner_round();
+        state.hops = MAX_AGENT_HOPS;
+        state.agent_round();
+        assert_eq!(state.hops, 0);
+    }
+
+    #[test]
+    fn agent_round_budget_refills_after_the_group_has_been_quiet() {
+        let mut state = GroupState {
+            agent_rounds: MAX_AGENT_ROUNDS_BETWEEN_OWNER_MSGS,
+            agent_round_at: Instant::now().checked_sub(AGENT_ROUND_REFILL),
+            hops: MAX_AGENT_HOPS,
+            ..GroupState::default()
+        };
+        state.agent_round();
+        assert_eq!(state.hops, 0);
     }
 }

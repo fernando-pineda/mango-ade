@@ -386,6 +386,7 @@ impl Daemon {
                     images: Vec::new(),
                     videos: Vec::new(),
                     files: Vec::new(),
+                    reply_to: None,
                 })
                 .await
                 .unwrap();
@@ -595,11 +596,19 @@ add-dir = "additionalDirectories"
 }
 
 const FAKE_AGENT: &str = r#"#!/usr/bin/env python3
-import base64, json, os, sys, time
+import base64, json, os, re, sys, time
 
 DIR = r"__DIR__"
 PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAACCAIAAAAW4yFwAAAADUlEQVR4nGP4zwAC/wEIAAH/2ZC7NQAAAABJRU5ErkJggg=="
 GIF = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="
+
+def relay(text, command):
+    names = [name.strip() for name in command.split("chain: ", 1)[1].split(">") if name.strip()]
+    if not names:
+        return "chain done"
+    found = re.search(r"- " + re.escape(names[0]) + r": (\[@.*?\]\(agent:[^)]*\))", text)
+    token = found.group(1) if found else names[0]
+    return token + " chain: " + ">".join(names[1:])
 
 def log(name, value):
     with open(os.path.join(DIR, name), "a", encoding="utf-8") as fh:
@@ -721,7 +730,12 @@ for line in sys.stdin:
             send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "task exploded"}})
             continue
         draw(session, command)
-        said = command.split("say: ", 1)[1].replace("<@", "[@") if "say: " in command else f"ok: {command}"
+        if "Worker report from" in text and "report-say: " in text:
+            said = text.split("report-say: ", 1)[1].splitlines()[0]
+        elif "chain: " in command:
+            said = relay(text, command)
+        else:
+            said = command.split("say: ", 1)[1].replace("<@", "[@") if "say: " in command else f"ok: {command}"
         send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": said}}}})
         send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
     elif method == "session/set_mode":

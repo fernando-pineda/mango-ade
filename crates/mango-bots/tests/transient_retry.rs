@@ -295,6 +295,7 @@ enabled = true
                 images: Vec::new(),
                 videos: Vec::new(),
                 files: Vec::new(),
+                reply_to: None,
             })
             .await
             .unwrap();
@@ -561,6 +562,7 @@ async fn stop_during_retry_backoff_cancels_immediately() {
             images: Vec::new(),
             videos: Vec::new(),
             files: Vec::new(),
+            reply_to: None,
         })
         .await
         .unwrap();

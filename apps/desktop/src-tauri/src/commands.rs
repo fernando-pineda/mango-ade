@@ -1033,6 +1033,7 @@ pub async fn send_to_bot(
     images: Option<Vec<bots::MediaAttachmentInput>>,
     videos: Option<Vec<bots::MediaAttachmentInput>>,
     files: Option<Vec<bots::MediaAttachmentInput>>,
+    reply_to: Option<u64>,
     chunks: Channel<ChunkDto>,
 ) -> Result<(), CommandError> {
     let _guard = keep_alive.acquire();
@@ -1044,6 +1045,7 @@ pub async fn send_to_bot(
             images: images.unwrap_or_default(),
             videos: videos.unwrap_or_default(),
             files: files.unwrap_or_default(),
+            reply_to,
         },
         chunks,
     )
@@ -1074,6 +1076,7 @@ pub async fn queue_bot_message(
     images: Option<Vec<bots::MediaAttachmentInput>>,
     videos: Option<Vec<bots::MediaAttachmentInput>>,
     files: Option<Vec<bots::MediaAttachmentInput>>,
+    reply_to: Option<u64>,
     steer: bool,
 ) -> Result<(), CommandError> {
     bots::enqueue(
@@ -1084,6 +1087,7 @@ pub async fn queue_bot_message(
             images: images.unwrap_or_default(),
             videos: videos.unwrap_or_default(),
             files: files.unwrap_or_default(),
+            reply_to,
         },
         steer,
     )
@@ -1334,12 +1338,14 @@ pub async fn send_to_bot_group(
     place: PlaceId,
     group: u64,
     text: String,
+    reply_to: Option<u64>,
 ) -> Result<(), CommandError> {
     bots::accepted(
         &places.connector(place)?,
         BotsRequest::SendGroup {
             group: GroupId(group),
             text,
+            reply_to,
         },
     )
     .await

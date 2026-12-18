@@ -125,6 +125,11 @@ CREATE TABLE IF NOT EXISTS bot_group_members (
     reply_without_mention INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (group_id, bot)
 );
+CREATE TABLE IF NOT EXISTS bot_worker_groups (
+    session INTEGER PRIMARY KEY,
+    group_id INTEGER NOT NULL REFERENCES bot_groups (id) ON DELETE CASCADE,
+    bot INTEGER NOT NULL REFERENCES bots (id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS bot_group_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     group_id INTEGER NOT NULL REFERENCES bot_groups (id) ON DELETE CASCADE,
@@ -454,6 +459,24 @@ impl Store {
 
     pub(crate) fn history(&self, id: BotId, last: u32) -> Result<Vec<ChatMessage>, BotsError> {
         messages_since(&self.connection(), id, 0, last)
+    }
+
+    pub(crate) fn message(
+        &self,
+        id: BotId,
+        message_id: u64,
+    ) -> Result<Option<ChatMessage>, BotsError> {
+        self.connection()
+            .query_row(
+                "SELECT id, role, parts, sent_at_ms, agent_session, agent_name, agent_program, peer_place, peer_avatar FROM messages
+                 WHERE bot = ?1 AND id = ?2",
+                params![id.0, message_id],
+                message_row,
+            )
+            .optional()
+            .map_err(storage)?
+            .map(decode_message)
+            .transpose()
     }
 
     pub(crate) fn visible_history(
@@ -1317,6 +1340,63 @@ impl Store {
             return Err(BotsError::Refused(MISSING_GROUP.to_owned()));
         }
         Ok(())
+    }
+
+    pub(crate) fn link_worker_group(
+        &self,
+        session: SessionId,
+        group: GroupId,
+        bot: BotId,
+    ) -> Result<(), BotsError> {
+        self.connection()
+            .execute(
+                "INSERT OR REPLACE INTO bot_worker_groups (session, group_id, bot) VALUES (?1, ?2, ?3)",
+                params![session.0, group.0, bot.0],
+            )
+            .map_err(storage)?;
+        Ok(())
+    }
+
+    pub(crate) fn unlink_worker_group(&self, session: SessionId) -> Result<(), BotsError> {
+        self.connection()
+            .execute(
+                "DELETE FROM bot_worker_groups WHERE session = ?1",
+                [session.0],
+            )
+            .map_err(storage)?;
+        Ok(())
+    }
+
+    pub(crate) fn worker_group(
+        &self,
+        session: SessionId,
+    ) -> Result<Option<(GroupId, BotId)>, BotsError> {
+        self.connection()
+            .query_row(
+                "SELECT group_id, bot FROM bot_worker_groups WHERE session = ?1",
+                [session.0],
+                |row| Ok((GroupId(row.get(0)?), BotId(row.get(1)?))),
+            )
+            .optional()
+            .map_err(storage)
+    }
+
+    pub(crate) fn group_message(
+        &self,
+        id: GroupId,
+        message_id: u64,
+    ) -> Result<Option<ChatMessage>, BotsError> {
+        self.connection()
+            .query_row(
+                "SELECT id, role, bot, name, avatar, parts, sent_at_ms FROM bot_group_messages
+                 WHERE group_id = ?1 AND id = ?2",
+                params![id.0, message_id],
+                group_message_row,
+            )
+            .optional()
+            .map_err(storage)?
+            .map(decode_group_message)
+            .transpose()
     }
 
     pub(crate) fn group_messages(

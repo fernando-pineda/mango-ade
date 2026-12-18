@@ -15,6 +15,7 @@ use mango_protocol::bots::{
     Action, BotEvent, BotId, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage, Folder,
     FolderId, Group, GroupId, GroupMember, GroupSpec, ListedGroup, Outcome, Part, Role,
 };
+use mango_protocol::session::SessionId;
 use support::{Daemon, FakeAgent, FakeHost};
 
 const PLACE: &str = "local";
@@ -128,6 +129,7 @@ async fn send(daemon: &Daemon, group: GroupId, text: &str) {
             .request(BotsRequest::SendGroup {
                 group,
                 text: text.to_owned(),
+                reply_to: None,
             })
             .await,
         BotsResponse::Accepted
@@ -486,24 +488,15 @@ async fn a_user_mention_wakes_only_that_member_and_ignores_non_members() {
     quiet(&mut events, group).await;
     let (messages, _) = history(&daemon, group).await;
     assert_eq!(messages.len(), 3);
-    assert_eq!(
-        replies(&messages),
-        [(ada, format!("ok: User: {} hi", tag("Ada", ada)))]
-    );
+    assert_eq!(replies(&messages), [(ada, "ok: User: @Ada hi".to_owned())]);
     let prompt = &daemon.agent.prompts()[0];
     assert!(prompt.contains("<mango-group>"), "{prompt}");
+    assert!(prompt.contains("Members: Ada (you), Bob\n"), "{prompt}");
     assert!(
-        prompt.contains(&format!("- {} (you)", tag("Ada", ada))),
+        prompt.contains(&format!("- Bob: {}\n", tag("Bob", bob))),
         "{prompt}"
     );
-    assert!(
-        prompt.contains(&format!("- {}\n", tag("Bob", bob))),
-        "{prompt}"
-    );
-    assert!(
-        prompt.contains(&format!("User: {} hi", tag("Zed", outsider))),
-        "{prompt}"
-    );
+    assert!(prompt.contains("User: @Zed hi"), "{prompt}");
     assert!(sessions_in(&daemon, bob).is_empty());
     assert!(sessions_in(&daemon, outsider).is_empty());
 
@@ -512,8 +505,8 @@ async fn a_user_mention_wakes_only_that_member_and_ignores_non_members() {
 }
 
 #[tokio::test]
-async fn an_agent_wakes_a_teammate_only_by_mentioning_it_and_ping_pong_stops_at_the_hop_cap() {
-    let dir = scratch("hops");
+async fn an_agent_wakes_a_teammate_only_by_mentioning_it() {
+    let dir = scratch("handoff");
     let daemon = open(&dir).await;
     let ada = daemon.create_bot("Ada").await;
     let bob = daemon.create_bot("Bob").await;
@@ -538,7 +531,6 @@ async fn an_agent_wakes_a_teammate_only_by_mentioning_it_and_ping_pong_stops_at_
     .await;
     quiet(&mut events, group).await;
     let (messages, _) = history(&daemon, group).await;
-    let handoff = format!("{} your turn", tag("Bob", bob));
     assert_eq!(
         messages
             .iter()
@@ -546,45 +538,583 @@ async fn an_agent_wakes_a_teammate_only_by_mentioning_it_and_ping_pong_stops_at_
             .map(|message| (author(message), text(message)))
             .collect::<Vec<_>>(),
         [
-            (Some(ada), handoff.clone()),
-            (Some(bob), format!("ok: Ada: {handoff}")),
+            (Some(ada), format!("{} your turn", tag("Bob", bob))),
+            (Some(bob), "ok: Ada: @Bob your turn".to_owned()),
         ]
     );
-    assert_eq!(
-        daemon.request(BotsRequest::ClearGroup(group)).await,
-        BotsResponse::Accepted
+    let prompts = prompts_of(&daemon, &sessions_in(&daemon, bob)[0]);
+    assert!(
+        prompts[0].contains("Triggered by: Ada (agent handoff 1 of 4)"),
+        "{prompts:?}"
     );
+    assert!(!prompts[0].contains("Ada: [@Bob"), "{prompts:?}");
 
-    let both = format!("{} {} ping", tag("Ada", ada), tag("Bob", bob)).replace("[@", "<@");
-    send(&daemon, group, &format!("{} say: {both}", tag("Ada", ada))).await;
+    daemon.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+async fn paused_chain(
+    label: &str,
+    names: &[&str],
+    chain: &str,
+) -> (Vec<ChatMessage>, Vec<(String, BotId)>, Daemon, PathBuf) {
+    let dir = scratch(label);
+    let daemon = open(&dir).await;
+    let mut bots = Vec::new();
+    for name in names {
+        bots.push((name.to_string(), daemon.create_bot(name).await));
+    }
+    let group = create_group(
+        &daemon,
+        "Launch",
+        bots.iter().map(|(_, bot)| member(*bot, false)).collect(),
+    )
+    .await;
+    let mut phone = Client::connect_unix(&daemon.socket).await.unwrap();
+    let mut events = watch(&mut phone).await;
+    send(
+        &daemon,
+        group,
+        &format!("{} chain: {chain}", tag(names[0], bots[0].1)),
+    )
+    .await;
     let notice = |event: &BotEvent| matches!(event, BotEvent::GroupMessage { message, .. } if message.role == Role::Notice);
     if !quiet(&mut events, group).await.iter().any(notice) {
         until(&mut events, notice).await;
     }
     let (messages, _) = history(&daemon, group).await;
-    let members: Vec<Option<BotId>> = messages
-        .iter()
-        .filter(|message| matches!(message.role, Role::Member { .. }))
-        .map(author)
-        .collect();
-    assert_eq!(members.len(), 9, "{messages:?}");
-    assert!(
-        members.windows(2).all(|pair| pair[0] != pair[1]),
-        "{members:?}"
-    );
-    assert_eq!(
-        messages
-            .iter()
-            .filter(|message| message.role == Role::Notice)
-            .count(),
-        1
-    );
-    assert_eq!(messages.last().unwrap().role, Role::Notice);
+    (messages, bots, daemon, dir)
+}
 
-    send(&daemon, group, &format!("{} again", tag("Bob", bob))).await;
+fn speakers(messages: &[ChatMessage]) -> Vec<BotId> {
+    messages.iter().filter_map(author).collect()
+}
+
+fn notices(messages: &[ChatMessage]) -> usize {
+    messages
+        .iter()
+        .filter(|message| message.role == Role::Notice)
+        .count()
+}
+
+#[tokio::test]
+async fn two_agents_cannot_ping_pong_past_two_handoffs_between_the_same_pair() {
+    let (messages, bots, daemon, dir) =
+        paused_chain("pair", &["Ada", "Bob"], "Bob>Ada>Bob>Ada>Bob").await;
+    let (ada, bob) = (bots[0].1, bots[1].1);
+    assert_eq!(speakers(&messages), [ada, bob, ada], "{messages:?}");
+    assert_eq!(notices(&messages), 1);
+    assert_eq!(messages.last().unwrap().role, Role::Notice);
+    daemon.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn an_agent_that_already_replied_twice_in_a_round_is_not_woken_by_another_agent() {
+    let (messages, bots, daemon, dir) =
+        paused_chain("turns", &["Ada", "Bob", "Cy"], "Bob>Ada>Cy>Ada").await;
+    let (ada, bob, cy) = (bots[0].1, bots[1].1, bots[2].1);
+    assert_eq!(speakers(&messages), [ada, bob, ada, cy], "{messages:?}");
+    assert_eq!(notices(&messages), 1);
+    let last_ada_prompt = prompts_of(&daemon, &sessions_in(&daemon, ada)[0]);
+    assert!(
+        last_ada_prompt
+            .last()
+            .unwrap()
+            .contains("Final handoff in this round"),
+        "{last_ada_prompt:?}"
+    );
+    daemon.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_long_chain_stops_at_four_handoffs_with_one_notice_and_the_owner_can_restart_it() {
+    let (messages, bots, daemon, dir) = paused_chain(
+        "chain",
+        &["Ada", "Bob", "Cy", "Dee"],
+        "Bob>Cy>Dee>Ada>Bob>Cy",
+    )
+    .await;
+    let ids: Vec<BotId> = bots.iter().map(|(_, bot)| *bot).collect();
+    assert_eq!(
+        speakers(&messages),
+        [ids[0], ids[1], ids[2], ids[3], ids[0]],
+        "{messages:?}"
+    );
+    assert_eq!(notices(&messages), 1);
+    let group = match daemon.request(BotsRequest::Organization).await {
+        BotsResponse::Organization { groups, .. } => groups[0].group.id,
+        other => panic!("expected Organization, got {other:?}"),
+    };
+    let mut phone = Client::connect_unix(&daemon.socket).await.unwrap();
+    let mut events = watch(&mut phone).await;
+    send(
+        &daemon,
+        group,
+        &format!("{} chain: Bob", tag("Ada", ids[0])),
+    )
+    .await;
     quiet(&mut events, group).await;
     let (messages, _) = history(&daemon, group).await;
-    assert_eq!(author(messages.last().unwrap()), Some(bob));
+    assert_eq!(speakers(&messages)[5..], [ids[0], ids[1]], "{messages:?}");
+    daemon.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+async fn one_to_one(daemon: &Daemon, bot: BotId) -> Vec<ChatMessage> {
+    match daemon.request(BotsRequest::History(bot)).await {
+        BotsResponse::History { messages, .. } => messages,
+        other => panic!("expected History, got {other:?}"),
+    }
+}
+
+async fn launch_worker(
+    daemon: &Daemon,
+    dir: &Path,
+    events: &mut Events<'_, Bots>,
+    group: GroupId,
+    bot: BotId,
+) -> SessionId {
+    send(daemon, group, &format!("{} hold", tag("Ada", bot))).await;
+    daemon.agent.wait_commands(1).await;
+    let key = daemon.agent.key(bot).await;
+    let created = match daemon
+        .request(BotsRequest::Act {
+            key,
+            action: Action::CreateAgent {
+                name: "scout".to_owned(),
+                program: "sh".to_owned(),
+                args: Vec::new(),
+                cwd: Some(dir.display().to_string()),
+                parent: None,
+                prompt: None,
+                gh_user: None,
+                trust: Some(false),
+            },
+        })
+        .await
+    {
+        BotsResponse::Acted(Outcome::Text(created)) => created,
+        other => panic!("expected a created worker, got {other:?}"),
+    };
+    let session = SessionId(
+        created
+            .strip_prefix("created worker ")
+            .and_then(|rest| rest.split(' ').next())
+            .and_then(|id| id.parse().ok())
+            .unwrap_or_else(|| panic!("{created}")),
+    );
+    daemon.agent.release();
+    quiet(events, group).await;
+    session
+}
+
+#[tokio::test]
+async fn a_worker_report_the_agent_leaves_unanswered_in_the_group_reaches_its_one_to_one_chat() {
+    let dir = scratch("worker-silent");
+    let daemon = open(&dir).await;
+    let ada = daemon.create_bot("Ada").await;
+    let bob = daemon.create_bot("Bob").await;
+    let group = create_group(
+        &daemon,
+        "Launch",
+        vec![member(ada, false), member(bob, false)],
+    )
+    .await;
+    let mut phone = Client::connect_unix(&daemon.socket).await.unwrap();
+    let mut events = watch(&mut phone).await;
+    let session = launch_worker(&daemon, &dir, &mut events, group, ada).await;
+    let before = history(&daemon, group).await.0.len();
+
+    assert_eq!(
+        daemon
+            .request(BotsRequest::Report {
+                bot: ada,
+                session,
+                message: "report-say: [NO_REPLY]".to_owned(),
+            })
+            .await,
+        BotsResponse::Accepted
+    );
+    quiet(&mut events, group).await;
+    assert_eq!(history(&daemon, group).await.0.len(), before);
+    let delivered = one_to_one(&daemon, ada).await;
+    assert!(
+        delivered
+            .iter()
+            .any(|message| matches!(message.role, Role::Agent { .. })
+                && text(message) == "report-say: [NO_REPLY]"),
+        "{delivered:?}"
+    );
+
+    daemon.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_worker_launched_from_a_group_reports_privately_to_that_agent_until_the_group_is_gone() {
+    let dir = scratch("worker");
+    let daemon = open(&dir).await;
+    let ada = daemon.create_bot("Ada").await;
+    let bob = daemon.create_bot("Bob").await;
+    let group = create_group(
+        &daemon,
+        "Launch",
+        vec![member(ada, false), member(bob, false)],
+    )
+    .await;
+    let mut phone = Client::connect_unix(&daemon.socket).await.unwrap();
+    let mut events = watch(&mut phone).await;
+
+    let session = launch_worker(&daemon, &dir, &mut events, group, ada).await;
+    let before = history(&daemon, group).await.0.len();
+    let one_to_one_before = one_to_one(&daemon, ada).await.len();
+    let commands = daemon.agent.commands().len();
+
+    assert_eq!(
+        daemon
+            .request(BotsRequest::Report {
+                bot: ada,
+                session,
+                message: "tests are green".to_owned(),
+            })
+            .await,
+        BotsResponse::Accepted
+    );
+    quiet(&mut events, group).await;
+    let (messages, _) = history(&daemon, group).await;
+    assert_eq!(messages.len(), before + 1, "{messages:?}");
+    let reply = messages.last().unwrap();
+    assert_eq!(author(reply), Some(ada));
+    assert!(
+        text(reply).contains("Condense this report"),
+        "{}",
+        text(reply)
+    );
+    assert_eq!(one_to_one(&daemon, ada).await.len(), one_to_one_before);
+    assert_eq!(daemon.agent.commands().len(), commands + 1);
+    assert!(sessions_in(&daemon, bob).is_empty());
+    let prompts = prompts_of(&daemon, sessions_in(&daemon, ada).last().unwrap());
+    let last = prompts.last().unwrap();
+    assert!(
+        last.contains("Worker report from scout (#")
+            && last.contains("tests are green")
+            && last.contains("Condense this report")
+            && last.contains("Triggered by: a worker report"),
+        "{last}"
+    );
+
+    assert_eq!(
+        daemon.request(BotsRequest::DeleteGroup(group)).await,
+        BotsResponse::Accepted
+    );
+    assert_eq!(
+        daemon
+            .request(BotsRequest::Report {
+                bot: ada,
+                session,
+                message: "second report".to_owned(),
+            })
+            .await,
+        BotsResponse::Accepted
+    );
+    let delivered = one_to_one(&daemon, ada).await;
+    assert!(
+        delivered
+            .iter()
+            .any(|message| matches!(message.role, Role::Agent { .. })
+                && text(message) == "second report"),
+        "{delivered:?}"
+    );
+
+    daemon.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn tool(name: &str, input: serde_json::Value) -> Action {
+    Action::ToolCall {
+        name: name.to_owned(),
+        input: input.to_string(),
+    }
+}
+
+fn said(outcome: Outcome) -> String {
+    match outcome {
+        Outcome::Text(text) => text,
+        other => panic!("expected text, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn an_agent_lists_its_groups_and_posts_to_one_from_its_one_to_one_chat_under_the_same_routing_rules()
+ {
+    let dir = scratch("message-group");
+    let daemon = open(&dir).await;
+    let ada = daemon.create_bot("Ada").await;
+    let bob = daemon.create_bot("Bob").await;
+    let dee = daemon.create_bot("Dee").await;
+    let group = create_group(
+        &daemon,
+        "Launch",
+        vec![member(ada, false), member(bob, false)],
+    )
+    .await;
+    let mut phone = Client::connect_unix(&daemon.socket).await.unwrap();
+    let mut events = watch(&mut phone).await;
+
+    let listed: serde_json::Value = serde_json::from_str(&said(
+        daemon.act(ada, tool("groups", serde_json::json!({}))).await,
+    ))
+    .unwrap();
+    assert_eq!(
+        listed,
+        serde_json::json!([{
+            "id": group.0,
+            "target": format!("{PLACE}:{}", group.0),
+            "name": "Launch",
+            "members": [{ "id": ada.0, "name": "Ada" }, { "id": bob.0, "name": "Bob" }],
+        }])
+    );
+    assert_eq!(
+        said(daemon.act(dee, tool("groups", serde_json::json!({}))).await),
+        "[]"
+    );
+    for (bot, target, reason) in [
+        (dee, format!("{PLACE}:{}", group.0), "not a member"),
+        (ada, format!("{PLACE}:99"), "that group no longer exists"),
+        (ada, "laptop:1".to_owned(), "not on this machine"),
+    ] {
+        let refused = daemon
+            .act(
+                bot,
+                tool(
+                    "message_group",
+                    serde_json::json!({ "target": target, "text": "hi" }),
+                ),
+            )
+            .await;
+        assert!(
+            matches!(&refused, Outcome::Failed(text) if text.contains(reason)),
+            "{reason}: {refused:?}"
+        );
+    }
+
+    let before = daemon.agent.commands().len();
+    let posted = said(
+        daemon
+            .act(
+                ada,
+                tool("message_group", serde_json::json!({ "target": group.0.to_string(), "text": "status: all green" })),
+            )
+            .await,
+    );
+    assert_eq!(posted, "posted to group Launch");
+    let (messages, _) = history(&daemon, group).await;
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert_eq!(author(&messages[0]), Some(ada));
+    assert_eq!(text(&messages[0]), "status: all green");
+    assert_eq!(daemon.agent.commands().len(), before + 1);
+    assert!(sessions_in(&daemon, bob).is_empty());
+
+    daemon
+        .act(
+            ada,
+            tool(
+                "message_group",
+                serde_json::json!({
+                    "target": format!("{PLACE}:{}", group.0),
+                    "text": format!("{} chain: Ada>Bob>Ada", tag("Bob", bob)),
+                }),
+            ),
+        )
+        .await;
+    let notice = |event: &BotEvent| matches!(event, BotEvent::GroupMessage { message, .. } if message.role == Role::Notice);
+    if !quiet(&mut events, group).await.iter().any(notice) {
+        until(&mut events, notice).await;
+    }
+    let (messages, _) = history(&daemon, group).await;
+    assert_eq!(speakers(&messages), [ada, ada, bob, ada], "{messages:?}");
+    assert_eq!(notices(&messages), 1);
+    let prompts = prompts_of(&daemon, &sessions_in(&daemon, bob)[0]);
+    assert!(
+        prompts[0].contains("Triggered by: Ada (agent handoff 1 of 4)"),
+        "{prompts:?}"
+    );
+
+    daemon.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+async fn say(daemon: &Daemon, bot: BotId, text: &str, reply_to: Option<u64>) {
+    let mut client = Client::connect_unix(&daemon.socket).await.unwrap();
+    let (response, mut turn) = client
+        .request_stream::<Bots>(BotsRequest::Send {
+            bot,
+            text: text.to_owned(),
+            images: Vec::new(),
+            videos: Vec::new(),
+            files: Vec::new(),
+            reply_to,
+        })
+        .await
+        .unwrap();
+    assert_eq!(response, BotsResponse::Accepted);
+    while let Some(event) = turn.next().await {
+        if matches!(event.unwrap(), BotEvent::Finished | BotEvent::Failed(_)) {
+            break;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_one_to_one_reply_keeps_its_quote_in_the_stored_message_and_the_prompt() {
+    let dir = scratch("quoted-chat");
+    let daemon = open(&dir).await;
+    let ada = daemon.create_bot("Ada").await;
+    say(&daemon, ada, "plan the launch", None).await;
+    let answered = one_to_one(&daemon, ada)
+        .await
+        .into_iter()
+        .find(|message| message.role == Role::Bot)
+        .unwrap();
+
+    say(&daemon, ada, "why that order?", Some(answered.id)).await;
+    say(&daemon, ada, "and a ghost", Some(9999)).await;
+    let messages = one_to_one(&daemon, ada).await;
+    let users: Vec<&ChatMessage> = messages
+        .iter()
+        .filter(|message| message.role == Role::User)
+        .collect();
+    assert!(matches!(
+        &users[1].parts[..],
+        [
+            Part::Reply { message_id, author, bot: Some(target), excerpt },
+            Part::Text(said),
+        ] if *message_id == answered.id && author == "Ada" && *target == ada
+            && excerpt == "ok: plan the launch" && said == "why that order?"
+    ));
+    assert_eq!(users[2].parts, [Part::Text("and a ghost".to_owned())]);
+    let prompts = prompts_of(&daemon, &sessions_in(&daemon, ada)[0]);
+    assert!(
+        prompts[1].contains("[Replying to Ada: \"ok: plan the launch\"]\nwhy that order?"),
+        "{}",
+        prompts[1]
+    );
+
+    daemon.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_no_reply_answer_is_never_posted_and_wakes_nobody() {
+    let dir = scratch("silent");
+    let daemon = open(&dir).await;
+    let ada = daemon.create_bot("Ada").await;
+    let bob = daemon.create_bot("Bob").await;
+    let group = create_group(
+        &daemon,
+        "Launch",
+        vec![member(ada, true), member(bob, true)],
+    )
+    .await;
+    let mut phone = Client::connect_unix(&daemon.socket).await.unwrap();
+    let mut events = watch(&mut phone).await;
+
+    send(&daemon, group, "say: [NO_REPLY]").await;
+    let seen = quiet(&mut events, group).await;
+    assert!(
+        !seen
+            .iter()
+            .any(|event| matches!(event, BotEvent::GroupMessage { message, .. } if message.role != Role::User)),
+        "{seen:?}"
+    );
+    let (messages, _) = history(&daemon, group).await;
+    assert_eq!(messages.len(), 1, "{messages:?}");
+
+    send(
+        &daemon,
+        group,
+        &format!("{} say: `[no_reply]`", tag("Bob", bob)),
+    )
+    .await;
+    quiet(&mut events, group).await;
+    let (messages, _) = history(&daemon, group).await;
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert_eq!(daemon.agent.commands().len(), 4);
+
+    daemon.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn replying_to_a_member_wakes_it_without_a_mention_and_the_quote_never_wakes_anyone_else() {
+    let dir = scratch("quote");
+    let daemon = open(&dir).await;
+    let ada = daemon.create_bot("Ada").await;
+    let bob = daemon.create_bot("Bob").await;
+    let cy = daemon.create_bot("Cy").await;
+    let group = create_group(
+        &daemon,
+        "Launch",
+        vec![member(ada, false), member(bob, false), member(cy, false)],
+    )
+    .await;
+    let mut phone = Client::connect_unix(&daemon.socket).await.unwrap();
+    let mut events = watch(&mut phone).await;
+
+    send(
+        &daemon,
+        group,
+        &format!(
+            "{} say: look at {} please",
+            tag("Bob", bob),
+            tag("Cy", cy).replacen("[@", "<@", 1)
+        ),
+    )
+    .await;
+    quiet(&mut events, group).await;
+    let (messages, _) = history(&daemon, group).await;
+    let quoted = messages
+        .iter()
+        .find(|message| author(message) == Some(bob))
+        .unwrap()
+        .clone();
+    assert!(text(&quoted).contains(&tag("Cy", cy)));
+    let before = messages.len();
+
+    assert_eq!(
+        daemon
+            .request(BotsRequest::SendGroup {
+                group,
+                text: "thanks".to_owned(),
+                reply_to: Some(quoted.id),
+            })
+            .await,
+        BotsResponse::Accepted
+    );
+    quiet(&mut events, group).await;
+    let (messages, _) = history(&daemon, group).await;
+    let fresh = &messages[before..];
+    assert_eq!(fresh.len(), 2, "{messages:?}");
+    assert_eq!(fresh[0].role, Role::User);
+    assert!(matches!(
+        &fresh[0].parts[0],
+        Part::Reply { message_id, author, bot: Some(target), excerpt }
+            if *message_id == quoted.id && author == "Bob" && *target == bob && excerpt.contains("please")
+    ));
+    assert_eq!(text(&fresh[0]), "thanks");
+    assert_eq!(author(&fresh[1]), Some(bob));
+    assert_eq!(text(&fresh[1]), "ok: thanks");
+    assert!(sessions_in(&daemon, ada).is_empty());
+    let prompts = prompts_of(&daemon, sessions_in(&daemon, bob).last().unwrap());
+    let last = prompts.last().unwrap();
+    assert!(
+        last.contains("[Replying to Bob: \"look at @Cy please\"]\nthanks"),
+        "{last}"
+    );
+    assert!(!last.contains("look at [@Cy"), "{last}");
+    assert_eq!(daemon.agent.commands().len(), 3);
 
     daemon.stop().await;
     let _ = std::fs::remove_dir_all(dir);
@@ -639,6 +1169,7 @@ async fn group_sessions_never_block_or_mix_with_the_one_to_one_chat_and_clear_re
                 images: Vec::new(),
                 videos: Vec::new(),
                 files: Vec::new(),
+                reply_to: None,
             })
             .await
             .unwrap();
@@ -660,7 +1191,7 @@ async fn group_sessions_never_block_or_mix_with_the_one_to_one_chat_and_clear_re
     assert_ne!(first_group, one_to_one);
     assert_eq!(
         replies(&history(&daemon, group).await.0),
-        [(ada, format!("ok: User: {} hi", tag("Ada", ada)))]
+        [(ada, "ok: User: @Ada hi".to_owned())]
     );
 
     send(&daemon, group, &format!("{} second round", tag("Ada", ada))).await;
@@ -713,6 +1244,7 @@ async fn group_sessions_never_block_or_mix_with_the_one_to_one_chat_and_clear_re
             images: Vec::new(),
             videos: Vec::new(),
             files: Vec::new(),
+            reply_to: None,
         })
         .await
         .unwrap();
@@ -850,7 +1382,7 @@ async fn removing_a_member_mid_turn_drops_its_reply_and_a_re_added_member_answer
         [
             (None, format!("{} hang", tag("Ada", ada))),
             (None, format!("{} back", tag("Ada", ada))),
-            (Some(ada), format!("ok: User: {} back", tag("Ada", ada))),
+            (Some(ada), "ok: User: @Ada back".to_owned()),
         ]
     );
 

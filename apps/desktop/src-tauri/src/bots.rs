@@ -467,6 +467,14 @@ pub enum PartDto {
     Generation {
         generation: GenerationDto,
     },
+    Reply {
+        #[serde(rename = "messageId")]
+        message_id: u64,
+        author: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        bot: Option<u64>,
+        excerpt: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1643,6 +1651,17 @@ impl From<Part> for PartDto {
             Part::Generation(generation) => Self::Generation {
                 generation: generation.into(),
             },
+            Part::Reply {
+                message_id,
+                author,
+                bot,
+                excerpt,
+            } => Self::Reply {
+                message_id,
+                author,
+                bot: bot.map(|bot| bot.0),
+                excerpt,
+            },
         }
     }
 }
@@ -2076,6 +2095,7 @@ pub struct Outgoing {
     pub images: Vec<MediaAttachmentInput>,
     pub videos: Vec<MediaAttachmentInput>,
     pub files: Vec<MediaAttachmentInput>,
+    pub reply_to: Option<u64>,
 }
 
 struct Decoded {
@@ -2083,12 +2103,14 @@ struct Decoded {
     images: Vec<BotImage>,
     videos: Vec<BotVideo>,
     files: Vec<BotFile>,
+    reply_to: Option<u64>,
 }
 
 impl Outgoing {
     fn decode(self) -> Result<Decoded, CommandError> {
         Ok(Decoded {
             text: self.text,
+            reply_to: self.reply_to,
             images: decode_attachments(self.images, "image", |mime_type, name, data, upload| {
                 BotImage {
                     mime_type,
@@ -2128,6 +2150,7 @@ pub async fn send(
         images,
         videos,
         files,
+        reply_to,
     } = outgoing.decode()?;
     let mut client = connector.connect().await?;
     let (response, events) = client
@@ -2137,6 +2160,7 @@ pub async fn send(
             images,
             videos,
             files,
+            reply_to,
         })
         .await?;
     refuse(response)?;
@@ -2173,6 +2197,7 @@ pub async fn enqueue(
         images,
         videos,
         files,
+        reply_to,
     } = outgoing.decode()?;
     let bot = BotId(bot);
     let body = if steer {
@@ -2182,6 +2207,7 @@ pub async fn enqueue(
             images,
             videos,
             files,
+            reply_to,
         }
     } else {
         BotsRequest::Queue {
@@ -2190,6 +2216,7 @@ pub async fn enqueue(
             images,
             videos,
             files,
+            reply_to,
         }
     };
     accepted(connector, body).await

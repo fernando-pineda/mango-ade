@@ -315,6 +315,7 @@ async fn turn_at(socket: &Path, bot: BotId, text: &str) -> Vec<BotEvent> {
             images: Vec::new(),
             videos: Vec::new(),
             files: Vec::new(),
+            reply_to: None,
         })
         .await
         .unwrap();

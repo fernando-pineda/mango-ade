@@ -113,6 +113,7 @@ const MAX_WORK_TASK_DESCRIPTION_BYTES: usize = 4 * 1024;
 const MAX_WORKER_NAME_BYTES: usize = 128;
 pub(crate) const WORK_TASK_TOOLS: &[&str] =
     &["task_list", "task_create", "task_update", "task_delete"];
+pub(crate) const GROUP_TOOLS: &[&str] = &["groups", "message_group"];
 const TASK_GRACE: Duration = Duration::from_secs(60);
 const REPORT_BROADCAST_CAPACITY: usize = 256;
 const WAITING_ALERT_DEDUP: Duration = Duration::from_secs(30);
@@ -731,6 +732,7 @@ struct MessageInput {
     stored_images: Vec<PersistedAttachment>,
     videos: Vec<PersistedAttachment>,
     files: Vec<PersistedAttachment>,
+    reply: Option<Box<Part>>,
     steered: bool,
     acked: Option<Acked>,
 }
@@ -753,15 +755,12 @@ impl MessageInput {
     }
 
     fn parts(&self) -> Vec<Part> {
-        let mut parts: Vec<Part> = self
-            .images
-            .iter()
-            .map(|image| Part::Image {
-                mime_type: image.mime_type.clone(),
-                name: image.name.clone(),
-                data: image.data.clone(),
-            })
-            .collect();
+        let mut parts: Vec<Part> = self.reply.iter().map(|reply| (**reply).clone()).collect();
+        parts.extend(self.images.iter().map(|image| Part::Image {
+            mime_type: image.mime_type.clone(),
+            name: image.name.clone(),
+            data: image.data.clone(),
+        }));
         parts.extend(self.stored_images.iter().map(|image| Part::StoredImage {
             mime_type: image.mime_type.clone(),
             name: image.name.clone(),
@@ -787,9 +786,15 @@ impl MessageInput {
     }
 
     fn prompt(&self) -> String {
+        let text = match self.reply.as_deref() {
+            Some(Part::Reply {
+                author, excerpt, ..
+            }) => format!("{}\n{}", context::reply_line(author, excerpt), self.text),
+            _ => self.text.clone(),
+        };
         let text = match &self.acked {
-            Some(acked) => context::side_acked(&acked.reply, &self.text),
-            None => self.text.clone(),
+            Some(acked) => context::side_acked(&acked.reply, &text),
+            None => text,
         };
         if self.steered {
             context::steered(&text)
@@ -920,6 +925,7 @@ impl Turn {
             | Part::File { .. }
             | Part::Ui(_)
             | Part::Generation(_) => true,
+            Part::Reply { .. } => false,
         })
     }
 
@@ -1066,7 +1072,8 @@ fn parts_to_events(parts: &[Part]) -> Vec<BotEvent> {
             Part::Image { .. }
             | Part::StoredImage { .. }
             | Part::Video { .. }
-            | Part::File { .. } => {}
+            | Part::File { .. }
+            | Part::Reply { .. } => {}
         }
     }
     events
@@ -1243,9 +1250,10 @@ impl<H: Host> Service for BotsService<H> {
                 images,
                 videos,
                 files,
+                reply_to,
             } => shared
                 .clone()
-                .send(bot, text, images, videos, files, events),
+                .send(bot, text, images, videos, files, reply_to, events),
             BotsRequest::Attachment { bot, id } => {
                 let shared = shared.clone();
                 tokio::task::spawn_blocking(move || shared.read_attachment(bot, &id))
@@ -1283,18 +1291,20 @@ impl<H: Host> Service for BotsService<H> {
                 images,
                 videos,
                 files,
+                reply_to,
             } => shared
                 .clone()
-                .enqueue(bot, text, images, videos, files, false),
+                .enqueue(bot, text, images, videos, files, reply_to, false),
             BotsRequest::Steer {
                 bot,
                 text,
                 images,
                 videos,
                 files,
+                reply_to,
             } => shared
                 .clone()
-                .enqueue(bot, text, images, videos, files, true),
+                .enqueue(bot, text, images, videos, files, reply_to, true),
             BotsRequest::Unqueue { bot, id } => shared.unqueue(bot, id).map(|queued| {
                 queued.input.discard();
                 BotsResponse::Accepted
@@ -1355,7 +1365,11 @@ impl<H: Host> Service for BotsService<H> {
             BotsRequest::DeleteGroup(group) => shared.delete_group(group).await,
             BotsRequest::MoveGroup { group, folder } => shared.move_group(group, folder),
             BotsRequest::GroupHistory(group) => shared.group_history(group),
-            BotsRequest::SendGroup { group, text } => shared.clone().send_group(group, text).await,
+            BotsRequest::SendGroup {
+                group,
+                text,
+                reply_to,
+            } => shared.clone().send_group(group, text, reply_to).await,
             BotsRequest::SubscribeGroup { group, bot } => {
                 shared.subscribe_group(group, bot, events)
             }
@@ -1895,7 +1909,7 @@ impl<H: Host> Shared<H> {
             parts: vec![Part::Text(trimmed.to_owned())],
             sent_at_ms: now_ms(),
         };
-        self.deliver_incoming(bot_record, entry)
+        self.deliver_worker_entry(bot_record, session, entry)
     }
 
     async fn notify_agent_waiting(
@@ -1961,7 +1975,10 @@ impl<H: Host> Shared<H> {
             parts: vec![Part::Text(alert_text)],
             sent_at_ms: now_ms(),
         };
-        if let Err(error) = self.clone().deliver_incoming(bot_record, entry) {
+        if let Err(error) = self
+            .clone()
+            .deliver_worker_entry(bot_record, session, entry)
+        {
             eprintln!(
                 "bots cannot deliver waiting alert for session {} to bot {}: {error:?}",
                 session.0, bot.0
@@ -2417,6 +2434,7 @@ impl<H: Host> Shared<H> {
         images: Vec<BotImage>,
         videos: Vec<BotVideo>,
         files: Vec<BotFile>,
+        reply: Option<Box<Part>>,
     ) -> Result<MessageInput, BotsError> {
         let images = self.incoming(
             bot,
@@ -2486,9 +2504,20 @@ impl<H: Host> Shared<H> {
             stored_images,
             videos,
             files,
+            reply,
             steered: false,
             acked: None,
         })
+    }
+
+    fn reply_part(&self, bot: &Bot, reply_to: Option<u64>) -> Result<Option<Box<Part>>, BotsError> {
+        let quoted = reply_to
+            .map(|id| self.store.message(bot.id, id))
+            .transpose()?
+            .flatten();
+        Ok(quoted
+            .and_then(|message| context::quote(&message, Some((bot.id, &bot.spec.name))))
+            .map(Box::new))
     }
 
     fn incoming(
@@ -2693,6 +2722,7 @@ impl<H: Host> Shared<H> {
         }))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn send(
         self: Arc<Self>,
         bot: BotId,
@@ -2700,6 +2730,7 @@ impl<H: Host> Shared<H> {
         images: Vec<BotImage>,
         videos: Vec<BotVideo>,
         files: Vec<BotFile>,
+        reply_to: Option<u64>,
         events: EventSink<Bots>,
     ) -> Result<BotsResponse, BotsError> {
         let bot = self.store.bot(bot)?;
@@ -2711,7 +2742,8 @@ impl<H: Host> Shared<H> {
         {
             return Err(BotsError::Busy(bot.id));
         }
-        let input = self.owner_input(bot.id, text, images, videos, files)?;
+        let reply = self.reply_part(&bot, reply_to)?;
+        let input = self.owner_input(bot.id, text, images, videos, files, reply)?;
         let turn = Arc::new(Turn::new());
         {
             let mut live = self.live();
@@ -2757,8 +2789,10 @@ impl<H: Host> Shared<H> {
     ) -> Result<MessageInput, BotsError> {
         let mut images = Vec::new();
         let (mut stored_images, mut videos, mut files) = (Vec::new(), Vec::new(), Vec::new());
+        let mut reply = None;
         for part in parts {
             match part {
+                Part::Reply { .. } => reply = Some(Box::new(part.clone())),
                 Part::Image {
                     mime_type,
                     name,
@@ -2820,6 +2854,7 @@ impl<H: Host> Shared<H> {
             stored_images,
             videos,
             files,
+            reply,
             steered: false,
             acked: None,
         })
@@ -2931,6 +2966,7 @@ impl<H: Host> Shared<H> {
         tokio::spawn(self.run_turn(bot, TurnInput::Owner(input), turn));
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn enqueue(
         self: Arc<Self>,
         bot: BotId,
@@ -2938,10 +2974,12 @@ impl<H: Host> Shared<H> {
         images: Vec<BotImage>,
         videos: Vec<BotVideo>,
         files: Vec<BotFile>,
+        reply_to: Option<u64>,
         steer: bool,
     ) -> Result<BotsResponse, BotsError> {
         let bot = self.store.bot(bot)?;
-        let input = self.owner_input(bot.id, text, images, videos, files)?;
+        let reply = self.reply_part(&bot, reply_to)?;
+        let input = self.owner_input(bot.id, text, images, videos, files, reply)?;
         self.dispatch(bot, input, steer);
         Ok(BotsResponse::Accepted)
     }
@@ -4941,7 +4979,7 @@ impl<H: Host> Shared<H> {
     }
 
     async fn act(self: Arc<Self>, key: &str, action: Action) -> Result<BotsResponse, BotsError> {
-        let (bot, turn) = {
+        let (bot, turn, group) = {
             let live = self.live();
             let bot = *live
                 .keys
@@ -4950,13 +4988,14 @@ impl<H: Host> Shared<H> {
             let turn = group_turn(&live, key)
                 .unwrap_or_else(|| live.bots.get(&bot).and_then(|state| state.turn.clone()))
                 .ok_or_else(|| BotsError::Refused("no reply is running".to_owned()))?;
-            (bot, turn)
+            let group = live.group_keys.get(key).map(|(group, _)| *group);
+            (bot, turn, group)
         };
         let call = (!matches!(action, Action::RenderUi(_) | Action::PublishImage { .. }))
             .then(|| turn.start_tool(action.clone()));
         turn.touch_activity();
         let outcome = tokio::select! {
-            outcome = self.clone().perform(bot, action, &turn) => outcome.unwrap_or_else(Outcome::Failed),
+            outcome = self.clone().perform(bot, action, &turn, group) => outcome.unwrap_or_else(Outcome::Failed),
             () = turn.stop.cancelled() => Outcome::Failed(if turn.timed_out.load(Ordering::Relaxed) {
                 format!("stopped after {} of inactivity", describe_span(self.config.turn_idle_timeout))
             } else {
@@ -5292,6 +5331,7 @@ impl<H: Host> Shared<H> {
         bot: BotId,
         action: Action,
         turn: &Turn,
+        group: Option<GroupId>,
     ) -> Result<Outcome, String> {
         let done = |text: &str| Ok(Outcome::Text(text.to_owned()));
         match action {
@@ -5411,6 +5451,11 @@ impl<H: Host> Shared<H> {
                     self.work_task_tool(bot, &name, &input)
                         .await
                         .map(Outcome::Text)
+                } else if GROUP_TOOLS.contains(&name.as_str()) {
+                    self.clone()
+                        .group_tool(bot, &name, &input, group)
+                        .await
+                        .map(Outcome::Text)
                 } else if custom_ui::TOOLS.contains(&name.as_str()) {
                     let shared = self.clone();
                     tokio::task::spawn_blocking(move || {
@@ -5443,6 +5488,7 @@ impl<H: Host> Shared<H> {
                         prompt: prompt.as_deref(),
                         gh_user: gh_user.as_deref(),
                         trust,
+                        group,
                     },
                 )
                 .await
@@ -5478,6 +5524,11 @@ impl<H: Host> Shared<H> {
             Action::CloseAgent { agent, tree } => {
                 self.worker(bot, agent).await?;
                 let closed = self.host.close_agent(agent, tree).await?;
+                for id in &closed {
+                    self.store
+                        .unlink_worker_group(*id)
+                        .map_err(|error| describe(&error))?;
+                }
                 let message = match closed.as_slice() {
                     [] => format!("closed agent {}", agent.0),
                     [only] => format!("closed agent {}", only.0),
@@ -5945,6 +5996,11 @@ impl<H: Host> Shared<H> {
                 },
             )
             .await?;
+        if let Some(group) = spec.group {
+            self.store
+                .link_worker_group(created.id, group, bot)
+                .map_err(|error| describe(&error))?;
+        }
         let trusted = if trust {
             match self.host.accept_trust(created.id).await {
                 Ok(Some(prompt)) => {
@@ -6167,6 +6223,7 @@ struct NewAgent<'a> {
     prompt: Option<&'a str>,
     gh_user: Option<&'a str>,
     trust: Option<bool>,
+    group: Option<GroupId>,
 }
 
 async fn public_steps(steps: &mut [BrowserStep]) -> Result<(), String> {

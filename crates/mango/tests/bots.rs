@@ -142,6 +142,7 @@ impl Host {
                 images: Vec::new(),
                 videos: Vec::new(),
                 files: Vec::new(),
+                reply_to: None,
             })
             .await
             .unwrap();
@@ -1158,7 +1159,7 @@ async fn bot_tools_are_a_closed_set_and_act_only_on_own_reporting_workers() {
     let bot = create(&host).await;
     assert_eq!(
         said(&host.turn(bot, "list-tools").await),
-        "agents,create_agent,prompt_agent,read_agent,wait_agent,close_agent,rename_agent,agent_prompt,send_keys,render_ui,ui_component_list,ui_component_get,ui_component_save,ui_component_delete,publish_image,remember,forget,browser_open,browser_snapshot,browser_act,browser_flow,browser_fetch,browser_network,browser_page_tools,screenshot,web_search,web_fetch,computer,bots,message_bot,knowledge_for,knowledge_search,knowledge_get,knowledge_save,schedule_list,schedule_create,schedule_update,schedule_delete,schedule_run,task_list,task_create,task_update,task_delete,app_list,app_get,app_create,app_update,app_backend_call,app_backend_restart,app_delete,widget_list,widget_get,widget_create,widget_update,widget_set_data,widget_delete,design_list_journeys,design_get_journey,design_create_journey,design_update_journey,design_delete_journey,design_list_comments,design_reply_comment,design_resolve_comment"
+        "agents,create_agent,prompt_agent,read_agent,wait_agent,close_agent,rename_agent,agent_prompt,send_keys,render_ui,ui_component_list,ui_component_get,ui_component_save,ui_component_delete,publish_image,remember,forget,browser_open,browser_snapshot,browser_act,browser_flow,browser_fetch,browser_network,browser_page_tools,screenshot,web_search,web_fetch,computer,bots,message_bot,groups,message_group,knowledge_for,knowledge_search,knowledge_get,knowledge_save,schedule_list,schedule_create,schedule_update,schedule_delete,schedule_run,task_list,task_create,task_update,task_delete,app_list,app_get,app_create,app_update,app_backend_call,app_backend_restart,app_delete,widget_list,widget_get,widget_create,widget_update,widget_set_data,widget_delete,design_list_journeys,design_get_journey,design_create_journey,design_update_journey,design_delete_journey,design_list_comments,design_reply_comment,design_resolve_comment"
     );
 
     let agent = host.reporting_worker(bot).await;
@@ -1332,6 +1333,7 @@ async fn a_running_reply_is_exclusive_visible_and_its_key_ends_with_it() {
                     images: Vec::new(),
                     videos: Vec::new(),
                     files: Vec::new(),
+                    reply_to: None,
                 };
                 assert_eq!(
                     host.request(again).await,
@@ -1755,6 +1757,7 @@ async fn dropped_client_stream_does_not_stop_turn_and_persists_full_reply() {
                 images: Vec::new(),
                 videos: Vec::new(),
                 files: Vec::new(),
+                reply_to: None,
             })
             .await
             .unwrap();
@@ -1843,6 +1846,7 @@ async fn subscribe_mid_turn_replays_parts_and_streams_remaining_events() {
                 images: Vec::new(),
                 videos: Vec::new(),
                 files: Vec::new(),
+                reply_to: None,
             })
             .await
             .unwrap();
@@ -2660,6 +2664,7 @@ async fn report_while_turn_in_flight_is_queued_and_triggers_followup_reply() {
             images: Vec::new(),
             videos: Vec::new(),
             files: Vec::new(),
+            reply_to: None,
         })
         .await
         .unwrap();
@@ -2866,6 +2871,7 @@ async fn image_attachments_deliver_native_blocks_or_workspace_fallback_and_persi
             }],
             videos: Vec::new(),
             files: Vec::new(),
+            reply_to: None,
         })
         .await
         .unwrap();
@@ -2899,6 +2905,7 @@ async fn image_attachments_deliver_native_blocks_or_workspace_fallback_and_persi
             }],
             videos: Vec::new(),
             files: Vec::new(),
+            reply_to: None,
         })
         .await
         .unwrap();
@@ -2957,6 +2964,7 @@ async fn image_attachments_deliver_native_blocks_or_workspace_fallback_and_persi
             }],
             videos: Vec::new(),
             files: Vec::new(),
+            reply_to: None,
         })
         .await
         .unwrap();
@@ -3004,6 +3012,7 @@ async fn video_attachments_deliver_workspace_files_native_blocks_history_and_cle
                 upload: None,
             }],
             files: Vec::new(),
+            reply_to: None,
         })
         .await
         .unwrap();
@@ -3036,6 +3045,7 @@ async fn video_attachments_deliver_workspace_files_native_blocks_history_and_cle
                 upload: None,
             }],
             files: Vec::new(),
+            reply_to: None,
         })
         .await
         .unwrap();
@@ -3126,6 +3136,7 @@ async fn video_attachments_deliver_workspace_files_native_blocks_history_and_cle
                 upload: None,
             }],
             files: Vec::new(),
+            reply_to: None,
         })
         .await
         .unwrap();
@@ -3250,6 +3261,7 @@ async fn videos_larger_than_a_frame_upload_and_download_in_chunks_and_stay_off_t
             images: Vec::new(),
             videos: vec![staged(&upload_id)],
             files: Vec::new(),
+            reply_to: None,
         },
     )
     .await;
@@ -3268,6 +3280,7 @@ async fn videos_larger_than_a_frame_upload_and_download_in_chunks_and_stay_off_t
             images: Vec::new(),
             videos: vec![staged(&upload_id)],
             files: Vec::new(),
+            reply_to: None,
         })
         .await
         .unwrap();
@@ -3394,6 +3407,7 @@ async fn videos_larger_than_a_frame_upload_and_download_in_chunks_and_stay_off_t
             images: Vec::new(),
             videos: vec![staged(&image_upload)],
             files: Vec::new(),
+            reply_to: None,
         })
         .await
         .unwrap()
@@ -3415,6 +3429,7 @@ async fn videos_larger_than_a_frame_upload_and_download_in_chunks_and_stay_off_t
             }],
             videos: Vec::new(),
             files: Vec::new(),
+            reply_to: None,
         },
     )
     .await;
@@ -3501,6 +3516,7 @@ async fn file_attachments_reach_the_agent_as_resources_or_links_and_persist_in_h
                     upload: None,
                 },
             ],
+            reply_to: None,
         })
         .await
         .unwrap();
@@ -3641,6 +3657,7 @@ async fn file_attachments_reach_the_agent_as_resources_or_links_and_persist_in_h
                 data: md.clone(),
                 upload: None,
             }],
+            reply_to: None,
         })
         .await
         .unwrap();
@@ -3688,6 +3705,7 @@ async fn file_attachments_reach_the_agent_as_resources_or_links_and_persist_in_h
             images: Vec::new(),
             videos: Vec::new(),
             files: Vec::new(),
+            reply_to: None,
         })
         .await
         .unwrap();

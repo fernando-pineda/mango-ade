@@ -772,6 +772,36 @@ pub fn tools() -> Vec<Tool> {
             },
         },
         Tool {
+            name: "groups",
+            description: "List the group chats on this machine that you belong to as JSON: id, target (place:id), name and the member agents (id, name).",
+            input_schema: || object(json!({}), &[]),
+            annotations: READS,
+            call: |arguments| {
+                act_with(arguments, |_: NoArguments| {
+                    knowledge_action("groups", &json!({}))
+                })
+            },
+        },
+        Tool {
+            name: "message_group",
+            description: "Post a message to a group chat you belong to, as yourself. Target is place:id (from groups or a [@Name](group:place:id) mention) or the numeric id. Other members only answer when you tag them with their exact [@Name](agent:place:id) token; never tag an agent just to confirm or thank.",
+            input_schema: || {
+                object(
+                    json!({
+                        "target": { "type": "string", "minLength": 1, "description": "Group address: place:id (e.g. local:4) or the numeric group id." },
+                        "text": { "type": "string", "minLength": 1, "description": "Message text to post to the group." },
+                    }),
+                    &["target", "text"],
+                )
+            },
+            annotations: WRITES,
+            call: |arguments| {
+                act_with(arguments, |message: MessageGroupArguments| {
+                    knowledge_action("message_group", &message)
+                })
+            },
+        },
+        Tool {
             name: "knowledge_for",
             description: "Look up project knowledge (memory and wiki) relevant to a file or directory before delegating work, and pass the relevant parts in the worker brief. Returns {\"memory\": [...], \"wiki\": [...]} as JSON.",
             input_schema: || {
@@ -2148,6 +2178,13 @@ struct ScheduleArgs {
     manual: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     enabled: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MessageGroupArguments {
+    target: String,
+    text: String,
 }
 
 #[derive(Serialize, Deserialize)]

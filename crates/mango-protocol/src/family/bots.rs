@@ -330,6 +330,13 @@ pub enum Part {
         size: u64,
         attachment_id: String,
     },
+    Reply {
+        message_id: u64,
+        author: String,
+        #[serde(default)]
+        bot: Option<BotId>,
+        excerpt: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1341,6 +1348,8 @@ pub enum BotsRequest {
         videos: Vec<BotVideo>,
         #[serde(default)]
         files: Vec<BotFile>,
+        #[serde(default)]
+        reply_to: Option<u64>,
     },
     Subscribe(BotId),
     Stop(BotId),
@@ -1369,6 +1378,8 @@ pub enum BotsRequest {
         videos: Vec<BotVideo>,
         #[serde(default)]
         files: Vec<BotFile>,
+        #[serde(default)]
+        reply_to: Option<u64>,
     },
     Unqueue {
         bot: BotId,
@@ -1383,6 +1394,8 @@ pub enum BotsRequest {
         videos: Vec<BotVideo>,
         #[serde(default)]
         files: Vec<BotFile>,
+        #[serde(default)]
+        reply_to: Option<u64>,
     },
     SteerQueued {
         bot: BotId,
@@ -1463,6 +1476,8 @@ pub enum BotsRequest {
     SendGroup {
         group: GroupId,
         text: String,
+        #[serde(default)]
+        reply_to: Option<u64>,
     },
     SubscribeGroup {
         group: GroupId,
@@ -2009,6 +2024,7 @@ mod tests {
                         data: b"a".to_vec(),
                         upload: None,
                     }],
+                    reply_to: None,
                 },
                 27,
             ),
@@ -2097,6 +2113,7 @@ mod tests {
                     images: Vec::new(),
                     videos: Vec::new(),
                     files: Vec::new(),
+                    reply_to: None,
                 },
                 37,
             ),
@@ -2114,6 +2131,7 @@ mod tests {
                     images: Vec::new(),
                     videos: Vec::new(),
                     files: Vec::new(),
+                    reply_to: None,
                 },
                 39,
             ),
@@ -2726,6 +2744,7 @@ mod tests {
                 BotsRequest::SendGroup {
                     group: GroupId(1),
                     text: "hi".to_owned(),
+                    reply_to: None,
                 },
                 64,
             ),
