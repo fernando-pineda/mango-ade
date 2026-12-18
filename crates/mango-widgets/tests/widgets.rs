@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use jiff::tz::TimeZone;
 use mango_client::{Client, ClientError};
 use mango_daemon::{Callers, DaemonConfig, Evidence, Services, serve_until};
 use mango_protocol::RequestError;
@@ -14,7 +15,10 @@ use mango_protocol::widgets::{
     Widget, Widgets, WidgetsError, WidgetsEvent, WidgetsRequest, WidgetsResponse,
 };
 use mango_transport::{IdentityError, IdentitySource, LocalNode, UserId};
-use mango_widgets::{Fetched, Resolver, Scope, WidgetsService, apply, parse_action, render};
+use mango_widgets::{
+    Condition, Fetched, Reset, Resolver, Scope, UPCOMING, WidgetsService, apply, boundaries,
+    now_scope, parse_action, parse_spec, render, roll, visible,
+};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::oneshot;
@@ -158,17 +162,33 @@ fn every_example_widget_validates() {
 fn templates_and_actions_match_the_shared_cases() {
     let cases: Value = serde_json::from_str(CASES).unwrap();
     for case in cases["render"].as_array().unwrap() {
-        let scope = Scope {
-            state: &case["state"],
-            data: &case["data"],
-            item: case.get("item"),
-            index: case["index"].as_u64().map(|index| index as usize),
-        };
+        let now = clock_of(&case["now"]);
         assert_eq!(
-            render(case["template"].as_str().unwrap(), &scope),
+            render(case["template"].as_str().unwrap(), &scope_of(case, &now)),
             case["expect"].as_str().unwrap(),
             "{case}"
         );
+    }
+    for case in cases["now"].as_array().unwrap() {
+        assert_eq!(clock_of(case), case["expect"], "{case}");
+    }
+    for case in cases["when"].as_array().unwrap() {
+        let now = clock_of(&case["now"]);
+        let condition: Condition = serde_json::from_value(case["when"].clone()).unwrap();
+        assert_eq!(
+            visible(&condition, &scope_of(case, &now)),
+            case["expect"].as_bool().unwrap(),
+            "{case}"
+        );
+    }
+    for case in cases["roll"].as_array().unwrap() {
+        let mut spec = case["spec"].clone();
+        assert_eq!(
+            roll(&mut spec, case["at_ms"].as_u64().unwrap()),
+            case["rolled"].as_bool().unwrap(),
+            "{case}"
+        );
+        assert_eq!(spec["state"], case["expect"], "{case}");
     }
     for case in cases["apply"].as_array().unwrap() {
         let mut state = case["state"].clone();
@@ -178,6 +198,320 @@ fn templates_and_actions_match_the_shared_cases() {
             Err(error) => assert!(case["error"].as_bool().unwrap_or(false), "{case}: {error}"),
         }
     }
+}
+
+fn clock_of(case: &Value) -> Value {
+    match case["at_ms"].as_u64() {
+        Some(at) => now_scope(
+            at,
+            &TimeZone::get(case["timezone"].as_str().unwrap()).unwrap(),
+        ),
+        None => Value::Null,
+    }
+}
+
+fn scope_of<'a>(case: &'a Value, now: &'a Value) -> Scope<'a> {
+    Scope {
+        state: &case["state"],
+        data: &case["data"],
+        item: case.get("item"),
+        index: case["index"].as_u64().map(|index| index as usize),
+        now,
+    }
+}
+
+fn utc(text: &str) -> u64 {
+    text.parse::<jiff::Timestamp>()
+        .unwrap()
+        .as_millisecond()
+        .try_into()
+        .unwrap()
+}
+
+fn reset(rule: Value) -> Reset {
+    serde_json::from_value(rule).unwrap()
+}
+
+#[test]
+fn reset_boundaries_follow_the_local_calendar() {
+    let merida = TimeZone::get("America/Merida").unwrap();
+    let sunday_night = utc("2026-12-21T05:30:00Z");
+    for (rule, zone, now, last, next, after) in [
+        (
+            json!({ "every": "day", "state": { "a": 0 } }),
+            &merida,
+            sunday_night,
+            "2026-12-20T06:00:00Z",
+            "2026-12-21T06:00:00Z",
+            "2026-12-22T06:00:00Z",
+        ),
+        (
+            json!({ "every": "week", "state": { "a": 0 } }),
+            &merida,
+            sunday_night,
+            "2026-12-14T06:00:00Z",
+            "2026-12-21T06:00:00Z",
+            "2026-12-28T06:00:00Z",
+        ),
+        (
+            json!({ "every": "week", "week_start": "sunday", "at": "07:30", "state": { "a": 0 } }),
+            &merida,
+            sunday_night,
+            "2026-12-20T13:30:00Z",
+            "2026-12-27T13:30:00Z",
+            "2027-01-03T13:30:00Z",
+        ),
+        (
+            json!({ "every": "month", "state": { "a": 0 } }),
+            &TimeZone::UTC,
+            utc("2026-12-18T12:00:00Z"),
+            "2026-12-01T00:00:00Z",
+            "2027-01-01T00:00:00Z",
+            "2027-02-01T00:00:00Z",
+        ),
+        (
+            json!({ "every": "day", "at": "02:30", "state": { "a": 0 } }),
+            &TimeZone::get("America/New_York").unwrap(),
+            utc("2026-03-07T12:00:00Z"),
+            "2026-03-07T07:30:00Z",
+            "2026-03-08T07:30:00Z",
+            "2026-03-09T06:30:00Z",
+        ),
+        (
+            json!({ "every": "day", "state": { "a": 0 } }),
+            &TimeZone::UTC,
+            utc("2026-12-18T00:00:00Z"),
+            "2026-12-18T00:00:00Z",
+            "2026-12-19T00:00:00Z",
+            "2026-12-20T00:00:00Z",
+        ),
+    ] {
+        let found = boundaries(&reset(rule.clone()), zone, now).unwrap();
+        assert_eq!(found.last, Some(utc(last)), "{rule}");
+        assert_eq!(found.upcoming.len(), UPCOMING, "{rule}");
+        assert_eq!(found.upcoming[..2], [utc(next), utc(after)], "{rule}");
+    }
+}
+
+#[test]
+fn reset_and_clock_specs_are_checked() {
+    let base = json!({ "title": "Pills", "layout": { "type": "text", "content": "x" } });
+    let with = |extra: Value| {
+        let mut spec = base.clone();
+        for (key, value) in extra.as_object().unwrap() {
+            spec[key] = value.clone();
+        }
+        parse_spec(&spec)
+    };
+    assert!(with(json!({ "timezone": "America/Merida", "reset": { "every": "week", "week_start": "sunday", "at": "06:05", "state": { "taken": [] }, "upcoming": [1], "last_at": 0 } })).is_ok());
+    assert!(with(json!({ "layout": { "type": "text", "content": "x", "when": { "path": "index", "equals_path": "now.weekday" } } })).is_ok());
+    for bad in [
+        json!({ "timezone": "Mars/Olympus" }),
+        json!({ "reset": { "every": "day", "state": {} } }),
+        json!({ "reset": { "every": "day", "at": "24:00", "state": { "a": 0 } } }),
+        json!({ "reset": { "every": "day", "at": "7:00", "state": { "a": 0 } } }),
+        json!({ "reset": { "every": "day", "week_start": "monday", "state": { "a": 0 } } }),
+        json!({ "reset": { "every": "hour", "state": { "a": 0 } } }),
+        json!({ "reset": { "every": "day", "state": { "a": 0 }, "extra": 1 } }),
+        json!({ "layout": { "type": "text", "content": "x", "when": { "path": "index", "equals": 1, "equals_path": "now.weekday" } } }),
+        json!({ "layout": { "type": "text", "content": "x", "when": { "path": "index", "equals_path": "clock.weekday" } } }),
+    ] {
+        assert!(with(bad.clone()).is_err(), "{bad}");
+    }
+}
+
+fn pills(timezone: Option<&str>) -> Value {
+    let mut spec = json!({
+        "title": "Pills",
+        "layout": { "type": "text", "content": "{{state.taken.length}}" },
+        "state": { "taken": [true, true, false, false, false, false, true], "note": "keep" },
+        "reset": { "every": "week", "state": { "taken": [false, false, false, false, false, false, false] } },
+    });
+    if let Some(zone) = timezone {
+        spec["timezone"] = json!(zone);
+    }
+    spec
+}
+
+fn fake_clock(start: u64) -> (Arc<AtomicU64>, impl Fn() -> u64 + Send + Sync + 'static) {
+    let clock = Arc::new(AtomicU64::new(start));
+    let reader = clock.clone();
+    (clock, move || reader.load(Ordering::SeqCst))
+}
+
+#[tokio::test]
+async fn weekly_resets_apply_once_per_period_before_taps_reads_and_after_restarts() {
+    let dir = TempDir::new();
+    let root = dir.0.join("widgets");
+    let monday = utc("2026-12-21T06:00:00Z");
+    let (clock, now) = fake_clock(monday - 60_000);
+    let (socket, shutdown, daemon) = serve(
+        WidgetsService::open_with_clock(&root, FakeResolver::default(), now).unwrap(),
+        &dir,
+    )
+    .await;
+    let mut owner = Client::connect_unix(&socket).await.unwrap();
+    let create = |slug: &str, spec: Value| WidgetsRequest::Create {
+        slug: slug.to_owned(),
+        spec: spec.to_string(),
+        created_by_bot: None,
+    };
+    let created = spec(&widget(
+        ask(&mut owner, create("pills", pills(Some("America/Merida")))).await,
+    ));
+    assert_eq!(created["reset"]["upcoming"][0], json!(monday));
+    assert_eq!(
+        created["reset"]["upcoming"].as_array().unwrap().len(),
+        UPCOMING
+    );
+    assert_eq!(created["reset"].get("last_at"), None);
+    let stamped = spec(&widget(ask(&mut owner, create("local", pills(None))).await));
+    assert_eq!(stamped["timezone"].as_str(), TimeZone::system().iana_name());
+
+    clock.store(monday + 5_000, Ordering::SeqCst);
+    let tapped = widget(
+        ask(
+            &mut owner,
+            WidgetsRequest::ApplyAction {
+                slug: "pills".to_owned(),
+                action: json!({ "type": "toggle_state", "path": "taken.0" }).to_string(),
+            },
+        )
+        .await,
+    );
+    let tapped_spec = spec(&tapped);
+    assert_eq!(
+        tapped_spec["state"],
+        json!({ "taken": [true, false, false, false, false, false, false], "note": "keep" })
+    );
+    assert_eq!(tapped_spec["reset"]["last_at"], json!(monday));
+    assert_eq!(
+        tapped_spec["reset"]["upcoming"][0],
+        json!(utc("2026-12-28T06:00:00Z"))
+    );
+    let again = widget(
+        ask(
+            &mut owner,
+            WidgetsRequest::Get {
+                slug: "pills".to_owned(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(again.revision, tapped.revision);
+    assert_eq!(spec(&again)["state"], tapped_spec["state"]);
+
+    let renamed = spec(&widget(
+        ask(
+            &mut owner,
+            WidgetsRequest::Update {
+                slug: "pills".to_owned(),
+                patch: json!({ "title": "Sertraline", "reset": created["reset"] }).to_string(),
+            },
+        )
+        .await,
+    ));
+    assert_eq!(renamed["reset"]["last_at"], json!(monday));
+    assert_eq!(
+        renamed["reset"]["upcoming"],
+        tapped_spec["reset"]["upcoming"]
+    );
+    assert_eq!(renamed["state"], tapped_spec["state"]);
+
+    let next_monday = utc("2026-12-28T06:00:00Z");
+    clock.store(next_monday + 1_000, Ordering::SeqCst);
+    let read = widget(
+        ask(
+            &mut owner,
+            WidgetsRequest::Get {
+                slug: "pills".to_owned(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(read.revision, again.revision + 2);
+    assert_eq!(spec(&read)["reset"]["last_at"], json!(next_monday));
+    assert_eq!(spec(&read)["state"]["taken"][0], json!(false));
+
+    let _ = shutdown.send(());
+    daemon.await.unwrap().unwrap();
+
+    let (_, later) = fake_clock(utc("2027-01-05T12:00:00Z"));
+    let (socket, shutdown, daemon) = serve(
+        WidgetsService::open_with_clock(&root, FakeResolver::default(), later).unwrap(),
+        &dir,
+    )
+    .await;
+    let mut owner = Client::connect_unix(&socket).await.unwrap();
+    let reopened = widget(
+        ask(
+            &mut owner,
+            WidgetsRequest::Get {
+                slug: "pills".to_owned(),
+            },
+        )
+        .await,
+    );
+    let reopened_spec = spec(&reopened);
+    assert_eq!(
+        reopened_spec["state"],
+        json!({ "taken": [false, false, false, false, false, false, false], "note": "keep" })
+    );
+    assert_eq!(
+        reopened_spec["reset"]["last_at"],
+        json!(utc("2027-01-04T06:00:00Z"))
+    );
+    assert_eq!(reopened.revision, read.revision + 1);
+    let _ = shutdown.send(());
+    daemon.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn the_reset_timer_rolls_a_widget_at_its_boundary_without_a_request() {
+    let dir = TempDir::new();
+    let monday = utc("2026-12-21T06:00:00Z");
+    let (clock, now) = fake_clock(monday - 5_000);
+    let service =
+        WidgetsService::open_with_clock(&dir.0.join("widgets"), FakeResolver::default(), now)
+            .unwrap();
+    let mut events = service.subscribe();
+    let (socket, shutdown, daemon) = serve(service, &dir).await;
+    let mut owner = Client::connect_unix(&socket).await.unwrap();
+    widget(
+        ask(
+            &mut owner,
+            WidgetsRequest::Create {
+                slug: "pills".to_owned(),
+                spec: pills(Some("America/Merida")).to_string(),
+                created_by_bot: None,
+            },
+        )
+        .await,
+    );
+    assert!(matches!(events.recv().await, Ok(WidgetsEvent::Created(_))));
+    tokio::time::pause();
+    let asleep = tokio::time::Instant::now();
+    clock.store(monday, Ordering::SeqCst);
+    let rolled = tokio::time::timeout(Duration::from_secs(120), events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        asleep.elapsed() <= Duration::from_millis(5_001),
+        "{:?}",
+        asleep.elapsed()
+    );
+    tokio::time::resume();
+    let WidgetsEvent::DataChanged(rolled) = rolled else {
+        panic!("expected a reset, got {rolled:?}");
+    };
+    assert_eq!(
+        spec(&rolled)["state"]["taken"],
+        json!([false, false, false, false, false, false, false])
+    );
+    assert_eq!(spec(&rolled)["reset"]["last_at"], json!(monday));
+    let _ = shutdown.send(());
+    daemon.await.unwrap().unwrap();
 }
 
 #[tokio::test]

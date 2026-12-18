@@ -3,7 +3,7 @@ import type { PlaceId } from "@/lib/ipc"
 import { applyWidgetAction, deleteWidget, refreshWidget, type Widget } from "./ipc"
 import { followLink, linkFor } from "./link"
 import type { JsonObject } from "./schema"
-import { applyAction } from "./template"
+import { applyAction, rollSpec } from "./template"
 import { forgetWidget, refreshWidgets, upsertWidget } from "./store"
 
 const NAVIGATION = new Set(["open_url", "open_bot", "open_app"])
@@ -15,8 +15,9 @@ export async function performWidgetAction(place: PlaceId, widget: Widget, action
     return
   }
   if (action.type !== "refresh") {
-    const next = applyAction(widget.spec.state ?? {}, action)
-    if (next.changed) upsertWidget(place, { ...widget, spec: { ...widget.spec, state: next.state } }, true)
+    const spec = rollSpec(widget.spec, Date.now())
+    const next = applyAction(spec.state ?? {}, action)
+    if (next.changed) upsertWidget(place, { ...widget, spec: { ...spec, state: next.state } }, true)
   }
   try {
     upsertWidget(place, await applyWidgetAction(place, widget.slug, action), true)
