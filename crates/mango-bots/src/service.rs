@@ -14,14 +14,14 @@ use chrono::Local;
 use mango_daemon::{BOT_TOOLS_ONLY, Caller, EventSink, SendError, Service, random_hex};
 use mango_protocol::bots::{
     Action, AttachmentKind, Avatar, BlockingPrompt, Bot, BotEvent, BotFile, BotId, BotImage,
-    BotSettings, BotSpec, BotVideo, Bots, BotsError, BotsRequest, BotsResponse, BrowserStep,
-    ChatMessage, Computer, CustomComponent, CustomComponentSpec, Feedback, FlowCommand,
-    GeneratedImage, GenerationStatus, GroupId, ImageFormat, ImageGeneration, Key, KeysSent,
-    ListedBot, Login, MAX_SENT_KEYS, MAX_TRANSFER_CHUNK_BYTES, MediaKind, MediaSource, Outcome,
-    PageRequest, PageToolCall, Part, PeerBot, PromptKind, Provider, ProviderStatus, QueuedMessage,
-    Role, Schedule, ScheduledTask, ScheduledTaskSpec, SessionOptions, TaskRunStatus, UiChartKind,
-    UiComponent, UiMedia, UiNumber, UiPlace, WorkTask, WorkTaskPatch, WorkTaskPriority,
-    WorkTaskSpec, WorkTaskStatus, present,
+    BotNotificationKind, BotSettings, BotSpec, BotVideo, Bots, BotsError, BotsRequest,
+    BotsResponse, BrowserStep, ChatMessage, Computer, CustomComponent, CustomComponentSpec,
+    Feedback, FlowCommand, GeneratedImage, GenerationStatus, GroupId, ImageFormat, ImageGeneration,
+    Key, KeysSent, ListedBot, Login, MAX_SENT_KEYS, MAX_TRANSFER_CHUNK_BYTES, MediaKind,
+    MediaSource, Outcome, PageRequest, PageToolCall, Part, PeerBot, PromptKind, Provider,
+    ProviderStatus, QueuedMessage, Role, Schedule, ScheduledTask, ScheduledTaskSpec,
+    SessionOptions, TaskRunStatus, UiChartKind, UiComponent, UiMedia, UiNumber, UiPlace, WorkTask,
+    WorkTaskPatch, WorkTaskPriority, WorkTaskSpec, WorkTaskStatus, present,
 };
 use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
 use serde::Deserialize;
@@ -153,12 +153,6 @@ fn inherited(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BotNotificationKind {
-    Finished { snippet: Option<String> },
-    Failed { error: String },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BotNotification {
     pub bot: BotId,
     pub bot_name: String,
@@ -174,22 +168,44 @@ pub struct NewWorker {
     pub gh_user: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OwnerAudience {
+    Asked,
+    Unprompted,
+}
+
+fn owner_audience(input: &TurnInput, unseen: &[ChatMessage]) -> Option<OwnerAudience> {
+    match input {
+        TurnInput::Owner(_) => Some(OwnerAudience::Asked),
+        TurnInput::Task(_) => Some(OwnerAudience::Unprompted),
+        TurnInput::Reports => unseen
+            .iter()
+            .any(|message| !matches!(message.role, Role::PeerBot { .. }))
+            .then_some(OwnerAudience::Unprompted),
+    }
+}
+
 fn owner_notification(
-    answers_owner: bool,
+    audience: Option<OwnerAudience>,
     outcome: &Result<(), String>,
     discarded: bool,
     stopped_by_owner: bool,
     snippet: Option<String>,
 ) -> Option<BotNotificationKind> {
-    if !answers_owner || discarded {
+    if discarded || stopped_by_owner {
         return None;
     }
-    match outcome {
-        Ok(()) if !stopped_by_owner => Some(BotNotificationKind::Finished { snippet }),
-        Err(error) if !stopped_by_owner => Some(BotNotificationKind::Failed {
+    match (audience?, outcome) {
+        (OwnerAudience::Asked, Ok(())) => Some(BotNotificationKind::Finished { snippet }),
+        (OwnerAudience::Asked, Err(error)) => Some(BotNotificationKind::Failed {
             error: error.clone(),
         }),
-        _ => None,
+        (OwnerAudience::Unprompted, Ok(())) => {
+            snippet.map(|snippet| BotNotificationKind::Finished {
+                snippet: Some(snippet),
+            })
+        }
+        (OwnerAudience::Unprompted, Err(_)) => None,
     }
 }
 
@@ -3538,10 +3554,15 @@ impl<H: Host> Shared<H> {
                 let turn = turn.clone();
                 tokio::spawn(async move { turn.watch_inactivity(timeout).await })
             });
-            let mut outcome = match recent {
-                Ok(recent) => self.reply(&bot, &input, &recent, &turn).await,
-                Err(error) => Err(describe(&error)),
+            let (unseen, mut outcome) = match recent {
+                Ok(recent) => {
+                    let unseen = self.take_unseen_reports(bot.id);
+                    let outcome = self.reply(&bot, &input, &recent, &unseen, &turn).await;
+                    (unseen, outcome)
+                }
+                Err(error) => (Vec::new(), Err(describe(&error))),
             };
+            let audience = owner_audience(&input, &unseen);
             if let Some(watchdog) = watchdog {
                 watchdog.abort();
             }
@@ -3591,6 +3612,24 @@ impl<H: Host> Shared<H> {
                     stopped_or_discarded,
                     reply_snippet.as_deref(),
                 );
+            }
+            if let Some(kind) = owner_notification(
+                audience,
+                &outcome,
+                discarded,
+                stopped_by_owner,
+                reply_snippet,
+            ) {
+                self.publish(BotEvent::Notified {
+                    bot: bot.id,
+                    kind: kind.clone(),
+                });
+                self.host.notify_bot(BotNotification {
+                    bot: bot.id,
+                    bot_name: bot.spec.name.clone(),
+                    avatar: bot.spec.avatar.clone(),
+                    kind,
+                });
             }
             let next = {
                 let mut live = self.live();
@@ -3655,20 +3694,6 @@ impl<H: Host> Shared<H> {
                     }
                 })
             };
-            if let Some(kind) = owner_notification(
-                matches!(input, TurnInput::Owner(_)),
-                &outcome,
-                discarded,
-                stopped_by_owner,
-                reply_snippet,
-            ) {
-                self.host.notify_bot(BotNotification {
-                    bot: bot.id,
-                    bot_name: bot.spec.name.clone(),
-                    avatar: bot.spec.avatar.clone(),
-                    kind,
-                });
-            }
             turn.finish(match outcome {
                 Ok(()) => BotEvent::Finished,
                 Err(error) => BotEvent::Failed(error),
@@ -3890,20 +3915,22 @@ impl<H: Host> Shared<H> {
         });
     }
 
+    fn take_unseen_reports(&self, bot: BotId) -> Vec<ChatMessage> {
+        self.live()
+            .bots
+            .get_mut(&bot)
+            .map(|state| std::mem::take(&mut state.unseen_reports))
+            .unwrap_or_default()
+    }
+
     async fn reply(
         &self,
         bot: &Bot,
         input: &TurnInput,
         recent: &[ChatMessage],
+        unseen: &[ChatMessage],
         turn: &Turn,
     ) -> Result<(), String> {
-        let unseen = self
-            .live()
-            .bots
-            .get_mut(&bot.id)
-            .map(|state| std::mem::take(&mut state.unseen_reports))
-            .unwrap_or_default();
-        let unseen = &unseen;
         self.retrying(turn, move || {
             self.reply_once(bot, input, recent, unseen, turn)
         })
@@ -7274,36 +7301,124 @@ mod tests {
         );
     }
 
+    fn incoming(role: Role) -> ChatMessage {
+        ChatMessage {
+            id: 0,
+            role,
+            parts: vec![Part::Text("hello".to_owned())],
+            sent_at_ms: 0,
+        }
+    }
+
+    fn peer() -> ChatMessage {
+        incoming(Role::PeerBot {
+            place: "mac".to_owned(),
+            bot: BotId(2),
+            name: "Alpha".to_owned(),
+            avatar: None,
+        })
+    }
+
+    fn worker() -> ChatMessage {
+        incoming(Role::Agent {
+            session: SessionId(7),
+            name: "builder".to_owned(),
+            program: None,
+        })
+    }
+
     #[test]
-    fn only_turns_answering_the_owner_notify() {
+    fn report_turns_notify_only_when_a_worker_reported() {
+        assert_eq!(owner_audience(&TurnInput::Reports, &[peer()]), None);
+        assert_eq!(owner_audience(&TurnInput::Reports, &[]), None);
+        assert_eq!(
+            owner_audience(&TurnInput::Reports, &[worker()]),
+            Some(OwnerAudience::Unprompted)
+        );
+        assert_eq!(
+            owner_audience(&TurnInput::Reports, &[peer(), worker()]),
+            Some(OwnerAudience::Unprompted)
+        );
+    }
+
+    #[test]
+    fn owner_turns_notify_with_or_without_a_reply() {
         let snippet = Some("PR #120 opened".to_owned());
         let failed = Err("provider timeout".to_owned());
+        let asked = Some(OwnerAudience::Asked);
         assert_eq!(
-            owner_notification(true, &Ok(()), false, false, snippet.clone()),
+            owner_notification(asked, &Ok(()), false, false, snippet.clone()),
             Some(BotNotificationKind::Finished {
                 snippet: snippet.clone()
             })
         );
         assert_eq!(
-            owner_notification(true, &failed, false, false, None),
+            owner_notification(asked, &Ok(()), false, false, None),
+            Some(BotNotificationKind::Finished { snippet: None })
+        );
+        assert_eq!(
+            owner_notification(asked, &failed, false, false, None),
             Some(BotNotificationKind::Failed {
                 error: "provider timeout".to_owned()
             })
         );
-        assert_eq!(
-            owner_notification(false, &Ok(()), false, false, snippet),
-            None
-        );
-        assert_eq!(owner_notification(false, &failed, false, false, None), None);
     }
 
     #[test]
-    fn stopped_or_discarded_owner_turns_do_not_notify() {
+    fn unprompted_turns_notify_only_with_a_reply() {
+        let snippet = Some("Deploy finished".to_owned());
+        let failed = Err("provider timeout".to_owned());
+        let unprompted = Some(OwnerAudience::Unprompted);
+        assert_eq!(
+            owner_notification(unprompted, &Ok(()), false, false, snippet.clone()),
+            Some(BotNotificationKind::Finished { snippet })
+        );
+        assert_eq!(
+            owner_notification(unprompted, &Ok(()), false, false, None),
+            None
+        );
+        assert_eq!(
+            owner_notification(unprompted, &failed, false, false, None),
+            None
+        );
+    }
+
+    #[test]
+    fn turns_without_an_owner_audience_never_notify() {
+        let snippet = Some("hello".to_owned());
+        assert_eq!(
+            owner_notification(None, &Ok(()), false, false, snippet),
+            None
+        );
+        assert_eq!(
+            owner_notification(None, &Err("boom".to_owned()), false, false, None),
+            None
+        );
+    }
+
+    #[test]
+    fn stopped_or_discarded_turns_do_not_notify() {
         let stopped = Err("stopped".to_owned());
-        assert_eq!(owner_notification(true, &Ok(()), true, false, None), None);
-        assert_eq!(owner_notification(true, &Ok(()), false, true, None), None);
-        assert_eq!(owner_notification(true, &stopped, true, false, None), None);
-        assert_eq!(owner_notification(true, &stopped, false, true, None), None);
+        let snippet = Some("partial".to_owned());
+        for audience in [OwnerAudience::Asked, OwnerAudience::Unprompted] {
+            let audience = Some(audience);
+            assert_eq!(
+                owner_notification(audience, &Ok(()), true, false, snippet.clone()),
+                None
+            );
+            assert_eq!(
+                owner_notification(audience, &Ok(()), false, true, snippet.clone()),
+                None
+            );
+            assert_eq!(
+                owner_notification(audience, &stopped, true, false, None),
+                None
+            );
+            assert_eq!(
+                owner_notification(audience, &stopped, false, true, None),
+                None
+            );
+        }
     }
 
     #[test]

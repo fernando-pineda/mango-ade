@@ -3022,6 +3022,7 @@ dependencies = [
 name = "mango-widgets"
 version = "2.8.1"
 dependencies = [
+ "jiff 1.0.3",
  "mango-client",
  "mango-daemon",
  "mango-protocol",

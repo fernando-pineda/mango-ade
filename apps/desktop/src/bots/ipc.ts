@@ -334,6 +334,7 @@ const liveSchema = v.variant("type", [
   v.object({ type: v.literal("generation"), place: placeIdSchema, bot: v.number(), generation: generationSchema }),
   v.object({ type: v.literal("generation-removed"), place: placeIdSchema, bot: v.number(), id: v.number() }),
   v.object({ type: v.literal("side"), place: placeIdSchema, bot: v.number(), pending: v.array(queuedSchema) }),
+  v.object({ type: v.literal("notified"), place: placeIdSchema, bot: v.number(), outcome: v.picklist(["finished", "failed"]), detail: v.nullable(v.string()) }),
   v.object({ type: v.literal("organization"), place: placeIdSchema }),
   v.object({ type: v.literal("group-message"), place: placeIdSchema, group: v.number(), message: messageSchema }),
   v.object({ type: v.literal("group-turn"), place: placeIdSchema, group: v.number(), bot: v.number(), replying: v.boolean() }),

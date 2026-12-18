@@ -57,6 +57,26 @@ export function replyingBots(byPlace: ReadonlyMap<PlaceId, PlaceBots>): ShownBot
   )
 }
 
+export type BotNotice = {
+  place: PlaceId
+  bot: number
+  outcome: "finished" | "failed"
+  detail: string | null
+}
+
+const noticeListeners = new Set<(notice: BotNotice) => void>()
+
+export function subscribeBotNotices(listener: (notice: BotNotice) => void): () => void {
+  noticeListeners.add(listener)
+  return () => {
+    noticeListeners.delete(listener)
+  }
+}
+
+export function publishBotNotice(notice: BotNotice): void {
+  for (const listener of noticeListeners) listener(notice)
+}
+
 export const botsLoadedStore = createStore<ReadonlySet<PlaceId>>(new Set())
 
 export const botEditorStore = createStore<BotEditor | null>(null)

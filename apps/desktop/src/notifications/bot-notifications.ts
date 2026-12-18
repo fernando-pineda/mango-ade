@@ -1,16 +1,14 @@
 import { DEFAULT_AVATAR } from "@/bots/avatar-model"
 import type { Bot } from "@/bots/ipc"
-import { takeSilentTurn } from "@/bots/chat-store"
-import { botKey, botsStore, replyingBots, showBot, shownBotStore, type PlaceBots, type ShownBot } from "@/bots/store"
+import { botsStore, showBot, shownBotStore, subscribeBotNotices, type BotNotice, type PlaceBots } from "@/bots/store"
 import type { PlaceId } from "@/lib/ipc"
 import { createStore } from "@/lib/store"
 import { placesStore } from "@/state/places"
 import { viewStore } from "@/state/view"
 
-import { notificationText } from "./agent-changes"
 import { notificationsEnabledStore } from "./notification-setting"
 
-export type BotNotificationKind = "done"
+export type BotNotificationKind = "done" | "failed"
 
 export type BotToastItem = {
   id: string
@@ -43,8 +41,18 @@ export type BotNotificationStartOptions = {
 
 const MAX_TOASTS = 3
 const DEFAULT_TOAST_TTL_MS = 7000
+const MAX_DETAIL_CHARS = 160
 
-const HEADLINES: Record<BotNotificationKind, string> = { done: "Finished" }
+const HEADLINES: Record<BotNotificationKind, string> = { done: "Finished", failed: "Failed" }
+
+const NOTICE_KINDS: Record<BotNotice["outcome"], BotNotificationKind> = { finished: "done", failed: "failed" }
+
+function compactDetail(detail: string | null): string | null {
+  const collapsed = detail?.split(/\s+/).filter(Boolean).join(" ") ?? ""
+  if (collapsed === "") return null
+  const chars = Array.from(collapsed)
+  return chars.length > MAX_DETAIL_CHARS ? `${chars.slice(0, MAX_DETAIL_CHARS).join("")}...` : collapsed
+}
 
 export const botToastsStore = createStore<readonly BotToastItem[]>([])
 
@@ -116,6 +124,12 @@ function pushBotToast(item: Omit<BotToastItem, "id" | "createdAtMs">): void {
   scheduleToastTimer(created.id)
 }
 
+export function notificationText(headline: string, placeLabel: string, detail: string | null): string {
+  const place = placeLabel.trim()
+  const summary = place === "" ? headline : `${headline} · ${place}`
+  return detail === null ? summary : `${summary}\n${detail}`
+}
+
 export function isBotFocused(place: PlaceId, bot: number, windowFocused: boolean): boolean {
   if (!windowFocused || viewStore.get() !== "bots") return false
   const shown = shownBotStore.get()
@@ -139,18 +153,10 @@ function resolveBotInfo(place: PlaceId, botId: number): {
   const placeLabel =
     placesStore.get().places.find((entry) => entry.place === place)?.label.trim() || place
   return {
-    botName: bot?.spec.name.trim() || `Bot #${String(botId)}`,
+    botName: bot?.spec.name.trim() || `Agent #${String(botId)}`,
     avatar: bot?.spec.avatar ?? DEFAULT_AVATAR,
     placeLabel,
   }
-}
-
-function replyingByKey(byPlace: ReadonlyMap<PlaceId, PlaceBots>): Map<string, ShownBot> {
-  return new Map(replyingBots(byPlace).map((target) => [botKey(target.place, target.bot), target]))
-}
-
-function isListed(byPlace: ReadonlyMap<PlaceId, PlaceBots>, target: ShownBot): boolean {
-  return byPlace.get(target.place)?.bots.some((entry) => entry.bot.id === target.bot) ?? false
 }
 
 function pruneDeletedBotToasts(byPlace: ReadonlyMap<PlaceId, PlaceBots>): void {
@@ -178,7 +184,6 @@ export function startBotNotifications({
 }: BotNotificationStartOptions): () => void {
   activeTtlMs = toastTtlMs
   let active = true
-  let previous = replyingByKey(botsStore.get())
 
   const emitNotification = (place: PlaceId, bot: number, kind: BotNotificationKind, detail: string | null) => {
     if (!active || !notificationsEnabledStore.get() || isBotFocused(place, bot, isWindowFocused())) return
@@ -211,15 +216,10 @@ export function startBotNotifications({
   }
 
   const unsubBots = botsStore.subscribe(() => {
-    const byPlace = botsStore.get()
-    pruneDeletedBotToasts(byPlace)
-    const next = replyingByKey(byPlace)
-    for (const [key, target] of previous) {
-      if (next.has(key) || !isListed(byPlace, target)) continue
-      if (takeSilentTurn(target.place, target.bot)) continue
-      emitNotification(target.place, target.bot, "done", null)
-    }
-    previous = next
+    pruneDeletedBotToasts(botsStore.get())
+  })
+  const unsubNotices = subscribeBotNotices(({ place, bot, outcome, detail }) => {
+    emitNotification(place, bot, NOTICE_KINDS[outcome], compactDetail(detail))
   })
   const unsubShown = shownBotStore.subscribe(dismissIfFocused)
   const unsubView = viewStore.subscribe(dismissIfFocused)
@@ -230,6 +230,7 @@ export function startBotNotifications({
   return () => {
     active = false
     unsubBots()
+    unsubNotices()
     unsubShown()
     unsubView()
     unsubFocus?.()

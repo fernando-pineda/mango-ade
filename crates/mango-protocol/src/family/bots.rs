@@ -10,7 +10,7 @@ pub enum Bots {}
 
 impl Family for Bots {
     const ID: FamilyId = FamilyId::BOTS;
-    const VERSION: u16 = 26;
+    const VERSION: u16 = 27;
     type Request = BotsRequest;
     type Response = BotsResponse;
     type Event = BotEvent;
@@ -1546,6 +1546,12 @@ pub enum BotsResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BotNotificationKind {
+    Finished { snippet: Option<String> },
+    Failed { error: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BotEvent {
     Text(String),
     Reasoning(String),
@@ -1593,6 +1599,10 @@ pub enum BotEvent {
     Side {
         bot: BotId,
         pending: Vec<QueuedMessage>,
+    },
+    Notified {
+        bot: BotId,
+        kind: BotNotificationKind,
     },
     OrganizationChanged,
     GroupMessage {
@@ -2462,7 +2472,20 @@ mod tests {
             postcard::from_bytes::<UiComponent>(&encoded).unwrap(),
             widget
         );
-        assert_eq!(Bots::VERSION, 26);
+        assert_eq!(Bots::VERSION, 27);
+    }
+
+    #[test]
+    fn owner_notifications_append_a_live_event() {
+        let event = BotEvent::Notified {
+            bot: BotId(1),
+            kind: BotNotificationKind::Finished {
+                snippet: Some("PR opened".to_owned()),
+            },
+        };
+        let encoded = postcard::to_stdvec(&event).unwrap();
+        assert_eq!(encoded[0], 17);
+        assert_eq!(postcard::from_bytes::<BotEvent>(&encoded).unwrap(), event);
     }
 
     #[test]
@@ -2818,7 +2841,7 @@ mod tests {
             assert_eq!(postcard::from_bytes::<Role>(&encoded).unwrap(), role);
         }
         for (event, index) in [
-            (BotEvent::OrganizationChanged, 17),
+            (BotEvent::OrganizationChanged, 18),
             (
                 BotEvent::GroupMessage {
                     group: GroupId(1),
@@ -2829,7 +2852,7 @@ mod tests {
                         sent_at_ms: 3,
                     },
                 },
-                18,
+                19,
             ),
             (
                 BotEvent::GroupTurn {
@@ -2837,9 +2860,9 @@ mod tests {
                     bot: BotId(1),
                     replying: true,
                 },
-                19,
+                20,
             ),
-            (BotEvent::GroupCleared(GroupId(1)), 20),
+            (BotEvent::GroupCleared(GroupId(1)), 21),
         ] {
             let encoded = postcard::to_stdvec(&event).unwrap();
             assert_eq!(encoded[0], index, "{event:?}");

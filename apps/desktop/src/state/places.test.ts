@@ -43,7 +43,6 @@ describe("places", () => {
   it("reconciles closed worker panes on reconnect and drops previous host panes on host switch", async () => {
     const { openSession, pruneGone, splitPane, workspaceStore } = await import("@/state/workspace")
     const { panes } = await import("@/layout/tree")
-    const { agentsToNotify } = await import("@/notifications/agent-changes")
     const { placeOf, placesStore } = await import("@/state/places")
 
     const makeSession = (
@@ -95,7 +94,6 @@ describe("places", () => {
       "host:60",
     ])
 
-    const beforeDisconnect = placesStore.get().sessions
     push({
       place: "host",
       label: "vps",
@@ -114,8 +112,7 @@ describe("places", () => {
       status: { kind: "connected", daemonVersion: "1", display: true },
       sessions: [makeSession(10, null, "Mango ADE", "done", true)],
     })
-    const notify = agentsToNotify(beforeDisconnect, placesStore.get().sessions, null, true)
-    expect(notify.map((entry) => entry.key)).toEqual(["host:10"])
+    expect(placesStore.get().sessions.get("host:10")?.session.state).toBe("done")
 
     pruneGone(isGone)
     expect(panes(layoutOf("host:10").layout).map((pane) => pane.session)).toEqual(["host:10"])

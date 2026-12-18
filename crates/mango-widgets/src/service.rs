@@ -14,12 +14,15 @@ use serde_json::{Map, Value};
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
+use crate::clock;
 use crate::eval::{self, Effect};
 use crate::fetch::{self, NoResolver, Resolver};
 use crate::schema::{self, Source};
 use crate::store::{Store, Stored, now_ms, validate_slug};
 
 const EVENT_BUFFER: usize = 64;
+const MAX_RESET_WAIT: Duration = Duration::from_secs(60);
+const MIN_RESET_WAIT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, thiserror::Error)]
 #[error("cannot open the widgets folder {path}: {source}")]
@@ -39,6 +42,9 @@ struct Shared {
     locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     events: broadcast::Sender<WidgetsEvent>,
     refreshers: Mutex<HashMap<String, JoinHandle<()>>>,
+    resetter: Mutex<Option<JoinHandle<()>>>,
+    wake: Arc<tokio::sync::Notify>,
+    clock: Box<dyn Fn() -> u64 + Send + Sync>,
     resolver: Box<dyn Resolver>,
     http: reqwest::Client,
 }
@@ -46,6 +52,9 @@ struct Shared {
 impl Drop for Shared {
     fn drop(&mut self) {
         for (_, task) in self.refreshers().drain() {
+            task.abort();
+        }
+        if let Some(task) = self.resetter().take() {
             task.abort();
         }
     }
@@ -57,6 +66,14 @@ impl WidgetsService {
     }
 
     pub fn open_with(root: &Path, resolver: impl Resolver) -> Result<Self, OpenError> {
+        Self::open_with_clock(root, resolver, now_ms)
+    }
+
+    pub fn open_with_clock(
+        root: &Path,
+        resolver: impl Resolver,
+        clock: impl Fn() -> u64 + Send + Sync + 'static,
+    ) -> Result<Self, OpenError> {
         let failed = |source| OpenError {
             path: root.display().to_string(),
             source,
@@ -74,6 +91,9 @@ impl WidgetsService {
                 locks: Mutex::new(HashMap::new()),
                 events: broadcast::channel(EVENT_BUFFER).0,
                 refreshers: Mutex::new(HashMap::new()),
+                resetter: Mutex::new(None),
+                wake: Arc::new(tokio::sync::Notify::new()),
+                clock: Box::new(clock),
                 resolver: Box::new(resolver),
                 http: fetch::client(),
             }),
@@ -81,6 +101,7 @@ impl WidgetsService {
         for (slug, source) in sources {
             service.schedule(&slug, &source);
         }
+        service.watch_resets();
         Ok(service)
     }
 
@@ -94,14 +115,18 @@ impl WidgetsService {
         events: EventSink<Widgets>,
     ) -> Result<WidgetsResponse, WidgetsError> {
         match request {
-            WidgetsRequest::List => Ok(WidgetsResponse::Widgets(
+            WidgetsRequest::List => Ok(WidgetsResponse::Widgets({
+                self.roll_due().await;
                 self.shared
                     .widgets()
                     .values()
                     .map(Stored::to_widget)
-                    .collect(),
-            )),
-            WidgetsRequest::Get { slug } => self.current(&slug).map(WidgetsResponse::Widget),
+                    .collect()
+            })),
+            WidgetsRequest::Get { slug } => {
+                self.roll_due().await;
+                self.current(&slug).map(WidgetsResponse::Widget)
+            }
             WidgetsRequest::Create {
                 slug,
                 spec,
@@ -154,7 +179,7 @@ impl WidgetsService {
         created_by_bot: Option<BotId>,
     ) -> Result<Widget, WidgetsError> {
         validate_slug(slug)?;
-        let (spec, source) = prepare(parse_json(spec, "spec")?)?;
+        let (spec, source) = prepare(parse_json(spec, "spec")?, self.shared.now(), None)?;
         let lock = self.shared.lock(slug);
         let _exclusive = lock.lock().await;
         if self.shared.widgets().len() >= MAX_WIDGETS {
@@ -185,11 +210,12 @@ impl WidgetsService {
         let patch = parse_json(patch, "patch")?;
         let lock = self.shared.lock(slug);
         let _exclusive = lock.lock().await;
-        let mut stored = self.stored(slug)?;
+        let (mut stored, _) = self.rolled(slug)?;
         let before = source_of(&stored.spec);
+        let last_reset = stored.spec.pointer("/reset/last_at").cloned();
         let mut spec = stored.spec.clone();
         eval::merge_top(&mut spec, patch)?;
-        let (spec, source) = prepare(spec)?;
+        let (spec, source) = prepare(spec, self.shared.now(), last_reset)?;
         stored.spec = spec;
         stored.updated_at_ms = now_ms();
         stored.revision += 1;
@@ -210,7 +236,7 @@ impl WidgetsService {
         }
         let lock = self.shared.lock(slug);
         let _exclusive = lock.lock().await;
-        let mut stored = self.stored(slug)?;
+        let (mut stored, _) = self.rolled(slug)?;
         let mut next = if merge {
             stored.spec["data"].clone()
         } else {
@@ -228,11 +254,19 @@ impl WidgetsService {
         let action = schema::parse_action(action)?;
         let lock = self.shared.lock(slug);
         let exclusive = lock.lock().await;
-        let mut stored = self.stored(slug)?;
+        let (mut stored, rolled) = self.rolled(slug)?;
         let mut state = stored.spec["state"].clone();
         match eval::apply(&mut state, &action)? {
+            Effect::Unchanged if rolled => {
+                stored.revision += 1;
+                self.commit(stored, WidgetsEvent::DataChanged).await
+            }
             Effect::Unchanged => Ok(stored.to_widget()),
             Effect::Refresh => {
+                if rolled {
+                    stored.revision += 1;
+                    self.commit(stored, WidgetsEvent::DataChanged).await?;
+                }
                 drop(exclusive);
                 self.refresh(slug).await
             }
@@ -254,9 +288,13 @@ impl WidgetsService {
         let fetched = fetch::fetch(&source, &*self.shared.resolver, &self.shared.http).await;
         let lock = self.shared.lock(slug);
         let _exclusive = lock.lock().await;
-        let mut stored = self.stored(slug)?;
+        let (mut stored, rolled) = self.rolled(slug)?;
         if source_of(&stored.spec) != source {
-            return Ok(stored.to_widget());
+            if !rolled {
+                return Ok(stored.to_widget());
+            }
+            stored.revision += 1;
+            return self.commit(stored, WidgetsEvent::DataChanged).await;
         }
         let before = (stored.spec["data"].clone(), stored.last_error.clone());
         let outcome = fetched.map(as_data).and_then(|data| {
@@ -272,14 +310,15 @@ impl WidgetsService {
             }
             Err(error) => stored.last_error = Some(error.clone()),
         }
-        let widget = if (&stored.spec["data"], &stored.last_error) == (&before.0, &before.1) {
-            let widget = stored.to_widget();
-            self.shared.widgets().insert(stored.slug.clone(), stored);
-            widget
-        } else {
-            stored.revision += 1;
-            self.commit(stored, WidgetsEvent::DataChanged).await?
-        };
+        let widget =
+            if !rolled && (&stored.spec["data"], &stored.last_error) == (&before.0, &before.1) {
+                let widget = stored.to_widget();
+                self.shared.widgets().insert(stored.slug.clone(), stored);
+                widget
+            } else {
+                stored.revision += 1;
+                self.commit(stored, WidgetsEvent::DataChanged).await?
+            };
         outcome.map(|_| widget).map_err(WidgetsError::Refresh)
     }
 
@@ -314,6 +353,7 @@ impl WidgetsService {
     fn publish(&self, stored: Stored, event: fn(Widget) -> WidgetsEvent) -> Widget {
         let widget = stored.to_widget();
         self.shared.widgets().insert(stored.slug.clone(), stored);
+        self.shared.wake.notify_one();
         let _ = self.shared.events.send(event(widget.clone()));
         widget
     }
@@ -344,6 +384,67 @@ impl WidgetsService {
                 }
             }),
         );
+    }
+
+    fn rolled(&self, slug: &str) -> Result<(Stored, bool), WidgetsError> {
+        let mut stored = self.stored(slug)?;
+        let rolled = clock::roll(&mut stored.spec, self.shared.now());
+        Ok((stored, rolled))
+    }
+
+    async fn roll_due(&self) {
+        let now = self.shared.now();
+        let due: Vec<String> = self
+            .shared
+            .widgets()
+            .values()
+            .filter(|stored| clock::due_at(&stored.spec).is_some_and(|at| at <= now))
+            .map(|stored| stored.slug.clone())
+            .collect();
+        for slug in due {
+            let lock = self.shared.lock(&slug);
+            let _exclusive = lock.lock().await;
+            let Ok((mut stored, true)) = self.rolled(&slug) else {
+                continue;
+            };
+            stored.revision += 1;
+            if let Err(error) = self.commit(stored, WidgetsEvent::DataChanged).await {
+                eprintln!("widgets: {slug}: reset failed: {error}");
+            }
+        }
+    }
+
+    fn until_next_reset(&self) -> Duration {
+        let now = self.shared.now();
+        self.shared
+            .widgets()
+            .values()
+            .filter_map(|stored| clock::due_at(&stored.spec))
+            .min()
+            .map_or(MAX_RESET_WAIT, |at| {
+                Duration::from_millis(at.saturating_sub(now)).clamp(MIN_RESET_WAIT, MAX_RESET_WAIT)
+            })
+    }
+
+    fn watch_resets(&self) {
+        let weak = Arc::downgrade(&self.shared);
+        let wake = self.shared.wake.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                let Some(shared) = weak.upgrade() else {
+                    break;
+                };
+                let service = WidgetsService { shared };
+                service.roll_due().await;
+                let wait = service.until_next_reset();
+                drop(service);
+                tokio::select! {
+                    () = tokio::time::sleep(wait) => {}
+                    () = wake.notified() => {}
+                }
+            }
+        });
+        *self.shared.resetter() = Some(task);
     }
 
     async fn blocking<T: Send + 'static>(
@@ -394,6 +495,14 @@ impl Shared {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn resetter(&self) -> MutexGuard<'_, Option<JoinHandle<()>>> {
+        self.resetter.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn now(&self) -> u64 {
+        (self.clock)()
+    }
+
     fn lock(&self, slug: &str) -> Arc<tokio::sync::Mutex<()>> {
         self.locks().entry(slug.to_owned()).or_default().clone()
     }
@@ -409,7 +518,11 @@ fn parse_json(text: &str, what: &str) -> Result<Value, WidgetsError> {
         .map_err(|error| WidgetsError::Invalid(format!("the widget {what} is not JSON: {error}")))
 }
 
-fn prepare(mut spec: Value) -> Result<(Value, Source), WidgetsError> {
+fn prepare(
+    mut spec: Value,
+    now: u64,
+    last_reset: Option<Value>,
+) -> Result<(Value, Source), WidgetsError> {
     let Value::Object(map) = &mut spec else {
         return Err(WidgetsError::Invalid(
             "the widget spec must be a JSON object".to_owned(),
@@ -430,7 +543,31 @@ fn prepare(mut spec: Value) -> Result<(Value, Source), WidgetsError> {
     }
     check_value_size(&map["data"], "data")?;
     check_value_size(&map["state"], "state")?;
+    if map.get("reset").is_some_and(|reset| !reset.is_null())
+        && map.get("timezone").is_none_or(Value::is_null)
+    {
+        let zone = jiff::tz::TimeZone::system();
+        let name = zone.iana_name().ok_or_else(|| {
+            WidgetsError::Invalid(
+                "this machine has no named timezone: give the widget a timezone such as America/New_York"
+                    .to_owned(),
+            )
+        })?;
+        map.insert("timezone".to_owned(), Value::from(name));
+    }
     let parsed = schema::parse_spec(&spec)?;
+    if let Some(reset) = &parsed.reset {
+        let mut state = spec["state"].clone();
+        eval::merge_object(&mut state, reset.state.clone());
+        check_value_size(&state, "state after a reset")?;
+        if let Some(Value::Object(rule)) = spec.get_mut("reset") {
+            rule.remove("last_at");
+            if let Some(at) = last_reset {
+                rule.insert("last_at".to_owned(), at);
+            }
+        }
+        clock::schedule(&mut spec, now);
+    }
     Ok((spec, parsed.source))
 }
 

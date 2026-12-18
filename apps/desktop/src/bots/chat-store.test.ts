@@ -21,8 +21,8 @@ vi.mock("./ipc", () => ({
   setBotProviderEnabled: vi.fn(),
 }))
 
-import { attachChat, chatsStore, editChatMessage, forgetChat, loadChat, queueChat, receiveReport, resumeChat, sendChat, steerQueuedChat, takeSilentTurn, unqueueChat } from "./chat-store"
-import { botActivityStore, botsStore } from "./store"
+import { attachChat, chatsStore, editChatMessage, forgetChat, loadChat, queueChat, receiveReport, resumeChat, sendChat, steerQueuedChat, unqueueChat } from "./chat-store"
+import { botActivityStore, botsStore, subscribeBotNotices, type BotNotice } from "./store"
 import type { ChunkDto, HistoryDto } from "./ipc"
 
 type OnChunk = (chunk: ChunkDto) => void
@@ -46,7 +46,6 @@ describe("bot chat store", () => {
     vi.clearAllMocks()
     chatsStore.set(new Map())
     botsStore.set(new Map())
-    takeSilentTurn("host", 1)
     mocks.botHistory.mockResolvedValue(EMPTY)
   })
 
@@ -91,7 +90,6 @@ describe("bot chat store", () => {
     expect(chat()?.messages).toEqual([])
     expect(chat()?.error).toBe("Could not send: the agent is still replying")
     expect(chat()?.status).toBe("idle")
-    expect(takeSilentTurn("host", 1)).toBe(true)
   })
 
   it("keeps a delivered message and settles with the error when the stream breaks mid-reply", async () => {
@@ -128,7 +126,6 @@ describe("bot chat store", () => {
       await flush()
       expect(chat()).toMatchObject({ status: "idle", live: null, error: null })
       expect(chat()?.messages).toEqual(reply.messages)
-      expect(takeSilentTurn("host", 1)).toBe(false)
     })
 
     it("re-attaches to the reply that is still running when it drops mid-reply", async () => {
@@ -304,7 +301,7 @@ describe("bot chat store", () => {
     expect(chat()?.status).toBe("idle")
   })
 
-  it("appends background reports to a loaded chat once and marks the next reply internal", async () => {
+  it("appends background reports to a loaded chat once", async () => {
     await loadChat("host", 1)
     const report = {
       place: "host",
@@ -314,11 +311,6 @@ describe("bot chat store", () => {
     receiveReport(report)
     receiveReport(report)
     expect(chat()?.messages).toHaveLength(1)
-    expect(takeSilentTurn("host", 1)).toBe(true)
-    expect(takeSilentTurn("host", 1)).toBe(false)
-
-    receiveReport({ ...report, message: { ...report.message, sentAtMs: 10, kind: "compaction" as const } })
-    expect(takeSilentTurn("host", 1)).toBe(false)
   })
 
   it("keeps the last ten messages before a compaction notice the moment it arrives and the message being sent", async () => {
@@ -369,7 +361,6 @@ describe("bot chat store", () => {
 
     receiveReport({ place: "host", bot: 1, message: cleared })
     expect(chat()?.messages).toEqual([cleared])
-    expect(takeSilentTurn("host", 1)).toBe(false)
 
     void sendChat("host", 1, { text: "Next", images: [], videos: [], files: [] })
     const sent = chat()?.messages.at(-1)
@@ -412,10 +403,14 @@ describe("bot chat store", () => {
     expect(chat()?.messages.map((message) => message.sentAtMs)).toEqual([1, 10, 11, 12, 13])
   })
 
-  it("does not silence an owner reply when a report lands while the agent is already replying", () => {
-    botsStore.set(new Map([["host", { bots: [{ bot: { id: 1, spec: { name: "A", avatar: { shape: "star", color: "#fff" }, provider: "demo", model: null, effort: null, soul: "", instructions: "", extra_args: "" } }, replying: true }], providers: null, error: null, providersError: null }]]))
-    receiveReport({ place: "host", bot: 1, message: { role: "system", parts: [{ type: "text", text: "done" }], sentAtMs: 11, kind: "agent-report" } })
-    expect(takeSilentTurn("host", 1)).toBe(false)
+  it("publishes the daemon owner notification to its listeners", () => {
+    const received: BotNotice[] = []
+    const stop = subscribeBotNotices((notice) => received.push(notice))
+    receiveReport({ type: "notified", place: "host", bot: 1, outcome: "finished", detail: "PR opened" })
+    receiveReport({ type: "turn", place: "host", bot: 1, replying: false })
+    stop()
+    receiveReport({ type: "notified", place: "host", bot: 1, outcome: "failed", detail: "boom" })
+    expect(received).toEqual([{ place: "host", bot: 1, outcome: "finished", detail: "PR opened" }])
   })
 
   it("replaces its own optimistic message with the synced copy instead of showing it twice", async () => {

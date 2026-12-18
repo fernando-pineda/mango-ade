@@ -5,14 +5,15 @@ use base64::engine::general_purpose::STANDARD;
 use mango_client::ClientError;
 use mango_protocol::RequestError;
 use mango_protocol::bots::{
-    Action, AttachmentKind, Avatar, Bot, BotEvent, BotFile, BotId, BotImage, BotSettings, BotSpec,
-    BotVideo, Bots, BotsError, BotsRequest, BotsResponse, BrowserStep, ChatMessage, ComponentProp,
-    Computer, CustomComponent, CustomComponentSpec, Feedback, Folder, GenerationStatus, Group,
-    GroupId, GroupSpec, ImageGeneration, ListedBot, ListedGroup, MediaKind, MediaSource, Metric,
-    Outcome, Part, PeerBot, PropKind, Provider, ProviderStatus, QueuedMessage, Role, Schedule,
-    ScheduledTask, ScheduledTaskSpec, SessionOptions, TaskRunStatus, Tone, UiChartKind,
-    UiComponent, UiMedia, UiPlace, UiQuestion, UiSelect, UiSky, UiWeather, UiWeatherCondition,
-    WorkTask, WorkTaskPatch, WorkTaskPriority, WorkTaskSpec, WorkTaskStatus, present,
+    Action, AttachmentKind, Avatar, Bot, BotEvent, BotFile, BotId, BotImage, BotNotificationKind,
+    BotSettings, BotSpec, BotVideo, Bots, BotsError, BotsRequest, BotsResponse, BrowserStep,
+    ChatMessage, ComponentProp, Computer, CustomComponent, CustomComponentSpec, Feedback, Folder,
+    GenerationStatus, Group, GroupId, GroupSpec, ImageGeneration, ListedBot, ListedGroup,
+    MediaKind, MediaSource, Metric, Outcome, Part, PeerBot, PropKind, Provider, ProviderStatus,
+    QueuedMessage, Role, Schedule, ScheduledTask, ScheduledTaskSpec, SessionOptions, TaskRunStatus,
+    Tone, UiChartKind, UiComponent, UiMedia, UiPlace, UiQuestion, UiSelect, UiSky, UiWeather,
+    UiWeatherCondition, WorkTask, WorkTaskPatch, WorkTaskPriority, WorkTaskSpec, WorkTaskStatus,
+    present,
 };
 use mango_protocol::session::{SessionId, SessionInfo};
 use mango_protocol::widgets::WidgetSize;
@@ -899,6 +900,12 @@ pub enum BotReportDto {
         bot: u64,
         pending: Vec<QueuedMessageDto>,
     },
+    Notified {
+        place: PlaceId,
+        bot: u64,
+        outcome: NotifiedOutcomeDto,
+        detail: Option<String>,
+    },
     Organization {
         place: PlaceId,
     },
@@ -917,6 +924,13 @@ pub enum BotReportDto {
         place: PlaceId,
         group: u64,
     },
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NotifiedOutcomeDto {
+    Finished,
+    Failed,
 }
 
 impl BotReportDto {
@@ -963,6 +977,22 @@ impl BotReportDto {
                 bot: bot.0,
                 pending: pending.into_iter().map(QueuedMessageDto::from).collect(),
             },
+            BotEvent::Notified { bot, kind } => {
+                let (outcome, detail) = match kind {
+                    BotNotificationKind::Finished { snippet } => {
+                        (NotifiedOutcomeDto::Finished, snippet)
+                    }
+                    BotNotificationKind::Failed { error } => {
+                        (NotifiedOutcomeDto::Failed, Some(error))
+                    }
+                };
+                Self::Notified {
+                    place,
+                    bot: bot.0,
+                    outcome,
+                    detail,
+                }
+            }
             BotEvent::OrganizationChanged => Self::Organization { place },
             BotEvent::GroupMessage { group, message } => Self::GroupMessage {
                 place,
@@ -1579,6 +1609,7 @@ fn event_chunk(event: BotEvent) -> Option<ChunkDto> {
         | BotEvent::Generated { .. }
         | BotEvent::GenerationRemoved { .. }
         | BotEvent::Side { .. }
+        | BotEvent::Notified { .. }
         | BotEvent::OrganizationChanged
         | BotEvent::GroupMessage { .. }
         | BotEvent::GroupTurn { .. }
@@ -2936,6 +2967,37 @@ mod tests {
             serde_json::json!({"type": "generation", "generation": {"id": 4, "prompt": "a red apple", "tool": "image tool", "status": "failed", "error": "lost", "startedAtMs": 5}})
         );
         assert!(BotReportDto::from_event(place, BotEvent::Finished).is_none());
+    }
+
+    #[test]
+    fn owner_notifications_reach_the_frontend_with_their_outcome() {
+        let place = PlaceId::local();
+        let finished = BotReportDto::from_event(
+            place.clone(),
+            BotEvent::Notified {
+                bot: BotId(2),
+                kind: BotNotificationKind::Finished {
+                    snippet: Some("PR opened".to_owned()),
+                },
+            },
+        );
+        assert_eq!(
+            serde_json::to_value(finished).unwrap(),
+            serde_json::json!({"type": "notified", "place": "local", "bot": 2, "outcome": "finished", "detail": "PR opened"})
+        );
+        let failed = BotReportDto::from_event(
+            place,
+            BotEvent::Notified {
+                bot: BotId(2),
+                kind: BotNotificationKind::Failed {
+                    error: "provider timeout".to_owned(),
+                },
+            },
+        );
+        assert_eq!(
+            serde_json::to_value(failed).unwrap(),
+            serde_json::json!({"type": "notified", "place": "local", "bot": 2, "outcome": "failed", "detail": "provider timeout"})
+        );
     }
 
     #[test]
