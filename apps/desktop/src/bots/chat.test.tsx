@@ -179,6 +179,35 @@ describe("side replies in the transcript", () => {
     expect(html.match(/<button[^>]*disabled=""[^>]*aria-label="Edit message"|<button[^>]*aria-label="Edit message"[^>]*disabled=""/g)).toHaveLength(1)
   })
 
+  it("renders a 1:1 conversation without bubbles, bubble times or date dividers and keeps reply, quote, copy and edit", () => {
+    const now = Date.now()
+    const day = 86_400_000
+    const html = renderToStaticMarkup(
+      <ChatTranscript
+        bot={BOT}
+        chat={{
+          ...EMPTY_CHAT,
+          status: "idle",
+          messages: [
+            { id: 1, role: "user", parts: [{ type: "text", text: "Plan the launch" }], sentAtMs: now - 3 * day },
+            { id: 2, role: "assistant", parts: [{ type: "reasoning", text: "weighing" }, { type: "text", text: "Here is the plan" }], sentAtMs: now - 3 * day + 1 },
+            { id: 3, role: "user", parts: [{ type: "reply", messageId: 2, author: "Keeper", bot: 1, excerpt: "Here is the plan" }, { type: "text", text: "Ship it" }], sentAtMs: now },
+          ],
+        }}
+        place="host"
+      />,
+    )
+    expect(html).toContain("Here is the plan")
+    expect(html).not.toContain("data-bubble")
+    expect(html).not.toContain("data-bubble-time")
+    expect(html).not.toContain("data-date-divider")
+    expect(html).toContain('data-quoted-reply="2"')
+    expect(html.match(/aria-label="Reply"/g)).toHaveLength(3)
+    expect(html.match(/aria-label="Copy message"/g)).toHaveLength(2)
+    expect(html.match(/aria-label="Edit message"/g)).toHaveLength(2)
+    expect(html).toContain("rounded-2xl bg-background-primary-default px-3 py-[11px]")
+  })
+
   it("renders no answering state without pending side questions", () => {
     const html = renderToStaticMarkup(<ChatTranscript bot={BOT} chat={{ ...EMPTY_CHAT, status: "streaming", live: [] }} place="host" />)
     expect(html).not.toContain("data-side-replying")

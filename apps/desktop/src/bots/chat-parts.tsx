@@ -111,6 +111,7 @@ export function AssistantParts({
   header,
   avatar,
   onReply,
+  bubble = false,
 }: {
   owner: Owner
   parts: readonly PartDto[]
@@ -120,12 +121,45 @@ export function AssistantParts({
   header?: ReactNode
   avatar?: ReactNode
   onReply?: () => void
+  bubble?: boolean
 }) {
   const mention = useCallback(
     (target: string, label: string, kind?: "group") => <MentionChip mention={kind === undefined ? { label, target } : { label, target, kind }} place={owner.place} />,
     [owner.place],
   )
   const wide = parts.some((part) => WIDE_PARTS.has(part.type))
+  const body = groupParts(parts).map((group) =>
+    group.type === "stack" ? (
+      <ToolStack
+        key={`stack-${String(group.index)}`}
+        live={live && group.index + group.parts.length === parts.length}
+        owner={owner}
+        parts={group.parts}
+        stackKey={stackKey(owner, messageKey, group)}
+      />
+    ) : (
+      <PartView key={`${group.part.type}-${String(group.index)}`} live={live && group.index === parts.length - 1} owner={owner} part={group.part} />
+    ),
+  )
+  const actions =
+    onReply === undefined ? null : (
+      <MessageActions>
+        <ReplyButton onReply={onReply} />
+      </MessageActions>
+    )
+  if (!bubble) {
+    return (
+      <MarkdownMentionContext value={mention}>
+        <div className="group/message flex max-w-full min-w-0 flex-col gap-1" data-message="assistant">
+          <div className="flex max-w-full min-w-0 flex-col gap-3 overflow-x-hidden px-1">
+            {header}
+            {body}
+          </div>
+          {actions}
+        </div>
+      </MarkdownMentionContext>
+    )
+  }
   return (
     <MarkdownMentionContext value={mention}>
       <div className="group/message flex w-full min-w-0 items-start gap-2" data-message="assistant">
@@ -133,54 +167,62 @@ export function AssistantParts({
         <div className={cx("flex min-w-0 flex-col gap-1", wide ? "w-full max-w-full" : "max-w-[85%]")}>
           <div className={cx(INCOMING_BUBBLE, "flex flex-col gap-2 overflow-x-hidden")} data-bubble="assistant">
             {header}
-            <div className="flex max-w-full min-w-0 flex-col gap-3">
-              {groupParts(parts).map((group) =>
-                group.type === "stack" ? (
-                  <ToolStack
-                    key={`stack-${String(group.index)}`}
-                    live={live && group.index + group.parts.length === parts.length}
-                    owner={owner}
-                    parts={group.parts}
-                    stackKey={stackKey(owner, messageKey, group)}
-                  />
-                ) : (
-                  <PartView key={`${group.part.type}-${String(group.index)}`} live={live && group.index === parts.length - 1} owner={owner} part={group.part} />
-                ),
-              )}
-            </div>
+            <div className="flex max-w-full min-w-0 flex-col gap-3">{body}</div>
             <BubbleTime reserve={live} sentAtMs={sentAtMs} />
           </div>
-          {onReply === undefined ? null : (
-            <MessageActions>
-              <ReplyButton onReply={onReply} />
-            </MessageActions>
-          )}
+          {actions}
         </div>
       </div>
     </MarkdownMentionContext>
   )
 }
 
-export function UserParts({ owner, parts, sentAtMs, children }: { owner: Owner; parts: readonly PartDto[]; sentAtMs?: number; children?: ReactNode }) {
+export function UserParts({
+  owner,
+  parts,
+  sentAtMs,
+  bubble = false,
+  children,
+}: {
+  owner: Owner
+  parts: readonly PartDto[]
+  sentAtMs?: number
+  bubble?: boolean
+  children?: ReactNode
+}) {
   const text = parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
   const reply = parts.find((part) => part.type === "reply")
   const media = parts.filter((part) => part.type !== "text" && part.type !== "reply")
+  const quote = reply === undefined ? null : <PartView live={false} owner={owner} part={reply} />
+  const mediaRow =
+    media.length === 0 ? null : (
+      <div className={cx("flex max-w-full min-w-0 flex-wrap gap-2", !bubble && "justify-end")}>
+        {media.map((part, index) => (
+          <PartView key={`${part.type}-${String(index)}`} live={false} owner={owner} part={part} />
+        ))}
+      </div>
+    )
+  const mentionText = <MentionText place={owner.place} text={text} />
+  if (!bubble) {
+    return (
+      <div className="group/message ms-auto flex max-w-[80%] min-w-0 flex-col items-end gap-2" data-message="user">
+        {quote}
+        {mediaRow}
+        {text === "" ? null : (
+          <p className="w-fit max-w-full rounded-2xl bg-background-primary-default px-3 py-[11px] text-start text-body-regular whitespace-pre-wrap text-text-primary shadow-card [overflow-wrap:anywhere]">
+            {mentionText}
+          </p>
+        )}
+        {children}
+      </div>
+    )
+  }
   return (
     <div className="group/message ms-auto flex max-w-[80%] min-w-0 flex-col items-end gap-1" data-message="user">
       <div className={cx(OUTGOING_BUBBLE, "flex max-w-full flex-col gap-2")} data-bubble="user">
-        {reply === undefined ? null : <PartView live={false} owner={owner} part={reply} />}
-        {media.length === 0 ? null : (
-          <div className="flex max-w-full min-w-0 flex-wrap gap-2">
-            {media.map((part, index) => (
-              <PartView key={`${part.type}-${String(index)}`} live={false} owner={owner} part={part} />
-            ))}
-          </div>
-        )}
-        {text === "" ? null : (
-          <p className="w-fit max-w-full text-start text-body-regular whitespace-pre-wrap text-text-primary [overflow-wrap:anywhere]">
-            <MentionText place={owner.place} text={text} />
-          </p>
-        )}
+        {quote}
+        {mediaRow}
+        {text === "" ? null : <p className="w-fit max-w-full text-start text-body-regular whitespace-pre-wrap text-text-primary [overflow-wrap:anywhere]">{mentionText}</p>}
         <BubbleTime sentAtMs={sentAtMs} />
       </div>
       {children}
