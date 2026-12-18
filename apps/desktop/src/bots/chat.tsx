@@ -61,6 +61,7 @@ import { BotModelMenu } from "./model-menu"
 import { botKey, botsStore } from "./store"
 import { UserMessage } from "./user-message"
 import { followTranscript, registerStickTracker, trackStickToBottom, type StickTracker } from "./stick-to-bottom"
+import { VoiceModeBar, VoiceModeButton } from "./voice-mode"
 
 export function chatAvatarState(chat: BotChatState): AvatarState {
   if (!isChatBusy(chat)) return "idle"
@@ -471,6 +472,7 @@ export function DesktopComposer({ place, bot, chat }: { place: PlaceId; bot: Bot
   const mentions = useAgentSuggestions(place, bot.id)
   return (
     <div className="mx-auto w-full max-w-3xl shrink-0 px-4 pt-1 pb-4" data-chat-composer="">
+      <VoiceModeBar agent={bot.spec.name} bot={bot.id} className="mb-2" place={place} />
       <QueuedMessages className="mb-2" queue={chat.queue} replying={busy} onRemove={unqueue} onSteer={steerQueued} />
       <PromptInput
         allowSubmitWhileBusy
@@ -502,6 +504,7 @@ export function DesktopComposer({ place, bot, chat }: { place: PlaceId; bot: Bot
           </PromptInputTools>
           <PromptInputTools className="shrink-0 gap-1">
             <BotModelMenu bot={bot.id} busy={busy} place={place} provider={bot.spec.provider} />
+            <VoiceModeButton agent={bot.spec.name} bot={bot.id} className="size-9" place={place} />
             <PromptInputSubmit
               busy={busy}
               sendLabel="Send message"

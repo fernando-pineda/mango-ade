@@ -27,6 +27,7 @@ import { ChatTranscript, DesktopComposer, QueuedMessages, useChatActions } from 
 import { EMPTY_CHAT, forgetChat, type BotChatState } from "./chat-store"
 import { getBotDraft, getBotDraftFiles, setBotDraft, setBotDraftFiles } from "./drafts"
 import { botBeginUpload, botDiscardUploads, sendToBot, type Bot } from "./ipc"
+import { voiceStatusStore } from "./voice-store"
 
 const BOT: Bot = {
   id: 1,
@@ -51,9 +52,40 @@ function composer(chat: BotChatState): string {
   return renderToStaticMarkup(<DesktopComposer bot={BOT} chat={chat} place="host" />)
 }
 
+function buttonTag(html: string, marker: string): string {
+  const at = html.indexOf(marker)
+  expect(at).toBeGreaterThan(-1)
+  return html.slice(html.lastIndexOf("<button", at), html.indexOf(">", at) + 1)
+}
+
 describe("desktop composer queue and steer", () => {
   beforeEach(() => {
     setBotDraft("host", 1, "")
+    voiceStatusStore.set(new Map())
+  })
+
+  it("puts the Voice Mode button directly left of Send, disabled until a Gemini key is set", () => {
+    const voiceStatus = {
+      supported: true,
+      configured: false,
+      keyEntry: "gemini-api-key",
+      voice: "Fola",
+      model: "gemini-live-1",
+      voices: ["Fola"],
+      models: ["gemini-live-1"],
+    }
+    for (const configured of [false, true]) {
+      voiceStatusStore.set(new Map([["host", { ...voiceStatus, configured }]]))
+      const html = composer(EMPTY_CHAT)
+      const voice = html.indexOf("data-voice-mode=")
+      const send = html.indexOf('aria-label="Send message"')
+      expect(voice).toBeGreaterThan(-1)
+      expect(send).toBeGreaterThan(voice)
+      expect(html.slice(voice, send).match(/<button/g)).toHaveLength(1)
+      const tag = buttonTag(html, "data-voice-mode=")
+      expect(tag).toContain(configured ? 'data-voice-mode="ready"' : 'data-voice-mode="unavailable"')
+      expect(tag.includes('aria-disabled="true"')).toBe(!configured)
+    }
   })
 
   it("lists queued messages with steer and remove controls and nothing when the queue is empty", () => {

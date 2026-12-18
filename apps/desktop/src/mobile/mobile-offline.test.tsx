@@ -191,6 +191,7 @@ function createDomHarness() {
     },
     HTMLIFrameElement: function HTMLIFrameElement() {},
     HTMLElement: MockHTMLElement,
+    Element: MockHTMLElement,
     addEventListener(type: string, fn: (event: Record<string, unknown>) => void) {
       const set = windowListeners.get(type) ?? new Set()
       set.add(fn)
@@ -369,6 +370,7 @@ function createDomHarness() {
   vi.stubGlobal("document", doc)
   vi.stubGlobal("navigator", navState)
   vi.stubGlobal("HTMLElement", MockHTMLElement)
+  vi.stubGlobal("Element", MockHTMLElement)
   vi.stubGlobal("SVGElement", MockSVGElement)
   vi.stubGlobal("IntersectionObserver", MockIntersectionObserver)
   vi.stubGlobal("MutationObserver", MockMutationObserver)

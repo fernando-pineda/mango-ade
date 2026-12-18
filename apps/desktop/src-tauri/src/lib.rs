@@ -28,6 +28,7 @@ mod test_daemon;
 mod tests;
 mod timeline;
 mod vault;
+mod voice;
 mod watch;
 mod widgets;
 mod zoom;
@@ -155,6 +156,7 @@ pub fn run() -> Result<(), tauri::Error> {
             app.manage(apps::AppWatchers::default());
             app.manage(apps::AppFrames::default());
             app.manage(widgets::WidgetWatchers::default());
+            app.manage(voice::VoiceCalls::default());
             app.manage(widgets::PendingLink::default());
             #[cfg(desktop)]
             app.manage(live_control::LiveControl::default());
@@ -334,6 +336,11 @@ pub fn run() -> Result<(), tauri::Error> {
             widgets::widgets_watch,
             widgets::widgets_unwatch,
             widgets::widget_take_link,
+            voice::voice_status,
+            voice::voice_set_settings,
+            voice::voice_start,
+            voice::voice_audio,
+            voice::voice_hangup,
             live_control::live_control_status,
             live_control::live_control_save_settings,
             live_control::live_control_permissions,

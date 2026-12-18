@@ -27,6 +27,7 @@ mango-session = { path = "crates/mango-session" }
 mango-test-support = { path = "crates/mango-test-support" }
 mango-transport = { path = "crates/mango-transport" }
 mango-vault = { path = "crates/mango-vault" }
+mango-voice = { path = "crates/mango-voice" }
 mango-widgets = { path = "crates/mango-widgets" }
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 clap = { version = "4.6.10", features = ["derive"] }
@@ -36,6 +37,7 @@ postcard = { version = "1.2.0", features = ["use-std"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "http2", "json", "query", "gzip", "charset"] }
 ring = "0.17.14"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "0.7.1"
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "ring"] }
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "fallible_uint"] }
@@ -49,6 +51,8 @@ thiserror = "2.0.21"
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
 toml_edit = "0.25.21"
 tokio = "1.54.1"
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 tokio-util = { version = "0.7.20", features = ["codec"] }
 base64 = "0.22.1"
 

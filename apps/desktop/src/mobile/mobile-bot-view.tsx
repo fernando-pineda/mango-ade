@@ -8,6 +8,7 @@ import { useAgentSuggestions } from "@/bots/agent-mention-input"
 import { chatAvatarState, ChatTranscript, QueuedMessages, useBotChat, useChatActions } from "@/bots/chat"
 import { isChatBusy } from "@/bots/chat-store"
 import { useBotDraft, useBotDraftFiles } from "@/bots/drafts"
+import { VoiceModeBar, VoiceModeButton } from "@/bots/voice-mode"
 import { BotModelMenu } from "@/bots/model-menu"
 import { BotSidebarPanel, BotSidebarSheet, BotSidebarToggle } from "@/bots/bot-sidebar"
 import type { ListedBot, Provider } from "@/bots/ipc"
@@ -93,7 +94,13 @@ function LoadedBotPane({
       <MobileComposer
         attachmentTiles
         allowSubmitWhileBusy
-        above={<QueuedMessages className="mb-2" queue={chat.queue} replying={busy} onRemove={unqueue} onSteer={steerQueued} />}
+        above={
+          <>
+            <VoiceModeBar agent={bot.spec.name} bot={bot.id} className="mb-2" place={place} />
+            <QueuedMessages className="mb-2" queue={chat.queue} replying={busy} onRemove={unqueue} onSteer={steerQueued} />
+          </>
+        }
+        beforeSubmit={<VoiceModeButton agent={bot.spec.name} bot={bot.id} className="size-9" disabled={offline} place={place} />}
         busy={busy}
         disabled={offline}
         files={draftFiles}
