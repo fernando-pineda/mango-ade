@@ -13,7 +13,6 @@ import { newTerminalStore } from "@/state/new-session"
 import { placesStore, type SessionEntry, type SessionKey } from "@/state/places"
 import { viewStore } from "@/state/view"
 import { openSession, workspaceStore } from "@/state/workspace"
-import { TaskDialog } from "@/tasks/task-dialog"
 import { TimelineDialog } from "@/timeline/timeline-dialog"
 
 import { MobileAgentView } from "./mobile-agent-view"
@@ -32,7 +31,7 @@ import {
 } from "./mobile-places"
 import { subscribeNetworkRecovery } from "./mobile-reconnect"
 import { MobileNewSessionDialog, MobileSettingsScreen, MobileVaultScreen } from "./mobile-screens"
-import { MobileTasksView } from "./mobile-tasks-view"
+import { MobileScheduledView } from "./mobile-scheduled-view"
 import { useStartupBotRestore } from "./mobile-startup"
 import { useLeftEdgeSwipe, useMobileViewportLock } from "./mobile-viewport"
 
@@ -159,8 +158,8 @@ export function MobileApp() {
             <Suspense fallback={<div className="flex-1 bg-background-full" />}>
               <MobileBotView restoring={restoring} onOpenDrawer={openDrawer} />
             </Suspense>
-          ) : view === "tasks" ? (
-            <MobileTasksView places={remotes} onOpenDrawer={openDrawer} onSelectSession={selectSession} />
+          ) : view === "scheduled" ? (
+            <MobileScheduledView places={remotes} onOpenDrawer={openDrawer} />
           ) : view === "apps" ? (
             <Suspense fallback={<div className="flex-1 bg-background-full" />}>
               <MobileAppsView places={remotes} onOpenDrawer={openDrawer} />
@@ -188,7 +187,6 @@ export function MobileApp() {
       />
       <CloseDialog />
       <BotDialogs />
-      <TaskDialog />
       <MobileCompatibilityNotice places={remotes} />
       <BotNotificationToasts className="mobile-safe-top fixed inset-x-3 top-2 z-40" />
       <TimelineDialog />

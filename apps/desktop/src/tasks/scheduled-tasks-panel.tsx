@@ -18,7 +18,7 @@ import { Select, SelectItem } from "@/components/base/select/select"
 import { Switch } from "@/components/base/switch/switch"
 import { cx } from "@/utils/cx"
 
-import { scheduledOwner, sortScheduled, type BotKey, type PlacedAgent, type PlacedScheduled } from "./board"
+import { scheduledOwner, sortScheduled, type AgentFilter, type BotKey, type PlacedAgent, type PlacedScheduled } from "./placed"
 import { PlaceTag } from "./place-tag"
 import { dropScheduled, replaceScheduled } from "./scheduled"
 
@@ -101,11 +101,13 @@ export function ScheduledTasksPanel({
   agents,
   tasks,
   error,
+  filter = "all",
   compact = false,
 }: {
   agents: readonly PlacedAgent[]
   tasks: readonly PlacedScheduled[]
   error: string | null
+  filter?: AgentFilter
   compact?: boolean
 }) {
   const [editing, setEditing] = useState<Editing>({ kind: "none" })
@@ -159,7 +161,7 @@ export function ScheduledTasksPanel({
             size="xs"
             variant="secondary"
             onClick={() => {
-              setEditing({ kind: "new", agent: agents[0]?.key ?? null })
+              setEditing({ kind: "new", agent: filter === "all" ? (agents[0]?.key ?? null) : filter })
             }}
           >
             New scheduled task

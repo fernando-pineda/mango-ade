@@ -14,7 +14,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 import type { PlaceSnapshot } from "@/lib/ipc"
 import { placesStore } from "@/state/places"
 
-import { MobileTasksView } from "./mobile-tasks-view"
+import { MobileScheduledView } from "./mobile-scheduled-view"
 
 const HOST = { place: "host", label: "vps", status: { kind: "connected", daemonVersion: "2.7.0", display: false }, sessions: [] } as unknown as PlaceSnapshot
 
@@ -23,7 +23,7 @@ function stubTablet(matches: boolean) {
     ({ matches, media: query, addEventListener: () => undefined, removeEventListener: () => undefined }) as unknown as MediaQueryList
 }
 
-describe("mobile Tasks view", () => {
+describe("mobile Scheduled view", () => {
   let root: Root
   let host: HTMLDivElement
 
@@ -43,24 +43,24 @@ describe("mobile Tasks view", () => {
     Reflect.deleteProperty(window, "matchMedia")
   })
 
-  const render = () => {
+  const render = (places: readonly PlaceSnapshot[] = [HOST]) => {
     act(() => {
-      root.render(<MobileTasksView places={[HOST]} onOpenDrawer={() => {}} onSelectSession={() => {}} />)
+      root.render(<MobileScheduledView places={places} onOpenDrawer={() => {}} />)
     })
   }
 
-  it("shows every column side by side on a tablet", () => {
-    stubTablet(true)
-    render()
-    expect(host.querySelector("[data-mobile-task-board] [data-kanban-board]")).not.toBeNull()
-    expect(host.querySelectorAll("[data-kanban-column]")).toHaveLength(4)
-    expect(host.querySelector("[data-mobile-task-tab]")).toBeNull()
-  })
-
-  it("keeps one column with status pills on a phone", () => {
+  it("opens straight into the scheduled tasks with no board, columns or new task button", () => {
     stubTablet(false)
     render()
-    expect(host.querySelector("[data-kanban-board]")).toBeNull()
-    expect(host.querySelectorAll("[data-mobile-task-tab]")).toHaveLength(5)
+    expect(host.querySelector("header")?.textContent).toContain("Scheduled")
+    expect(host.querySelector("[data-scheduled-panel]")).not.toBeNull()
+    expect(host.querySelector('[aria-label="New task"]')).toBeNull()
+  })
+
+  it("asks for a machine when none is connected", () => {
+    stubTablet(false)
+    render([])
+    expect(host.querySelector("[data-scheduled-panel]")).toBeNull()
+    expect(host.textContent).toContain("Connect a machine to see its scheduled tasks.")
   })
 })

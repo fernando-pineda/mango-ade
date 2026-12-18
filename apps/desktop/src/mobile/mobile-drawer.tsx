@@ -69,15 +69,14 @@ import { StateIndicator } from "@/sidebar/state-indicator"
 import { placesStore, type SessionEntry, type SessionKey } from "@/state/places"
 import { toggleView, viewStore } from "@/state/view"
 import { toggleCollapsed, workspaceStore } from "@/state/workspace"
-import { TasksSidebar } from "@/tasks/tasks-sidebar"
-import { useTaskBoard } from "@/tasks/use-task-board"
+import { ScheduledSidebar } from "@/tasks/scheduled-sidebar"
+import { useScheduled } from "@/tasks/use-scheduled"
 
 import { useBackLayer } from "./mobile-back"
 import { attachMobileDrawerGesture } from "./mobile-drawer-gesture"
 import { MobileOfflineBanner } from "./mobile-header"
 import { offlineBannerMessage, remotePlaces, remoteSessions } from "./mobile-places"
 import { useReconnectablePlaces } from "./mobile-reconnect"
-import { mobileTasksTabStore } from "./mobile-tasks-view"
 
 const DrawerApps = lazy(() => import("@/apps/mobile-apps-view").then((module) => ({ default: module.DrawerApps })))
 
@@ -201,20 +200,10 @@ function DrawerSessionRow({
   )
 }
 
-function DrawerTasks({ places, onClose }: { places: readonly PlaceSnapshot[]; onClose: () => void }) {
-  const board = useTaskBoard(places, false)
+function DrawerScheduled({ places, onClose }: { places: readonly PlaceSnapshot[]; onClose: () => void }) {
+  const scheduled = useScheduled(places, false)
   return (
-    <TasksSidebar
-      agent={board.filter.agent}
-      agents={board.agents}
-      counts={board.counts}
-      scheduled={board.scheduled}
-      onPick={onClose}
-      onShowScheduled={() => {
-        mobileTasksTabStore.set("scheduled")
-        onClose()
-      }}
-    />
+    <ScheduledSidebar agent={scheduled.filter} agents={scheduled.agents} counts={scheduled.counts} total={scheduled.total} onPick={onClose} />
   )
 }
 
@@ -621,9 +610,9 @@ function MobileDrawerContent({
 
       <MobileOfflineBanner message={offlineMessage} reconnect={reconnect} />
 
-      {view === "tasks" ? (
-        <div aria-labelledby={sidebarTabId("tasks")} className="flex min-h-0 flex-1 flex-col pt-1" id={sidebarPanelId("tasks")} role="tabpanel">
-          <DrawerTasks places={remotes} onClose={afterPick} />
+      {view === "scheduled" ? (
+        <div aria-labelledby={sidebarTabId("scheduled")} className="flex min-h-0 flex-1 flex-col pt-1" id={sidebarPanelId("scheduled")} role="tabpanel">
+          <DrawerScheduled places={remotes} onClose={afterPick} />
         </div>
       ) : view === "apps" ? (
         <div aria-labelledby={sidebarTabId("apps")} className="flex min-h-0 flex-1 flex-col pt-1" id={sidebarPanelId("apps")} role="tabpanel">
@@ -879,7 +868,7 @@ export function MobileDrawer({
   const byPlace = botsStore.use((current) => current)
   const anyWorking = replyingBots(byPlace).some((target) => remotes.some((snapshot) => snapshot.place === target.place))
 
-  useRemoteBotsRefresh(remotes, hostConfigured, open || view === "bots" || view === "tasks" || anyWorking)
+  useRemoteBotsRefresh(remotes, hostConfigured, open || view === "bots" || view === "scheduled" || anyWorking)
   useBackLayer(open && !rail, onClose)
 
   if (rail) {

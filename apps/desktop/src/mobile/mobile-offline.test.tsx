@@ -562,8 +562,8 @@ describe("mobile offline resilience", () => {
         await flush()
       })
 
-      await press(tab("tasks"))
-      expect(viewStore.get()).toBe("tasks")
+      await press(tab("scheduled"))
+      expect(viewStore.get()).toBe("scheduled")
       await press(tab("agents"))
       expect(viewStore.get()).toBe("bots")
       expect(shownBotStore.get()).toEqual({ place: "host", bot: HOST_BOT.id })

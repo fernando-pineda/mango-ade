@@ -23,9 +23,8 @@ import { keepAwakeStore, loadKeepAwake, toggleKeepAwake } from "@/state/keep-awa
 import { hasDisplay, placesStore, type SessionEntry, type SessionKey } from "@/state/places"
 import { toggleView, viewStore } from "@/state/view"
 import { openSession, openTab, placeSession, toggleCollapsed, togglePin, workspaceStore } from "@/state/workspace"
-import { TasksSidebar } from "@/tasks/tasks-sidebar"
-import { showScheduledSection } from "@/tasks/tasks-view"
-import { useTaskBoard } from "@/tasks/use-task-board"
+import { ScheduledSidebar } from "@/tasks/scheduled-sidebar"
+import { useScheduled } from "@/tasks/use-scheduled"
 
 import { RenameField } from "./rename-field"
 import { botRowKey, SECTION_HEIGHT, selectedRowKey, sidebarRowKey, sidebarRows } from "./rows"
@@ -73,18 +72,10 @@ function startRowGesture(event: React.PointerEvent, entry: SessionEntry) {
   window.addEventListener("pointercancel", up)
 }
 
-function TasksPanel() {
+function ScheduledPanel() {
   const places = placesStore.use((state) => state.places)
-  const board = useTaskBoard(places, false)
-  return (
-    <TasksSidebar
-      agent={board.filter.agent}
-      agents={board.agents}
-      counts={board.counts}
-      scheduled={board.scheduled}
-      onShowScheduled={showScheduledSection}
-    />
-  )
+  const scheduled = useScheduled(places, false)
+  return <ScheduledSidebar agent={scheduled.filter} agents={scheduled.agents} counts={scheduled.counts} total={scheduled.total} />
 }
 
 export function AgentsSidebar() {
@@ -111,8 +102,8 @@ export function AgentsSidebar() {
         id={sidebarPanelId(tab)}
         role="tabpanel"
       >
-        {tab === "tasks" ? (
-          <TasksPanel />
+        {tab === "scheduled" ? (
+          <ScheduledPanel />
         ) : tab === "apps" ? (
           <Suspense fallback={null}>
             <AppsPanel />
