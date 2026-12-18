@@ -15,16 +15,19 @@ import { placesStore } from "@/state/places"
 import { cx } from "@/utils/cx"
 
 import { BotAvatar } from "./bot-avatar"
-import { createBotFolder, renameBotFolder, saveBotGroup, type Group, type GroupMember, type ListedBot } from "./ipc"
+import { folderRowKey, type FolderEntry } from "@/sidebar/rows"
+
+import { createBotFolder, saveBotGroup, type Folder, type Group, type GroupMember, type ListedBot } from "./ipc"
 import {
   folderDeletionStore,
   folderEditorStore,
   groupDeletionStore,
   groupEditorStore,
+  moveItem,
   moveRequestStore,
-  moveToFolder,
   removeFolder,
   removeGroup,
+  renameFolder,
 } from "./organization"
 import { botsStore, organizationStore, refreshBots, showGroup } from "./store"
 
@@ -64,11 +67,14 @@ function FormError({ error }: { error: string | null }) {
   )
 }
 
-function FolderForm({ place, folder }: { place: PlaceId; folder: { id: number; name: string } | null }) {
+function FolderForm({ place, folder }: { place: PlaceId; folder: FolderEntry | null }) {
   const [name, setName] = useState(folder?.name ?? "")
   const { busy, error, submit, close } = useSubmit(async () => {
-    if (folder === null) await createBotFolder(place, name)
-    else await renameBotFolder(place, folder.id, name)
+    if (folder !== null) {
+      await renameFolder(folder, name)
+      return
+    }
+    await createBotFolder(place, name.trim())
     await refreshBots(place)
   })
   return (
@@ -107,7 +113,7 @@ function FolderEditorDialog() {
       {place === undefined ? (
         <p className="px-4 pb-4 text-text-secondary">No place is connected.</p>
       ) : (
-        <FolderForm key={`${place}-${String(shown?.folder?.id ?? "new")}`} folder={shown?.folder ?? null} place={place} />
+        <FolderForm key={`${place}-${shown?.folder?.key ?? "new"}`} folder={shown?.folder ?? null} place={place} />
       )}
     </Modal>
   )
@@ -132,13 +138,30 @@ function MoveChoice({ label, icon, current, onPick }: { label: string; icon: Rea
   )
 }
 
+function folderChoices(byPlace: ReadonlyMap<PlaceId, { folders: readonly Folder[] }>, places: readonly PlaceId[]): Folder[] {
+  const seen = new Set<string>()
+  return places.flatMap((place) =>
+    (byPlace.get(place)?.folders ?? []).filter((folder) => {
+      const key = folderRowKey(folder.name)
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    }),
+  )
+}
+
 function MoveBody({ place, target }: { place: PlaceId; target: NonNullable<ReturnType<typeof moveRequestStore.get>>["target"] }) {
-  const folders = organizationStore.use((current) => current.get(place)?.folders ?? [])
+  const places = placesStore.use((state) => state.places)
+  const byPlace = organizationStore.use((current) => current)
+  const connected = places.filter(isConnected).map((snapshot) => snapshot.place)
+  const folders = folderChoices(byPlace, [place, ...connected.filter((candidate) => candidate !== place)])
+  const currentName = byPlace.get(place)?.folders.find((folder) => folder.id === target.folder)?.name
+  const current = currentName === undefined ? null : folderRowKey(currentName)
   const close = useModalClose()
   const [error, setError] = useState<string | null>(null)
-  const pick = (folder: number | null) => {
+  const pick = (name: string | null) => {
     setError(null)
-    moveToFolder(place, target, folder)
+    moveItem(place, target, name)
       .then(close)
       .catch((failure: unknown) => {
         setError(String(failure))
@@ -148,7 +171,7 @@ function MoveBody({ place, target }: { place: PlaceId; target: NonNullable<Retur
     <>
       <ModalBody className="flex flex-col gap-1">
         <MoveChoice
-          current={target.folder === null}
+          current={current === null}
           icon={<RiHome5Line size={16} />}
           label="No folder"
           onPick={() => {
@@ -157,12 +180,12 @@ function MoveBody({ place, target }: { place: PlaceId; target: NonNullable<Retur
         />
         {folders.map((folder) => (
           <MoveChoice
-            key={folder.id}
-            current={target.folder === folder.id}
+            key={folderRowKey(folder.name)}
+            current={current === folderRowKey(folder.name)}
             icon={<RiFolder3Line size={16} />}
             label={folder.name}
             onPick={() => {
-              pick(folder.id)
+              pick(folder.name)
             }}
           />
         ))}
@@ -333,10 +356,10 @@ function FolderDeletionDialog() {
     <ConfirmDialog
       confirmation={
         shown && {
-          title: `Delete ${shown.folder.name}?`,
+          title: `Delete ${shown.name}?`,
           detail: "Its agents and groups move out of the folder. Nothing else is deleted.",
           action: "Delete folder",
-          run: () => removeFolder(shown.place, shown.folder.id),
+          run: () => removeFolder(shown),
         }
       }
       open={deletion !== null}

@@ -20,14 +20,40 @@ describe("chat horizontal containment", () => {
     expect(html).toContain("touch-pan-y")
   })
 
-  it("lets assistant and user bubbles shrink and wrap long identifiers", () => {
+  it("lets group chat bubbles shrink and wrap long identifiers", () => {
     const text: PartDto = { type: "text", text: "https://example.com/" + "a".repeat(200) }
-    const assistant = renderToStaticMarkup(<AssistantParts live={false} messageKey="1-0" owner={owner} parts={[text]} />)
+    const assistant = renderToStaticMarkup(<AssistantParts bubble live={false} messageKey="1-0" owner={owner} parts={[text]} />)
     expect(assistant).toMatch(/data-message="assistant"/)
     expect(assistant).toMatch(/class="[^"]*min-w-0[^"]*overflow-x-hidden[^"]*" data-bubble="assistant"/)
-    const user = renderToStaticMarkup(<UserParts owner={owner} parts={[text]} />)
+    const user = renderToStaticMarkup(<UserParts bubble owner={owner} parts={[text]} />)
     expect(user).toMatch(/class="[^"]*min-w-0[^"]*" data-bubble="user"/)
     expect(user).toContain("[overflow-wrap:anywhere]")
+  })
+
+  it("renders 1:1 messages plain, without bubbles or times, and still wraps long identifiers", () => {
+    const text: PartDto = { type: "text", text: "https://example.com/" + "a".repeat(200) }
+    const assistant = renderToStaticMarkup(<AssistantParts live={false} messageKey="1-0" owner={owner} parts={[thought, text]} sentAtMs={1_700_000_000_000} />)
+    expect(assistant).toMatch(/class="flex max-w-full min-w-0 flex-col gap-3 overflow-x-hidden px-1"/)
+    expect(assistant).toContain('data-part="reasoning"')
+    expect(assistant).not.toContain("data-bubble")
+    expect(assistant).not.toContain("data-bubble-time")
+    expect(assistant).not.toContain("rounded-bl-[4px]")
+    const user = renderToStaticMarkup(<UserParts owner={owner} parts={[text]} sentAtMs={1_700_000_000_000} />)
+    expect(user).toMatch(/class="w-fit max-w-full rounded-2xl bg-background-primary-default px-3 py-\[11px\][^"]*shadow-card[^"]*"/)
+    expect(user).not.toContain("data-bubble")
+    expect(user).not.toContain("rounded-br-[4px]")
+    expect(user).toContain("[overflow-wrap:anywhere]")
+  })
+
+  it("shows a reply quote above a plain 1:1 user message and inside a group bubble", () => {
+    const parts: PartDto[] = [{ type: "reply", messageId: 4, author: "Ada", excerpt: "the plan", bot: 1 }, said("sounds good")]
+    const plain = renderToStaticMarkup(<UserParts owner={owner} parts={parts} />)
+    expect(plain).toContain('data-quoted-reply="4"')
+    expect(plain.indexOf("data-quoted-reply")).toBeLessThan(plain.indexOf("sounds good"))
+    expect(plain).not.toContain("data-bubble")
+    const bubbled = renderToStaticMarkup(<UserParts bubble owner={owner} parts={parts} sentAtMs={1_700_000_000_000} />)
+    expect(bubbled).toMatch(/data-bubble="user"[^>]*><button[^>]*data-quoted-reply="4"/)
+    expect(bubbled).toContain("data-bubble-time")
   })
 
   it("shows staged images by attachment reference and inline images from their data", () => {

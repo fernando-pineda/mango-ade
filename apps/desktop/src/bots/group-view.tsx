@@ -112,7 +112,7 @@ function GroupMessage({ place, group, message, members, index }: { place: PlaceI
     <MessageAnchor id={id > 0 ? id : undefined}>
       <SwipeToReply onReply={onReply}>
         {mine ? (
-          <UserParts owner={{ place, bot: members[0]?.id ?? 0 }} parts={message.parts} sentAtMs={message.sentAtMs}>
+          <UserParts bubble owner={{ place, bot: members[0]?.id ?? 0 }} parts={message.parts} sentAtMs={message.sentAtMs}>
             {onReply === undefined ? null : (
               <MessageActions>
                 <ReplyButton onReply={onReply} />
@@ -122,6 +122,7 @@ function GroupMessage({ place, group, message, members, index }: { place: PlaceI
         ) : (
           <div data-group-reply={author?.botId}>
             <AssistantParts
+              bubble
               avatar={<MemberAvatar avatar={author?.avatar ?? current?.avatar ?? DEFAULT_AVATAR} live={false} />}
               header={<MemberName name={name} />}
               live={false}
@@ -148,6 +149,7 @@ function LiveReply({ place, member, parts }: { place: PlaceId; member: GroupMemb
         </div>
       ) : (
         <AssistantParts
+          bubble
           live
           avatar={<MemberAvatar avatar={member.avatar} live />}
           header={<MemberName name={member.name} />}

@@ -1,6 +1,6 @@
 import { RiAddLine, RiCloseLine, RiErrorWarningLine, RiSteering2Line, RiTimeLine } from "@remixicon/react"
 import { useVirtualizer } from "@tanstack/react-virtual"
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
 
 import { AgentThinking } from "@/components/application/agent-thinking/agent-thinking"
 import { ScrollSurface } from "@/components/application/multi-agent-chat/scroll-surface"
@@ -35,8 +35,7 @@ import { mentionLabels } from "./agent-mentions"
 import { BotAvatar } from "./bot-avatar"
 import { discardStaged, stagedUploads, uploadAttachments, uploadingNotice, type StagedAttachment } from "./attachment-transfer"
 import { latestBoundaryIndex, outgoingFrom, persistedId } from "./chat-model"
-import { DatePill, highlightMessage, MessageAnchor, QuoteJumpContext, ReplyPreview, SwipeToReply } from "./chat-bubble"
-import { dayDividers } from "./chat-time"
+import { highlightMessage, MessageAnchor, QuoteJumpContext, ReplyPreview, SwipeToReply } from "./chat-bubble"
 import { ChatEventNotice } from "./chat-notice"
 import { AssistantParts, UserParts } from "./chat-parts"
 import {
@@ -317,7 +316,6 @@ function VirtualMessages({
     overscan: MESSAGE_OVERSCAN,
     scrollMargin: TRANSCRIPT_TOP_PADDING_PX,
   })
-  const dividers = useMemo(() => dayDividers(messages), [messages])
   const jump = useCallback(
     (id: number) => {
       const index = messages.findIndex((message) => persistedId(message) === id)
@@ -341,19 +339,16 @@ function VirtualMessages({
               data-index={virtual.index}
               style={{ transform: `translateY(${String(virtual.start - TRANSCRIPT_TOP_PADDING_PX)}px)` }}
             >
-              <div className="flex flex-col gap-6">
-                {dividers.has(virtual.index) ? <DatePill sentAtMs={message.sentAtMs} /> : null}
-                <MessageItem
-                  bot={bot}
-                  botName={botName}
-                  editable={virtual.index > boundary}
-                  editing={editing}
-                  hasLater={trailing || virtual.index < messages.length - 1}
-                  message={message}
-                  messageKey={String(virtual.key)}
-                  place={place}
-                />
-              </div>
+              <MessageItem
+                bot={bot}
+                botName={botName}
+                editable={virtual.index > boundary}
+                editing={editing}
+                hasLater={trailing || virtual.index < messages.length - 1}
+                message={message}
+                messageKey={String(virtual.key)}
+                place={place}
+              />
             </div>
           )
         })}

@@ -6,7 +6,7 @@ import { Collapsible, CollapsibleTrigger } from "@/components/base/collapsible/c
 import type { PlaceId, PlaceSnapshot, Session } from "@/lib/ipc"
 import { isConnected } from "@/lib/place-status"
 import { useDocumentVisible } from "@/lib/visibility"
-import { botRollupIndicator, botRollupSection, type BotEntry } from "@/sidebar/rows"
+import { botRollupIndicator, botRollupSection, botRowKey, ROOT, type BotEntry } from "@/sidebar/rows"
 import { INDENT, ROW_START, rowClass, TreeLines } from "@/sidebar/session-row"
 import { StateIndicator } from "@/sidebar/state-indicator"
 import { placesStore } from "@/state/places"
@@ -17,7 +17,8 @@ import { cx } from "@/utils/cx"
 import { BotStatusAvatar } from "./bot-avatar"
 import type { Bot } from "./ipc"
 import { moveRequestStore } from "./organization"
-import { startOrganizationDrag, useDragged } from "./organization-drag"
+import { useDragged } from "./organization-drag"
+import { DRAG_SLOT, useStartDrag } from "./organization-rows"
 import {
   BOTS_INTERVAL_MS,
   botActivityStore,
@@ -189,9 +190,11 @@ export function BotRow({
   guides = [],
   hasWorkers,
   collapsed,
+  container = ROOT,
   onToggleCollapse,
 }: {
   entry: BotEntry
+  container?: string
   workers: readonly Session[]
   selected: boolean
   entering: boolean
@@ -205,14 +208,15 @@ export function BotRow({
   const { bot } = listed
   const rollup = botRollupSection(entry, workers)
   const folder = listed.folder ?? null
-  const dragged = useDragged(entry.key)
+  const rowKey = botRowKey(entry)
+  const dragged = useDragged(rowKey)
+  const start = useStartDrag({ kind: "bot", rowKey, container, entry })
   return (
     <BotContextMenu bot={bot} folder={folder} pinned={pinned} place={place} triggerClassName="block h-full">
       <Collapsible
-        className={cx(rowClass(selected, entering), dragged && "opacity-40")}
+        className={cx(rowClass(selected, entering), dragged && DRAG_SLOT)}
         data-bot={entry.key}
-        data-drop-folder={folder ?? undefined}
-        data-drop-place={folder === null ? undefined : place}
+        data-dragging={dragged ? "true" : undefined}
         data-bot-avatar-state={avatarState}
         data-bot-state={rollup}
         data-bot-unseen={unseen ? "true" : undefined}
@@ -223,9 +227,7 @@ export function BotRow({
         onClick={() => {
           showBot(place, bot.id)
         }}
-        onPointerDown={(event) => {
-          startOrganizationDrag(event, { place, key: entry.key, target: { kind: "bot", id: bot.id, name: bot.spec.name, folder } })
-        }}
+        onPointerDown={start}
       >
         <TreeLines guides={guides} open={hasWorkers && !collapsed} />
         <BotStatusAvatar avatar={bot.spec.avatar} size={AVATAR} state={avatarState} stillWhenIdle />

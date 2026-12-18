@@ -11,14 +11,34 @@ import {
   RiTerminalBoxLine,
 } from "@remixicon/react"
 import { AnimatePresence, motion } from "motion/react"
-import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState } from "react"
+import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import { BotStatusAvatar } from "@/bots/bot-avatar"
 import { NoReadyProvider } from "@/bots/bot-dialog"
 import { botMenuActions, collectBotEntries } from "@/bots/bot-row"
 import { GroupAvatar } from "@/bots/group-avatar"
 import { folderEditorStore, groupEditorStore, useOrganized } from "@/bots/organization"
-import { folderMenuActions, groupMenuActions, type MenuAction } from "@/bots/organization-rows"
+import {
+  DragSurfaceContext,
+  FOLDERS,
+  organizationErrorStore,
+  rowOffsets,
+  useArrangedRows,
+  useDragged,
+  useFolderDropActive,
+  type RowMetrics,
+} from "@/bots/organization-drag"
+import {
+  DRAG_SLOT,
+  folderMenuActions,
+  groupMenuActions,
+  MotionRow,
+  RowPresence,
+  SidebarDragOverlay,
+  useEnteringKeys,
+  useStartDrag,
+  type MenuAction,
+} from "@/bots/organization-rows"
 import {
   MOBILE_BOTS_ACTIVE_INTERVAL_MS,
   MOBILE_BOTS_IDLE_INTERVAL_MS,
@@ -53,12 +73,14 @@ import {
   botRollupIndicator,
   botRollupSection,
   botRowKey,
+  folderPlaceLabel,
   groupIndicator,
-  sidebarRows,
+  sidebarRowKey,
   visibleSessionRowKey,
   type BotEntry,
   type FolderEntry,
   type GroupEntry,
+  type SidebarRow,
 } from "@/sidebar/rows"
 import { indicatorState } from "@/sidebar/session-row"
 import { modApi } from "@/mods/api"
@@ -90,6 +112,13 @@ function keepOpen() {}
 const ROW_START = 10
 const INDENT = 16
 const ICON = 15
+const ROW_HEIGHT = 40
+const SECTION_HEIGHT = 34
+const METRICS: RowMetrics = {
+  heightOf: (row: SidebarRow) => (row.kind === "section" ? SECTION_HEIGHT : ROW_HEIGHT),
+  gap: 2,
+}
+const DRAGGABLE = "touch-pan-y select-none [-webkit-touch-callout:none]"
 
 function lineX(level: number): number {
   return ROW_START + level * INDENT + ICON / 2
@@ -177,6 +206,7 @@ function DrawerSessionRow({
       {hasChildren ? (
         <button
           aria-label={collapsed ? "Expand workers" : "Collapse workers"}
+          data-no-drag=""
           className={cx(
             "flex size-6 shrink-0 items-center justify-center rounded-md text-text-tertiary transition-transform duration-150 active:bg-background-tertiary-default",
             !collapsed && "rotate-90",
@@ -204,6 +234,7 @@ function DrawerRowMenu({ label, actions, onPicked }: { label: string; actions: r
       <DropdownMenuTrigger
         aria-label={`${label} actions`}
         className="flex size-7 shrink-0 items-center justify-center rounded-md text-text-tertiary active:bg-background-tertiary-default"
+        data-no-drag=""
         onClick={(event) => {
           event.stopPropagation()
         }}
@@ -243,14 +274,24 @@ function DrawerFolderRow({
   rowKey: string
   onClose: () => void
 }) {
-  const Icon = collapsed ? RiFolder3Line : RiFolderOpenLine
+  const dropActive = useFolderDropActive(rowKey)
+  const dragged = useDragged(rowKey)
+  const start = useStartDrag({ kind: "folder", rowKey, container: FOLDERS, entry })
+  const Icon = collapsed && !dropActive ? RiFolder3Line : RiFolderOpenLine
   const toggle = () => {
     toggleCollapsed(rowKey)
   }
   return (
     <div
       aria-expanded={!collapsed}
-      className="relative flex h-10 items-center gap-2.5 rounded-xl pr-1.5 text-body-regular text-text-primary transition-colors hover:bg-background-secondary-hover active:bg-background-tertiary-default"
+      className={cx(
+        "relative flex h-10 items-center gap-2.5 rounded-xl pr-1.5 text-body-regular text-text-primary transition-[background-color,box-shadow,scale] duration-200 ease-out hover:bg-background-secondary-hover active:bg-background-tertiary-default motion-reduce:transition-none",
+        DRAGGABLE,
+        dropActive && "scale-[1.02] bg-background-tertiary-default ring-2 ring-border-focus-ring ring-inset",
+        dragged && DRAG_SLOT,
+      )}
+      data-drop-active={dropActive ? "true" : undefined}
+      data-dragging={dragged ? "true" : undefined}
       data-mobile-folder={entry.key}
       role="button"
       style={{ paddingLeft: ROW_START }}
@@ -262,15 +303,16 @@ function DrawerFolderRow({
           toggle()
         }
       }}
+      onPointerDown={start}
     >
       <DrawerTreeLines guides={[]} open={count > 0 && !collapsed} />
       <Icon className="shrink-0 text-text-secondary" size={ICON + 3} />
-      <span className="min-w-0 flex-1 truncate">{entry.folder.name}</span>
+      <span className="min-w-0 flex-1 truncate">{entry.name}</span>
       <span className="shrink-0 text-caption-1-regular text-text-tertiary tabular-nums">{count}</span>
-      <span className="shrink-0 text-caption-1-regular text-text-tertiary">{entry.placeLabel}</span>
-      <RiArrowRightSLine aria-hidden className={cx("shrink-0 text-text-tertiary transition-transform duration-150", !collapsed && "rotate-90")} size={13} />
+      <span className="max-w-20 shrink-0 truncate text-caption-1-regular text-text-tertiary">{folderPlaceLabel(entry)}</span>
+      <RiArrowRightSLine aria-hidden className={cx("shrink-0 text-text-tertiary transition-transform duration-200 ease-out", !collapsed && "rotate-90")} size={13} />
       <StateIndicator state={indicator} />
-      <DrawerRowMenu actions={folderMenuActions(entry.place, entry.folder)} label={entry.folder.name} onPicked={onClose} />
+      <DrawerRowMenu actions={folderMenuActions(entry)} label={entry.name} onPicked={onClose} />
     </div>
   )
 }
@@ -279,14 +321,18 @@ function DrawerGroupRow({
   entry,
   guides,
   selected,
+  container,
   onClose,
 }: {
   entry: GroupEntry
   guides: readonly boolean[]
   selected: boolean
+  container: string
   onClose: () => void
 }) {
   const { group } = entry.listed
+  const dragged = useDragged(entry.key)
+  const start = useStartDrag({ kind: "group", rowKey: entry.key, container, entry })
   const open = () => {
     showGroup(entry.place, group.id)
     onClose()
@@ -295,8 +341,11 @@ function DrawerGroupRow({
     <div
       className={cx(
         "relative flex h-10 items-center gap-2.5 rounded-xl pr-1.5 text-body-regular transition-colors active:bg-background-tertiary-default",
+        DRAGGABLE,
         selected ? "bg-background-tertiary-default text-text-primary" : "text-text-primary hover:bg-background-secondary-hover",
+        dragged && DRAG_SLOT,
       )}
+      data-dragging={dragged ? "true" : undefined}
       data-mobile-group={entry.key}
       role="button"
       style={{ paddingLeft: ROW_START + guides.length * INDENT }}
@@ -308,6 +357,7 @@ function DrawerGroupRow({
           open()
         }
       }}
+      onPointerDown={start}
     >
       <DrawerTreeLines guides={guides} open={false} />
       <GroupAvatar avatars={entry.members.map((member) => member.listed.bot.spec.avatar)} size={20} />
@@ -327,6 +377,7 @@ function DrawerBotRow({
   guides,
   hasWorkers,
   collapsed,
+  container,
   onClose,
   onToggleCollapse,
 }: {
@@ -334,6 +385,7 @@ function DrawerBotRow({
   workers: readonly Session[]
   selected: boolean
   pinned: boolean
+  container: string
   guides: readonly boolean[]
   hasWorkers: boolean
   collapsed: boolean
@@ -343,6 +395,9 @@ function DrawerBotRow({
   const { place, listed, avatarState } = entry
   const { bot } = listed
   const rollup = botRollupSection(entry, workers)
+  const rowKey = botRowKey(entry)
+  const dragged = useDragged(rowKey)
+  const start = useStartDrag({ kind: "bot", rowKey, container, entry })
   const openBot = () => {
     showBot(place, bot.id)
     onClose()
@@ -351,9 +406,12 @@ function DrawerBotRow({
     <div
       className={cx(
         "relative flex h-10 items-center gap-2.5 rounded-xl pr-1.5 text-body-regular transition-colors active:bg-background-tertiary-default",
+        DRAGGABLE,
         selected ? "bg-background-tertiary-default text-text-primary" : "text-text-primary hover:bg-background-secondary-hover",
+        dragged && DRAG_SLOT,
       )}
       data-bot-state={rollup}
+      data-dragging={dragged ? "true" : undefined}
       data-mobile-bot={entry.key}
       role="button"
       style={{ paddingLeft: ROW_START + guides.length * INDENT }}
@@ -365,6 +423,7 @@ function DrawerBotRow({
           openBot()
         }
       }}
+      onPointerDown={start}
     >
       <DrawerTreeLines guides={guides} open={hasWorkers && !collapsed} />
       <BotStatusAvatar avatar={bot.spec.avatar} size={20} state={avatarState} stillWhenIdle />
@@ -373,6 +432,7 @@ function DrawerBotRow({
       {hasWorkers ? (
         <button
           aria-label={collapsed ? "Expand workers" : "Collapse workers"}
+          data-no-drag=""
           className={cx(
             "flex size-6 shrink-0 items-center justify-center rounded-md text-text-tertiary transition-transform duration-150 active:bg-background-tertiary-default",
             !collapsed && "rotate-90",
@@ -391,6 +451,7 @@ function DrawerBotRow({
         <DropdownMenuTrigger
           aria-label={`${bot.spec.name} actions`}
           className="flex size-7 shrink-0 items-center justify-center rounded-md text-text-tertiary active:bg-background-tertiary-default"
+          data-no-drag=""
           onClick={(event) => {
             event.stopPropagation()
           }}
@@ -509,9 +570,18 @@ function MobileDrawerContent({
     [remotes, botsByPlace, activityMap, seenBots, shownBot, view],
   )
   const organized = useOrganized(botEntries, remotes, true)
-  const rows = useMemo(
-    () => sidebarRows(filteredSessions.values(), pinned, collapsed, botEntries, pinnedBots, organized),
-    [filteredSessions, pinned, collapsed, botEntries, pinnedBots, organized],
+  const sessionList = useMemo(() => [...filteredSessions.values()], [filteredSessions])
+  const { rows, baseRows, previewRows } = useArrangedRows({ sessions: sessionList, pinned, collapsed, bots: botEntries, pinnedBots, organized })
+  const rowKeys = useMemo(() => new Set(rows.map(sidebarRowKey)), [rows])
+  const entering = useEnteringKeys(rowKeys)
+  const moveError = organizationErrorStore.use((current) => current)
+  const offsets = rowOffsets(rows, METRICS)
+  const listHeight = rows.length === 0 ? 0 : (offsets.at(-1) ?? 0) + METRICS.heightOf(rows[rows.length - 1] as SidebarRow)
+  const scroller = useRef<HTMLDivElement>(null)
+  const list = useRef<HTMLDivElement>(null)
+  const surface = useCallback(
+    () => (scroller.current === null || list.current === null ? null : { scroller: scroller.current, content: list.current, metrics: METRICS, baseRows, previewRows }),
+    [baseRows, previewRows],
   )
   const selectedRow = useMemo(() => {
     if (view === "bots" && shownGroup !== null) return groupKey(shownGroup.place, shownGroup.group)
@@ -568,7 +638,8 @@ function MobileDrawerContent({
   }, [rail])
 
   const content = (
-    <>
+    <DragSurfaceContext value={surface}>
+      <SidebarDragOverlay />
       <div className="flex min-h-13 shrink-0 items-center justify-between gap-2 px-4 py-2">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
           <MangoLogo className="size-6 shrink-0" />
@@ -616,6 +687,7 @@ function MobileDrawerContent({
       ) : (
         <div
           aria-labelledby={sidebarTabId("agents")}
+          ref={scroller}
           className="mobile-scroll min-h-0 flex-1 touch-pan-y overflow-y-auto px-2 pb-3"
           id={sidebarPanelId("agents")}
           role="tabpanel"
@@ -699,62 +771,73 @@ function MobileDrawerContent({
                       : "No machines configured."}
               </p>
             ) : (
-              rows.map((row) =>
-                row.kind === "section" ? (
-                  <div
-                    key={`section:${row.section}`}
-                    className="mt-2.5 mb-1 flex items-center gap-2 px-2.5 text-body-2-regular text-text-tertiary first:mt-0.5"
-                  >
-                    <span>{row.title}</span>
-                    <span className="tabular-nums text-text-tertiary">{row.count}</span>
-                  </div>
-                ) : row.kind === "folder" ? (
-                  <DrawerFolderRow
-                    key={row.rowKey}
-                    collapsed={row.collapsed}
-                    count={row.count}
-                    entry={row.entry}
-                    indicator={row.indicator}
-                    rowKey={row.rowKey}
-                    onClose={afterPick}
-                  />
-                ) : row.kind === "group" ? (
-                  <DrawerGroupRow key={row.rowKey} entry={row.entry} guides={row.guides} selected={selectedRow === row.rowKey} onClose={afterPick} />
-                ) : row.kind === "bot" ? (
-                  <DrawerBotRow
-                    key={row.rowKey}
-                    collapsed={row.collapsed}
-                    entry={row.entry}
-                    guides={row.guides}
-                    hasWorkers={row.hasChildren}
-                    pinned={pinnedBots.includes(row.entry.key)}
-                    selected={selectedRow === row.rowKey}
-                    workers={row.workerKeys.flatMap((workerKey) => {
-                      const worker = filteredSessions.get(workerKey)
-                      return worker ? [worker.session] : []
-                    })}
-                    onClose={afterPick}
-                    onToggleCollapse={() => {
-                      toggleCollapsed(row.rowKey)
-                    }}
-                  />
-                ) : (
-                  <DrawerSessionRow
-                    key={row.entry.key}
-                    collapsed={row.collapsed}
-                    entry={row.entry}
-                    guides={row.guides}
-                    hasChildren={row.hasChildren}
-                    now={now}
-                    selected={selectedRow === row.entry.key}
-                    unseen={row.entry.session.lastActivityMs > (seen[row.entry.key] ?? 0)}
-                    onSelect={(entry) => {
-                      onSelectSession(entry)
-                      afterPick()
-                    }}
-                  />
-                ),
-              )
+              <div ref={list} className="relative" style={{ height: listHeight }}>
+                <RowPresence keys={rowKeys}>
+                  {rows.map((row, index) => {
+                    const key = sidebarRowKey(row)
+                    return (
+                      <MotionRow key={key} height={METRICS.heightOf(row)} rowKey={key} y={offsets[index] ?? 0}>
+                        <div className={cx("h-full", entering.has(key) && "animate-row-enter")}>
+                          {row.kind === "section" ? (
+                            <div className="flex h-full items-end gap-2 px-2.5 pb-1 text-body-2-regular text-text-tertiary">
+                              <span>{row.title}</span>
+                              <span className="tabular-nums text-text-tertiary">{row.count}</span>
+                            </div>
+                          ) : row.kind === "folder" ? (
+                            <DrawerFolderRow
+                              collapsed={row.collapsed}
+                              count={row.count}
+                              entry={row.entry}
+                              indicator={row.indicator}
+                              rowKey={row.rowKey}
+                              onClose={afterPick}
+                            />
+                          ) : row.kind === "group" ? (
+                            <DrawerGroupRow container={row.container} entry={row.entry} guides={row.guides} selected={selectedRow === row.rowKey} onClose={afterPick} />
+                          ) : row.kind === "bot" ? (
+                            <DrawerBotRow
+                              collapsed={row.collapsed}
+                              container={row.container}
+                              entry={row.entry}
+                              guides={row.guides}
+                              hasWorkers={row.hasChildren}
+                              pinned={pinnedBots.includes(row.entry.key)}
+                              selected={selectedRow === row.rowKey}
+                              workers={row.workerKeys.flatMap((workerKey) => {
+                                const worker = filteredSessions.get(workerKey)
+                                return worker ? [worker.session] : []
+                              })}
+                              onClose={afterPick}
+                              onToggleCollapse={() => {
+                                toggleCollapsed(row.rowKey)
+                              }}
+                            />
+                          ) : (
+                            <DrawerSessionRow
+                              collapsed={row.collapsed}
+                              entry={row.entry}
+                              guides={row.guides}
+                              hasChildren={row.hasChildren}
+                              now={now}
+                              selected={selectedRow === row.entry.key}
+                              unseen={row.entry.session.lastActivityMs > (seen[row.entry.key] ?? 0)}
+                              onSelect={(entry) => {
+                                onSelectSession(entry)
+                                afterPick()
+                              }}
+                            />
+                          )}
+                        </div>
+                      </MotionRow>
+                    )
+                  })}
+                </RowPresence>
+              </div>
+            )}
+            {moveError === null ? null : (
+              <p className="px-2.5 py-1 text-caption-1-regular break-words text-text-destructive" role="alert">
+                {moveError}
+              </p>
             )}
             {noReadyProvider && botEntries.length === 0 && rows.length === 0 ? (
               <NoReadyProvider className="px-2.5 py-1.5" />
@@ -785,7 +868,7 @@ function MobileDrawerContent({
           }}
         />
       </nav>
-    </>
+    </DragSurfaceContext>
   )
 
   if (rail) {

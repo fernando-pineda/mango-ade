@@ -3,7 +3,7 @@ import * as v from "valibot"
 import { PLACE_ID_PATTERN, type PlaceId, type PlaceSnapshot } from "@/lib/ipc"
 import { createStore } from "@/lib/store"
 import { viewStore } from "@/state/view"
-import { prunePinnedBots } from "@/state/workspace"
+import { prunePinnedBots, pruneSidebarOrder } from "@/state/workspace"
 
 import { discardBotDraftFiles, pruneBotDraftFiles } from "./drafts"
 import {
@@ -305,11 +305,15 @@ function update(place: PlaceId, change: (previous: PlaceBots) => PlaceBots) {
   botsStore.set(new Map(botsStore.get()).set(place, changed))
 }
 
+const refreshes = new Map<PlaceId, number>()
+
 export async function refreshBots(place: PlaceId) {
+  const generation = (refreshes.get(place) ?? 0) + 1
+  refreshes.set(place, generation)
   try {
-    const previousState = botsStore.get().get(place)
-    const previous = previousState?.bots ?? []
     const [bots, organization] = await Promise.all([listBots(place), botOrganization(place)])
+    if (refreshes.get(place) !== generation) return
+    const previous = botsStore.get().get(place)?.bots ?? []
     for (const listed of bots) {
       const before = previous.find((candidate) => candidate.bot.id === listed.bot.id)
       if (before?.replying === true && !listed.replying) recordBotActivity(place, listed.bot.id, Date.now())
@@ -323,6 +327,7 @@ export async function refreshBots(place: PlaceId) {
     const liveIds = new Set(bots.map((listed) => listed.bot.id))
     prunePlaceBotTimestamps(place, liveIds)
     prunePinnedBots(place, liveIds)
+    pruneSidebarOrder(place, liveIds, new Set(organization.groups.map((listed) => listed.group.id)))
     pruneBotDraftFiles(place, liveIds)
     update(place, (state) => ({ ...state, bots, error: null }))
     updateOrganization(place, () => organization)
@@ -330,6 +335,7 @@ export async function refreshBots(place: PlaceId) {
     const loaded = botsLoadedStore.get()
     if (!loaded.has(place)) botsLoadedStore.set(new Set(loaded).add(place))
   } catch (failure) {
+    if (refreshes.get(place) !== generation) return
     const message = String(failure)
     if (botsStore.get().get(place)?.error !== message) {
       update(place, (state) => ({ ...state, error: message }))

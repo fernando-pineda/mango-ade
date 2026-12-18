@@ -109,6 +109,7 @@ describe("iOS push notifications", () => {
     workspaceStore.set({
       pinned: [],
       pinnedBots: [],
+      sidebarOrder: [],
       collapsed: [],
       seen: {},
       layouts: {},

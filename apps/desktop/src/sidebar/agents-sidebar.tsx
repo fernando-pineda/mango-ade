@@ -1,13 +1,13 @@
 import { RiFolderAddLine, RiGroupLine, RiRobot2Line } from "@remixicon/react"
 import { useVirtualizer } from "@tanstack/react-virtual"
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react"
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import * as v from "valibot"
 
 import { NoReadyProvider } from "@/bots/bot-dialog"
 import { BotRow, useBotEntries, useBotsRefresh } from "@/bots/bot-row"
 import { folderEditorStore, groupEditorStore, useOrganized } from "@/bots/organization"
-import { organizationErrorStore, useRootDropActive } from "@/bots/organization-drag"
-import { FolderRow, GroupRow, OrganizationDragPill } from "@/bots/organization-rows"
+import { DragSurfaceContext, organizationErrorStore, useArrangedRows, type RowMetrics } from "@/bots/organization-drag"
+import { FolderRow, GroupRow, MotionRow, RowPresence, SidebarDragOverlay, useEnteringKeys } from "@/bots/organization-rows"
 import { botEditorStore, botKey, botsStore, groupKey, loadProviders, shownBotStore, shownGroupStore, usableProviders } from "@/bots/store"
 import { MangoLogo } from "@/components/brand/mango-logo"
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/base/context-menu/context-menu"
@@ -25,7 +25,7 @@ import { toggleView, viewStore } from "@/state/view"
 import { openSession, openTab, placeSession, toggleCollapsed, togglePin, workspaceStore } from "@/state/workspace"
 
 import { RenameField } from "./rename-field"
-import { botRowKey, SECTION_HEIGHT, selectedRowKey, sidebarRowKey, sidebarRows } from "./rows"
+import { botRowKey, SECTION_HEIGHT, selectedRowKey, sidebarRowKey, type SidebarRow } from "./rows"
 import { SectionHeader } from "./section-header"
 import { SidebarTabs, sidebarPanelId, sidebarTab, sidebarTabId } from "./sidebar-tabs"
 import { ROW_GAP, ROW_HEIGHT, SessionRow } from "./session-row"
@@ -38,6 +38,11 @@ const DesignSidebar = lazy(() => import("@/design/design-sidebar"))
 const edgeSchema = v.picklist(["left", "right", "up", "down"])
 
 const DRAG_THRESHOLD_PX = 4
+
+const METRICS: RowMetrics = {
+  heightOf: (row: SidebarRow) => (row.kind === "section" ? SECTION_HEIGHT : ROW_HEIGHT),
+  gap: ROW_GAP,
+}
 
 function startRowGesture(event: React.PointerEvent, entry: SessionEntry) {
   if (event.button !== 0) return
@@ -152,10 +157,8 @@ function AgentsPanel() {
   const organized = useOrganized(botEntries)
   const connected = useMemo(() => places.filter(isConnected), [places])
   useBotsRefresh(connected.map((snapshot) => snapshot.place))
-  const rows = useMemo(
-    () => sidebarRows(sessions.values(), pinned, collapsed, botEntries, pinnedBots, organized),
-    [sessions, pinned, collapsed, botEntries, pinnedBots, organized],
-  )
+  const sessionList = useMemo(() => [...sessions.values()], [sessions])
+  const { rows, baseRows, previewRows } = useArrangedRows({ sessions: sessionList, pinned, collapsed, bots: botEntries, pinnedBots, organized })
   const shownBot = shownBotStore.use((current) => current)
   const shownGroup = shownGroupStore.use((current) => current)
   const botsShown = viewStore.use((current) => current === "bots")
@@ -171,17 +174,20 @@ function AgentsPanel() {
     [rows, sessions, focusedAgent, botEntries, selectedBotRow],
   )
   const rowKeys = useMemo(() => new Set(rows.map(sidebarRowKey)), [rows])
-  const [shownKeys, setShownKeys] = useState(rowKeys)
-  const [entering, setEntering] = useState<ReadonlySet<string>>(new Set())
-  if (shownKeys !== rowKeys) {
-    setEntering(new Set([...rowKeys].filter((key) => !shownKeys.has(key))))
-    setShownKeys(rowKeys)
-  }
+  const entering = useEnteringKeys(rowKeys)
   const scroller = useRef<HTMLDivElement>(null)
+  const content = useRef<HTMLDivElement>(null)
+  const surface = useCallback(
+    () => (scroller.current === null || content.current === null ? null : { scroller: scroller.current, content: content.current, metrics: METRICS, baseRows, previewRows }),
+    [baseRows, previewRows],
+  )
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scroller.current,
-    estimateSize: (index) => (rows[index]?.kind === "section" ? SECTION_HEIGHT : ROW_HEIGHT),
+    estimateSize: (index) => {
+      const row = rows[index]
+      return row === undefined ? ROW_HEIGHT : METRICS.heightOf(row)
+    },
     gap: ROW_GAP,
     overscan: 8,
   })
@@ -198,7 +204,6 @@ function AgentsPanel() {
       if (botsStore.get().get(place)?.providers == null) void loadProviders(place)
     }
   }, [noBots, connectedKey])
-  const rootDropActive = useRootDropActive()
   const moveError = organizationErrorStore.use((current) => current)
   const providerLists = connected.map((snapshot) => botsByPlace.get(snapshot.place)?.providers)
   const noReadyProvider =
@@ -206,8 +211,9 @@ function AgentsPanel() {
     providerLists.every((providers) => providers != null && usableProviders(providers).length === 0)
 
   return (
+    <DragSurfaceContext value={surface}>
       <div className="flex min-h-0 flex-1 flex-col">
-        <OrganizationDragPill />
+        <SidebarDragOverlay />
         <SectionHeader
           addLabel="New session"
           extra={
@@ -245,10 +251,8 @@ function AgentsPanel() {
         />
         <div
           ref={scroller}
-          className={cx("min-h-0 flex-1 overflow-y-auto px-[7px] pb-1 transition-colors duration-100", rootDropActive && "bg-background-tertiary-default/60")}
+          className="min-h-0 flex-1 overflow-y-auto px-[7px] pb-1"
           data-agents-list=""
-          data-drop-active={rootDropActive ? "true" : undefined}
-          data-drop-root=""
         >
           {rows.length === 0 ? (
             noReadyProvider ? (
@@ -257,123 +261,122 @@ function AgentsPanel() {
               <p className="px-2 py-3 text-body-2-regular text-text-secondary">No agents yet.</p>
             )
           ) : null}
-          <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
-            {virtualizer.getVirtualItems().map((item) => {
-              const row = rows[item.index]
-              if (!row) return null
-              const key = sidebarRowKey(row)
-              return (
-                <div
-                  key={key}
-                  className="absolute inset-x-0 top-0 transition-transform duration-150 ease-out motion-reduce:transition-none"
-                  style={{ height: item.size, transform: `translateY(${String(item.start)}px)` }}
-                >
-                  {row.kind === "section" ? (
-                    <div
-                      className="flex h-full items-end gap-1.5 px-2 pb-1 text-caption-1-medium text-text-secondary"
-                      data-section={row.section}
-                    >
-                      <span>{row.title}</span>
-                      <span className="text-text-tertiary tabular-nums">{row.count}</span>
-                    </div>
-                  ) : row.kind === "folder" ? (
-                    <FolderRow
-                      collapsed={row.collapsed}
-                      count={row.count}
-                      entering={entering.has(key)}
-                      entry={row.entry}
-                      indicator={row.indicator}
-                      rowKey={row.rowKey}
-                      selected={selected === row.rowKey}
-                    />
-                  ) : row.kind === "group" ? (
-                    <GroupRow entering={entering.has(key)} entry={row.entry} guides={row.guides} selected={selected === row.rowKey} />
-                  ) : row.kind === "bot" ? (
-                    <BotRow
-                      collapsed={row.collapsed}
-                      entering={entering.has(key)}
-                      entry={row.entry}
-                      guides={row.guides}
-                      hasWorkers={row.hasChildren}
-                      pinned={pinnedBots.includes(row.entry.key)}
-                      selected={selected === row.rowKey}
-                      workers={row.workerKeys.flatMap((workerKey) => {
-                        const worker = sessions.get(workerKey)
-                        return worker ? [worker.session] : []
-                      })}
-                      onToggleCollapse={() => {
-                        toggleCollapsed(row.rowKey)
-                      }}
-                    />
-                  ) : (
-                    <ContextMenu>
-                      <ContextMenuTrigger className="h-full">
-                        <SessionRow
-                          collapsed={row.collapsed}
-                          editor={
-                            renaming === row.entry.key ? (
-                              <RenameField
-                                ref={renameInput}
-                                entry={row.entry}
-                                onDone={() => {
-                                  setRenaming(null)
-                                }}
-                              />
-                            ) : null
-                          }
-                          entering={entering.has(key)}
-                          entry={row.entry}
-                          guides={row.guides}
-                          hasChildren={row.hasChildren}
-                          mobileViewing={row.mobileViewing}
-                          now={now}
-                          selected={selected === row.entry.key}
-                          unseen={row.entry.session.lastActivityMs > (seen[row.entry.key] ?? 0)}
-                          onPointerDown={(event) => {
-                            startRowGesture(event, row.entry)
-                          }}
-                        />
-                      </ContextMenuTrigger>
-                      <ContextMenuContent finalFocus={() => renameInput.current ?? true}>
-                        <ContextMenuItem
-                          onClick={() => {
-                            setRenaming(row.entry.key)
-                          }}
-                        >
-                          Rename
-                        </ContextMenuItem>
-                        {row.depth === 0 ? (
+          <div ref={content} className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+            <RowPresence keys={rowKeys}>
+              {virtualizer.getVirtualItems().map((item) => {
+                const row = rows[item.index]
+                if (!row) return null
+                const key = sidebarRowKey(row)
+                return (
+                  <MotionRow key={key} height={item.size} rowKey={key} y={item.start}>
+                    {row.kind === "section" ? (
+                      <div
+                        className="flex h-full items-end gap-1.5 px-2 pb-1 text-caption-1-medium text-text-secondary"
+                        data-section={row.section}
+                      >
+                        <span>{row.title}</span>
+                        <span className="text-text-tertiary tabular-nums">{row.count}</span>
+                      </div>
+                    ) : row.kind === "folder" ? (
+                      <FolderRow
+                        collapsed={row.collapsed}
+                        count={row.count}
+                        entering={entering.has(key)}
+                        entry={row.entry}
+                        indicator={row.indicator}
+                        rowKey={row.rowKey}
+                        selected={selected === row.rowKey}
+                      />
+                    ) : row.kind === "group" ? (
+                      <GroupRow container={row.container} entering={entering.has(key)} entry={row.entry} guides={row.guides} selected={selected === row.rowKey} />
+                    ) : row.kind === "bot" ? (
+                      <BotRow
+                        collapsed={row.collapsed}
+                        container={row.container}
+                        entering={entering.has(key)}
+                        entry={row.entry}
+                        guides={row.guides}
+                        hasWorkers={row.hasChildren}
+                        pinned={pinnedBots.includes(row.entry.key)}
+                        selected={selected === row.rowKey}
+                        workers={row.workerKeys.flatMap((workerKey) => {
+                          const worker = sessions.get(workerKey)
+                          return worker ? [worker.session] : []
+                        })}
+                        onToggleCollapse={() => {
+                          toggleCollapsed(row.rowKey)
+                        }}
+                      />
+                    ) : (
+                      <ContextMenu>
+                        <ContextMenuTrigger className="h-full">
+                          <SessionRow
+                            collapsed={row.collapsed}
+                            editor={
+                              renaming === row.entry.key ? (
+                                <RenameField
+                                  ref={renameInput}
+                                  entry={row.entry}
+                                  onDone={() => {
+                                    setRenaming(null)
+                                  }}
+                                />
+                              ) : null
+                            }
+                            entering={entering.has(key)}
+                            entry={row.entry}
+                            guides={row.guides}
+                            hasChildren={row.hasChildren}
+                            mobileViewing={row.mobileViewing}
+                            now={now}
+                            selected={selected === row.entry.key}
+                            unseen={row.entry.session.lastActivityMs > (seen[row.entry.key] ?? 0)}
+                            onPointerDown={(event) => {
+                              startRowGesture(event, row.entry)
+                            }}
+                          />
+                        </ContextMenuTrigger>
+                        <ContextMenuContent finalFocus={() => renameInput.current ?? true}>
                           <ContextMenuItem
                             onClick={() => {
-                              togglePin(row.entry.key)
+                              setRenaming(row.entry.key)
                             }}
                           >
-                            {pinned.has(row.entry.key) ? "Unpin" : "Pin"}
+                            Rename
                           </ContextMenuItem>
-                        ) : null}
-                        {hasDisplay(row.entry.key) ? (
+                          {row.depth === 0 ? (
+                            <ContextMenuItem
+                              onClick={() => {
+                                togglePin(row.entry.key)
+                              }}
+                            >
+                              {pinned.has(row.entry.key) ? "Unpin" : "Pin"}
+                            </ContextMenuItem>
+                          ) : null}
+                          {hasDisplay(row.entry.key) ? (
+                            <ContextMenuItem
+                              onClick={() => {
+                                openTab(row.entry.agentKey, { kind: "browser", session: row.entry.key })
+                              }}
+                            >
+                              Open browser
+                            </ContextMenuItem>
+                          ) : null}
                           <ContextMenuItem
+                            variant="destructive"
                             onClick={() => {
-                              openTab(row.entry.agentKey, { kind: "browser", session: row.entry.key })
+                              requestClose(row.entry.key)
                             }}
                           >
-                            Open browser
+                            {row.hasChildren ? "Close with its sessions" : "Close"}
                           </ContextMenuItem>
-                        ) : null}
-                        <ContextMenuItem
-                          variant="destructive"
-                          onClick={() => {
-                            requestClose(row.entry.key)
-                          }}
-                        >
-                          {row.hasChildren ? "Close with its sessions" : "Close"}
-                        </ContextMenuItem>
-                      </ContextMenuContent>
-                    </ContextMenu>
-                  )}
-                </div>
-              )
-            })}
+                        </ContextMenuContent>
+                      </ContextMenu>
+                    )}
+                  </MotionRow>
+                )
+              })}
+            </RowPresence>
           </div>
           {moveError === null ? null : (
             <p className="px-2 py-1 text-caption-1-regular break-words text-text-destructive" role="alert">
@@ -387,5 +390,6 @@ function AgentsPanel() {
           ))}
         </div>
       </div>
+    </DragSurfaceContext>
   )
 }

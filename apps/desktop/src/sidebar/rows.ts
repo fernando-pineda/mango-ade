@@ -25,21 +25,31 @@ export type BotEntry = {
   unseen: boolean
 }
 
+export const PINNED = "pinned"
+
+export const ROOT = "root"
+
 export type BotSidebarRow = {
   kind: "bot"
   entry: BotEntry
   rowKey: string
+  container: string
   guides: readonly boolean[]
   hasChildren: boolean
   collapsed: boolean
   workerKeys: readonly SessionKey[]
 }
 
-export type FolderEntry = {
-  key: string
+export type PlacedFolder = {
   place: PlaceId
   placeLabel: string
   folder: Folder
+}
+
+export type FolderEntry = {
+  key: string
+  name: string
+  folders: readonly PlacedFolder[]
 }
 
 export type GroupEntry = {
@@ -52,8 +62,13 @@ export type GroupEntry = {
 }
 
 export type Organized = {
-  folders: readonly FolderEntry[]
+  folders: readonly PlacedFolder[]
   groups: readonly GroupEntry[]
+}
+
+export type SidebarLayout = {
+  order?: readonly string[]
+  placement?: ReadonlyMap<string, string | null>
 }
 
 export type FolderSidebarRow = {
@@ -70,12 +85,14 @@ export type GroupSidebarRow = {
   kind: "group"
   entry: GroupEntry
   rowKey: string
+  container: string
   guides: readonly boolean[]
 }
 
 export type SessionSidebarRow = {
   kind: "session"
   entry: SessionEntry
+  pinned: boolean
   depth: number
   guides: readonly boolean[]
   hasChildren: boolean
@@ -91,9 +108,22 @@ export function botRowKey(entry: Pick<BotEntry, "key"> | string): string {
   return `bot:${typeof entry === "string" ? entry : entry.key}`
 }
 
-export function folderRowKey(place: PlaceId, folder: number): string {
-  return `folder:${place}:${String(folder)}`
+export function folderRowKey(name: string): string {
+  return `folder:${name.trim().toLocaleLowerCase()}`
 }
+
+export function folderPlaceLabel(entry: FolderEntry): string {
+  return [...new Set(entry.folders.map((placed) => placed.placeLabel))].join(" · ")
+}
+
+function ranked<T>(items: readonly T[], keyOf: (item: T) => string, rank: ReadonlyMap<string, number>): T[] {
+  return items
+    .map((item, index) => ({ item, index, rank: rank.get(keyOf(item)) ?? Number.POSITIVE_INFINITY }))
+    .sort((a, b) => (a.rank === b.rank ? a.index - b.index : a.rank - b.rank))
+    .map(({ item }) => item)
+}
+
+type Item = { kind: "bot"; entry: BotEntry; rowKey: string } | { kind: "group"; entry: GroupEntry; rowKey: string }
 
 export function sidebarRowKey(row: SidebarRow): string {
   if (row.kind === "section") return row.section
@@ -217,6 +247,7 @@ export function sidebarRows(
   bots: readonly BotEntry[] = [],
   pinnedBots: readonly string[] = [],
   organized: Organized = NOTHING_ORGANIZED,
+  layout: SidebarLayout = {},
 ): SidebarRow[] {
   const groups = groupSessions(sessions, bots)
   const tree = sessionTree(groups)
@@ -233,37 +264,42 @@ export function sidebarRows(
 
   const pinnedBotSet = new Set(pinnedBots)
   const pinnedBotsInOrder = pinnedBotEntries(bots, pinnedBots)
-  const folders = new Map(
-    organized.folders.map((folder) => [folderRowKey(folder.place, folder.folder.id), { folder, bots: [] as BotEntry[], groups: [] as GroupEntry[] }]),
-  )
-  const folderOf = (place: PlaceId, folder: number | null | undefined) =>
-    folder == null ? undefined : folders.get(folderRowKey(place, folder))
-  const rootGroups: GroupEntry[] = []
-  for (const group of organized.groups) {
-    const folder = folderOf(group.place, group.listed.group.folder)
-    if (folder) folder.groups.push(group)
-    else rootGroups.push(group)
+  const rank = new Map((layout.order ?? []).map((key, index) => [key, index]))
+  const folders = new Map<string, { entry: { key: string; name: string; folders: PlacedFolder[] }; items: Item[] }>()
+  const folderKeyOf = new Map<string, string>()
+  for (const placed of organized.folders) {
+    const key = folderRowKey(placed.folder.name)
+    folderKeyOf.set(`${placed.place}:${String(placed.folder.id)}`, key)
+    const known = folders.get(key)
+    if (known) known.entry.folders.push(placed)
+    else folders.set(key, { entry: { key, name: placed.folder.name, folders: [placed] }, items: [] })
   }
-  const rootBots: BotEntry[] = []
+  const containerOf = (rowKey: string, place: PlaceId, folder: number | null | undefined): string => {
+    const placed = layout.placement?.has(rowKey) ? layout.placement.get(rowKey) : folder == null ? null : folderKeyOf.get(`${place}:${String(folder)}`)
+    return placed != null && folders.has(placed) ? placed : ROOT
+  }
+  const rootItems: Item[] = []
+  const place = (item: Item, folder: number | null | undefined) => {
+    const container = containerOf(item.rowKey, item.entry.place, folder)
+    if (container === ROOT) rootItems.push(item)
+    else folders.get(container)?.items.push(item)
+  }
+  for (const group of organized.groups) place({ kind: "group", entry: group, rowKey: group.key }, group.listed.group.folder)
   for (const entry of bots) {
     if (pinnedBotSet.has(entry.key)) continue
-    const folder = folderOf(entry.place, entry.listed.folder)
-    if (folder) {
-      folder.bots.push(entry)
-      continue
-    }
-    rootBots.push(entry)
+    place({ kind: "bot", entry, rowKey: botRowKey(entry) }, entry.listed.folder)
   }
   const pinnedSessions = tree.roots.filter((agent) => pinned.has(agent.key))
   const rootSessions = tree.roots.filter((agent) => !pinned.has(agent.key))
 
   const rows: SidebarRow[] = []
-  const addTree = (entry: SessionEntry, guides: readonly boolean[]) => {
+  const addTree = (entry: SessionEntry, guides: readonly boolean[], inPinned = false) => {
     const nested = tree.children.get(entry.key) ?? []
     const isCollapsed = collapsed.has(entry.key)
     rows.push({
       kind: "session",
       entry,
+      pinned: inPinned,
       depth: guides.length,
       guides,
       hasChildren: nested.length > 0,
@@ -272,10 +308,10 @@ export function sidebarRows(
     })
     if (isCollapsed) return
     nested.forEach((child, index) => {
-      addTree(child, [...guides, index < nested.length - 1])
+      addTree(child, [...guides, index < nested.length - 1], inPinned)
     })
   }
-  const addBot = (entry: BotEntry, guides: readonly boolean[] = []) => {
+  const addBot = (entry: BotEntry, container: string, guides: readonly boolean[] = []) => {
     const workers = groups.workers.get(entry.key) ?? []
     const rowKey = botRowKey(entry)
     const isCollapsed = collapsed.has(rowKey)
@@ -283,6 +319,7 @@ export function sidebarRows(
       kind: "bot",
       entry,
       rowKey,
+      container,
       guides,
       hasChildren: workers.length > 0,
       collapsed: isCollapsed,
@@ -293,8 +330,9 @@ export function sidebarRows(
       addTree(worker, [...guides, index < workers.length - 1])
     })
   }
-  const addGroup = (entry: GroupEntry, guides: readonly boolean[]) => {
-    rows.push({ kind: "group", entry, rowKey: entry.key, guides })
+  const addItem = (item: Item, container: string, guides: readonly boolean[]) => {
+    if (item.kind === "bot") addBot(item.entry, container, guides)
+    else rows.push({ kind: "group", entry: item.entry, rowKey: item.rowKey, container, guides })
   }
 
   if (pinnedBotsInOrder.length + pinnedSessions.length > 0) {
@@ -304,37 +342,25 @@ export function sidebarRows(
       title: "Pinned",
       count: pinnedBotsInOrder.length + pinnedSessions.length,
     })
-    for (const entry of pinnedBotsInOrder) addBot(entry)
-    for (const agent of pinnedSessions) addTree(agent, [])
+    for (const entry of pinnedBotsInOrder) addBot(entry, PINNED)
+    for (const agent of pinnedSessions) addTree(agent, [], true)
   }
-  if (folders.size > 0) {
-    for (const [rowKey, { folder, bots: folderBots, groups: folderGroups }] of folders) {
-      const isCollapsed = collapsed.has(rowKey)
-      const indicator = folderIndicator([
-        ...folderBots.map((entry) => botRollupIndicator(entry, (groups.workers.get(entry.key) ?? []).map((worker) => worker.session))),
-        ...folderGroups.map(groupIndicator),
-      ])
-      rows.push({
-        kind: "folder",
-        entry: folder,
-        rowKey,
-        collapsed: isCollapsed,
-        count: folderBots.length + folderGroups.length,
-        indicator,
-        childRows: [...folderGroups.map((entry) => entry.key), ...folderBots.map(botRowKey)],
-      })
-      if (isCollapsed) continue
-      const total = folderGroups.length + folderBots.length
-      folderGroups.forEach((entry, index) => {
-        addGroup(entry, [index < total - 1])
-      })
-      folderBots.forEach((entry, index) => {
-        addBot(entry, [folderGroups.length + index < total - 1])
-      })
-    }
+  for (const { entry: folder, items: unordered } of ranked([...folders.values()], (folder) => folder.entry.key, rank)) {
+    const rowKey = folder.key
+    const items = ranked(unordered, (item) => item.rowKey, rank)
+    const isCollapsed = collapsed.has(rowKey)
+    const indicator = folderIndicator(
+      items.map((item) =>
+        item.kind === "group" ? groupIndicator(item.entry) : botRollupIndicator(item.entry, (groups.workers.get(item.entry.key) ?? []).map((worker) => worker.session)),
+      ),
+    )
+    rows.push({ kind: "folder", entry: folder, rowKey, collapsed: isCollapsed, count: items.length, indicator, childRows: items.map((item) => item.rowKey) })
+    if (isCollapsed) continue
+    items.forEach((item, index) => {
+      addItem(item, rowKey, [index < items.length - 1])
+    })
   }
-  for (const entry of rootGroups) addGroup(entry, [])
-  for (const entry of rootBots) addBot(entry)
+  for (const item of ranked(rootItems, (candidate) => candidate.rowKey, rank)) addItem(item, ROOT, [])
   for (const agent of rootSessions) addTree(agent, [])
   return rows
 }
