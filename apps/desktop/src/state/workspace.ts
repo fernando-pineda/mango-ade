@@ -39,6 +39,7 @@ export type AgentLayout = { layout: Layout; focused: string; zoomed: string | nu
 type Workspace = {
   pinned: readonly SessionKey[]
   pinnedBots: readonly string[]
+  sidebarOrder: readonly string[]
   collapsed: readonly SessionKey[]
   seen: Readonly<Record<SessionKey, number>>
   layouts: Readonly<Record<SessionKey, AgentLayout>>
@@ -63,6 +64,7 @@ const layoutSchema: v.GenericSchema<Layout> = v.variant("kind", [
 const workspaceSchema = v.object({
   pinned: v.array(v.string()),
   pinnedBots: v.optional(v.array(v.string()), []),
+  sidebarOrder: v.optional(v.array(v.string()), []),
   collapsed: v.array(v.string()),
   seen: v.record(v.string(), v.number()),
   layouts: v.record(
@@ -73,7 +75,7 @@ const workspaceSchema = v.object({
   active: v.nullable(v.string()),
 })
 
-const EMPTY: Workspace = { pinned: [], pinnedBots: [], collapsed: [], seen: {}, layouts: {}, tabs: {}, active: null }
+const EMPTY: Workspace = { pinned: [], pinnedBots: [], sidebarOrder: [], collapsed: [], seen: {}, layouts: {}, tabs: {}, active: null }
 
 export const workspaceStore = createStore<Workspace>(loadStored(STORAGE_KEY, workspaceSchema, EMPTY), (next) => {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
@@ -118,8 +120,49 @@ export function prunePinnedBots(place: PlaceId, liveBotIds: ReadonlySet<number>)
   workspaceStore.set({ ...workspace, pinnedBots })
 }
 
+export function unpinBot(place: PlaceId, botId: number) {
+  const key = `${place}:${String(botId)}`
+  if (current().pinnedBots.includes(key)) togglePinBot(place, botId)
+}
+
+export function setSidebarLayout(sidebarOrder: readonly string[], pinnedBots: readonly string[]) {
+  workspaceStore.set({ ...current(), sidebarOrder, pinnedBots })
+}
+
+function liveKey(key: string, prefix: string, live: ReadonlySet<number>): boolean {
+  if (!key.startsWith(prefix)) return true
+  const id = Number(key.slice(prefix.length))
+  return Number.isInteger(id) && live.has(id)
+}
+
+export function pruneSidebarOrder(place: PlaceId, liveBotIds: ReadonlySet<number>, liveGroupIds: ReadonlySet<number>) {
+  const workspace = current()
+  const sidebarOrder = workspace.sidebarOrder.filter((key) => liveKey(key, `bot:${place}:`, liveBotIds) && liveKey(key, `group:${place}:`, liveGroupIds))
+  if (sidebarOrder.length === workspace.sidebarOrder.length) return
+  workspaceStore.set({ ...workspace, sidebarOrder })
+}
+
+export function renameSidebarKey(from: string, to: string) {
+  const workspace = current()
+  const rename = (keys: readonly string[]) => [...new Set(keys.map((key) => (key === from ? to : key)))]
+  workspaceStore.set({ ...workspace, sidebarOrder: rename(workspace.sidebarOrder), collapsed: rename(workspace.collapsed) })
+}
+
+export function forgetSidebarKey(key: string) {
+  const workspace = current()
+  workspaceStore.set({
+    ...workspace,
+    sidebarOrder: workspace.sidebarOrder.filter((known) => known !== key),
+    collapsed: workspace.collapsed.filter((known) => known !== key),
+  })
+}
+
 export function toggleCollapsed(key: SessionKey) {
   workspaceStore.set({ ...current(), collapsed: toggled(current().collapsed, key) })
+}
+
+export function expandRow(key: string) {
+  if (current().collapsed.includes(key)) toggleCollapsed(key)
 }
 
 export function markSeen(key: SessionKey, lastActivityMs: number) {

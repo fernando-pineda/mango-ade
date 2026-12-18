@@ -3,28 +3,31 @@ import { useMemo } from "react"
 import type { PlaceId, PlaceSnapshot } from "@/lib/ipc"
 import { isConnected } from "@/lib/place-status"
 import { createStore } from "@/lib/store"
-import type { BotEntry, FolderEntry, GroupEntry, Organized } from "@/sidebar/rows"
+import { folderRowKey, type BotEntry, type FolderEntry, type GroupEntry, type Organized, type PlacedFolder } from "@/sidebar/rows"
 import { placesStore } from "@/state/places"
 import { viewStore } from "@/state/view"
+import { forgetSidebarKey, renameSidebarKey, unpinBot } from "@/state/workspace"
 
 import { forgetGroupChat } from "./group-chat-store"
-import { deleteBotFolder, deleteBotGroup, moveBotGroupToFolder, moveBotToFolder, type Folder, type Group, type Organization } from "./ipc"
+import { createBotFolder, deleteBotFolder, deleteBotGroup, moveBotGroupToFolder, moveBotToFolder, renameBotFolder, type Group, type Organization } from "./ipc"
 import {
   botActivityStore,
   botKey,
+  botsStore,
   botSeenStore,
   deleteTimestampKey,
   groupKey,
   isUnseen,
+  organizationOf,
   organizationStore,
   refreshBots,
   shownGroupStore,
   type ShownGroup,
 } from "./store"
 
-export type FolderEditor = { place: PlaceId | null; folder: Folder | null }
+export type FolderEditor = { place: PlaceId | null; folder: FolderEntry | null }
 
-export type FolderDeletion = { place: PlaceId; folder: Folder }
+export type FolderDeletion = FolderEntry
 
 export type MoveTarget = { kind: "bot" | "group"; id: number; name: string; folder: number | null }
 
@@ -56,13 +59,13 @@ export function collectOrganized(
 ): Organized {
   const visible = includeDisconnected ? places : places.filter(isConnected)
   const byKey = new Map(bots.map((entry) => [entry.key, entry]))
-  const folders: FolderEntry[] = []
+  const folders: PlacedFolder[] = []
   const groups: GroupEntry[] = []
   for (const snapshot of visible) {
     const organization = byPlace.get(snapshot.place)
     if (organization === undefined) continue
     for (const folder of organization.folders) {
-      folders.push({ key: `${snapshot.place}:${String(folder.id)}`, place: snapshot.place, placeLabel: snapshot.label, folder })
+      folders.push({ place: snapshot.place, placeLabel: snapshot.label, folder })
     }
     for (const listed of organization.groups) {
       const key = groupKey(snapshot.place, listed.group.id)
@@ -94,15 +97,60 @@ export function useOrganized(bots: readonly BotEntry[], places?: readonly PlaceS
   )
 }
 
-export async function moveToFolder(place: PlaceId, target: MoveTarget, folder: number | null): Promise<void> {
+const creating = new Map<string, Promise<number>>()
+
+function ensureFolder(place: PlaceId, name: string): Promise<number> {
+  const key = folderRowKey(name)
+  const existing = organizationOf(place).folders.find((folder) => folderRowKey(folder.name) === key)
+  if (existing !== undefined) return Promise.resolve(existing.id)
+  const slot = `${place}\n${key}`
+  const pending =
+    creating.get(slot) ??
+    createBotFolder(place, name.trim())
+      .then(async (folder) => {
+        await refreshBots(place)
+        return folder.id
+      })
+      .finally(() => {
+        creating.delete(slot)
+      })
+  creating.set(slot, pending)
+  return pending
+}
+
+function currentFolder(place: PlaceId, target: MoveTarget): number | null {
+  if (target.kind === "bot") return botsStore.get().get(place)?.bots.find((listed) => listed.bot.id === target.id)?.folder ?? null
+  return organizationOf(place).groups.find((listed) => listed.group.id === target.id)?.group.folder ?? null
+}
+
+export async function moveItem(place: PlaceId, target: MoveTarget, folderName: string | null): Promise<void> {
+  const folder = folderName === null ? null : await ensureFolder(place, folderName)
+  if (target.kind === "bot" && folder !== null) unpinBot(place, target.id)
+  if (folder === currentFolder(place, target)) return
   if (target.kind === "bot") await moveBotToFolder(place, target.id, folder)
   else await moveBotGroupToFolder(place, target.id, folder)
   await refreshBots(place)
 }
 
-export async function removeFolder(place: PlaceId, folder: number): Promise<void> {
-  await deleteBotFolder(place, folder)
-  await refreshBots(place)
+async function onEveryPlace(entry: FolderEntry, run: (placed: PlacedFolder) => Promise<unknown>): Promise<string[]> {
+  const results = await Promise.allSettled(entry.folders.map(run))
+  await Promise.all(entry.folders.map((placed) => refreshBots(placed.place)))
+  return entry.folders.flatMap((placed, index) => {
+    const result = results[index]
+    return result?.status === "rejected" ? [`${placed.placeLabel}: ${String(result.reason)}`] : []
+  })
+}
+
+export async function renameFolder(entry: FolderEntry, name: string): Promise<void> {
+  const failed = await onEveryPlace(entry, (placed) => renameBotFolder(placed.place, placed.folder.id, name.trim()))
+  if (failed.length < entry.folders.length) renameSidebarKey(entry.key, folderRowKey(name))
+  if (failed.length > 0) throw new Error(`Could not rename the folder on ${failed.join("; ")}`)
+}
+
+export async function removeFolder(entry: FolderEntry): Promise<void> {
+  const failed = await onEveryPlace(entry, (placed) => deleteBotFolder(placed.place, placed.folder.id))
+  if (failed.length > 0) throw new Error(`Could not delete the folder on ${failed.join("; ")}`)
+  forgetSidebarKey(entry.key)
 }
 
 export async function removeGroup(place: PlaceId, group: number): Promise<void> {

@@ -222,3 +222,46 @@ describe("browser tabs and browserOpened", () => {
     expect(workspace.workspaceStore.get().tabs["local:9"]).toBeUndefined()
   })
 })
+
+describe("workspace sidebar order", () => {
+  beforeEach(() => {
+    localStorage.removeItem(STORAGE_KEY)
+    vi.resetModules()
+  })
+
+  it("persists the custom order across a reload and loads older storage without it", async () => {
+    const first = await import("@/state/workspace")
+    expect(first.workspaceStore.get().sidebarOrder).toEqual([])
+    first.setSidebarLayout(["folder:ops", "bot:local:2", "group:local:5"], ["local:1"])
+    vi.resetModules()
+    const reloaded = await import("@/state/workspace")
+    expect(reloaded.workspaceStore.get().sidebarOrder).toEqual(["folder:ops", "bot:local:2", "group:local:5"])
+    expect(reloaded.workspaceStore.get().pinnedBots).toEqual(["local:1"])
+  })
+
+  it("prunes deleted agents and groups of one machine, renames and forgets folder keys", async () => {
+    const workspace = await import("@/state/workspace")
+    workspace.setSidebarLayout(["folder:ops", "bot:local:2", "bot:local:3", "group:local:5", "group:local:6", "bot:vps:2"], [])
+    workspace.workspaceStore.set({ ...workspace.workspaceStore.get(), collapsed: ["folder:ops"] })
+    workspace.pruneSidebarOrder("local", new Set([2]), new Set([6]))
+    expect(workspace.workspaceStore.get().sidebarOrder).toEqual(["folder:ops", "bot:local:2", "group:local:6", "bot:vps:2"])
+    workspace.renameSidebarKey("folder:ops", "folder:platform")
+    expect(workspace.workspaceStore.get().sidebarOrder[0]).toBe("folder:platform")
+    expect(workspace.workspaceStore.get().collapsed).toEqual(["folder:platform"])
+    workspace.forgetSidebarKey("folder:platform")
+    expect(workspace.workspaceStore.get().sidebarOrder).toEqual(["bot:local:2", "group:local:6", "bot:vps:2"])
+    expect(workspace.workspaceStore.get().collapsed).toEqual([])
+  })
+
+  it("unpins an agent only when it is pinned and expands only a collapsed row", async () => {
+    const workspace = await import("@/state/workspace")
+    workspace.setSidebarLayout([], ["local:1"])
+    workspace.unpinBot("local", 1)
+    workspace.unpinBot("local", 1)
+    expect(workspace.workspaceStore.get().pinnedBots).toEqual([])
+    workspace.workspaceStore.set({ ...workspace.workspaceStore.get(), collapsed: ["folder:ops"] })
+    workspace.expandRow("folder:ops")
+    workspace.expandRow("folder:ops")
+    expect(workspace.workspaceStore.get().collapsed).toEqual([])
+  })
+})

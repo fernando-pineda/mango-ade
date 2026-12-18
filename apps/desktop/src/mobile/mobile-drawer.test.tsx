@@ -184,18 +184,18 @@ describe("mobile drawer multi-host", () => {
     const html = renderToStaticMarkup(
       <MobileDrawer activeSessionKey={null} open places={[HOST]} sessions={new Map()} onClose={() => {}} onSelectSession={() => {}} />,
     )
-    const order = ['data-mobile-folder="host:3"', 'data-mobile-group="group:host:5"', 'data-mobile-bot="host:1"', 'data-mobile-group="group:host:6"'].map((marker) =>
+    const order = ['data-mobile-folder="folder:launch"', 'data-mobile-group="group:host:5"', 'data-mobile-bot="host:1"', 'data-mobile-group="group:host:6"'].map((marker) =>
       html.indexOf(marker),
     )
     expect(order.every((index) => index >= 0)).toBe(true)
     expect([...order].sort((left, right) => left - right)).toEqual(order)
     expect(html).toContain("War room")
     expect(html).toContain('aria-label="New group or folder"')
-    workspaceStore.set({ ...workspaceStore.get(), collapsed: ["folder:host:3"] })
+    workspaceStore.set({ ...workspaceStore.get(), collapsed: ["folder:launch"] })
     const collapsed = renderToStaticMarkup(
       <MobileDrawer activeSessionKey={null} open places={[HOST]} sessions={new Map()} onClose={() => {}} onSelectSession={() => {}} />,
     )
-    expect(collapsed).toContain('data-mobile-folder="host:3"')
+    expect(collapsed).toContain('data-mobile-folder="folder:launch"')
     expect(collapsed).not.toContain('data-mobile-bot="host:1"')
     expect(collapsed).not.toContain('data-mobile-group="group:host:5"')
     expect(collapsed).toContain('data-mobile-group="group:host:6"')

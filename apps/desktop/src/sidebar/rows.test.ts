@@ -9,6 +9,7 @@ import {
   botRollupSection,
   botRowKey,
   pinnedBotEntries,
+  folderPlaceLabel,
   folderRowKey,
   selectedRowKey,
   sidebarRows,
@@ -83,7 +84,7 @@ function labels(rows: ReturnType<typeof sidebarRows>): string[] {
   return rows.map((row) => {
     if (row.kind === "section") return `${row.title} ${String(row.count)}`
     if (row.kind === "bot") return `${"-".repeat(row.guides.length)}bot:${row.entry.listed.bot.spec.name}`
-    if (row.kind === "folder") return `folder:${row.entry.folder.name} ${String(row.count)}${row.collapsed ? " closed" : ""} ${row.indicator}`
+    if (row.kind === "folder") return `folder:${row.entry.name} ${String(row.count)}${row.collapsed ? " closed" : ""} ${row.indicator}`
     if (row.kind === "group") return `${"-".repeat(row.guides.length)}group:${row.entry.listed.group.spec.name}`
     return `${"-".repeat(row.depth)}${row.entry.session.name}`
   })
@@ -273,9 +274,9 @@ function groupEntry(id: number, name: string, folder: number | null, options: { 
   }
 }
 
-function organized(groups: GroupEntry[], folders: [number, string][] = [[7, "Ops"]]): Organized {
+function organized(groups: GroupEntry[], folders: [number, string][] = [[7, "Ops"]], place = "local"): Organized {
   return {
-    folders: folders.map(([id, name]) => ({ key: `local:${String(id)}`, place: "local", placeLabel: "local", folder: { id, name } })),
+    folders: folders.map(([id, name]) => ({ place, placeLabel: place, folder: { id, name } })),
     groups,
   }
 }
@@ -297,7 +298,7 @@ describe("sidebar folders and groups", () => {
   })
 
   it("collapses a folder, rolls up working and unseen states, and selects the folder for a hidden agent", () => {
-    const folder = folderRowKey("local", 7)
+    const folder = folderRowKey("Ops")
     const working = sidebarRows([], new Set(), new Set([folder]), [inFolder(botEntry(1, "Ada", "working"), 7)], [], organized([]))
     expect(labels(working)).toEqual(["folder:Ops 1 closed working"])
     expect(selectedRowKey(working, new Map(), undefined, { botRow: botRowKey("local:1") })).toBe(folder)
@@ -310,5 +311,55 @@ describe("sidebar folders and groups", () => {
   it("keeps a pinned agent in Pinned even when it sits in a folder and shows empty folders", () => {
     const rows = sidebarRows([], new Set(), new Set(), [inFolder(botEntry(1, "Ada", "idle"), 7)], ["local:1"], organized([], [[7, "Ops"], [8, "Empty"]]))
     expect(labels(rows)).toEqual(["Pinned 1", "bot:Ada", "folder:Ops 0 idle", "folder:Empty 0 idle"])
+  })
+})
+
+describe("sidebar folders across machines and custom order", () => {
+  const vps = (id: number, name: string, folder: number | null) => inFolder(botEntry(id, name, "idle", { place: "vps" }), folder)
+  const both = (groups: GroupEntry[] = []): Organized => ({
+    folders: [...organized([], [[7, "Ops"], [8, "Empty"]]).folders, ...organized([], [[3, " ops "]], "vps").folders],
+    groups,
+  })
+
+  it("unifies folders with the same name on different machines into one folder", () => {
+    const rows = sidebarRows([], new Set(), new Set(), [inFolder(botEntry(1, "Ada", "idle"), 7), vps(9, "Vee", 3)], [], both())
+    expect(labels(rows)).toEqual(["folder:Ops 2 idle", "-bot:Ada", "-bot:Vee", "folder:Empty 0 idle"])
+    const folder = rows[0]
+    if (folder?.kind !== "folder") throw new Error("expected a folder row")
+    expect(folder.rowKey).toBe("folder:ops")
+    expect(folder.entry.folders.map((placed) => `${placed.place}:${String(placed.folder.id)}`)).toEqual(["local:7", "vps:3"])
+    expect(folderPlaceLabel(folder.entry)).toBe("local · vps")
+    expect(rows.flatMap((row) => (row.kind === "bot" ? [row.container] : []))).toEqual(["folder:ops", "folder:ops"])
+  })
+
+  it("orders folders, root items and folder items by the saved order and appends unknown items in their natural order", () => {
+    const bots = [inFolder(botEntry(1, "Ada", "idle"), 7), inFolder(botEntry(2, "Bob", "idle"), 7), botEntry(3, "Cy", "idle"), botEntry(4, "Dee", "idle")]
+    const groups = [groupEntry(5, "Launch", null), groupEntry(6, "Ship", null)]
+    const order = ["folder:empty", "bot:local:2", "bot:local:4", "group:local:6", "bot:local:3"]
+    const rows = sidebarRows([], new Set(), new Set(), bots, [], { ...organized(groups, [[7, "Ops"], [8, "Empty"]]) }, { order })
+    expect(labels(rows)).toEqual(["folder:Empty 0 idle", "folder:Ops 2 idle", "-bot:Bob", "-bot:Ada", "bot:Dee", "group:Ship", "bot:Cy", "group:Launch"])
+    expect(rows.flatMap((row) => (row.kind === "bot" || row.kind === "group" ? [row.container] : []))).toEqual([
+      "folder:ops",
+      "folder:ops",
+      "root",
+      "root",
+      "root",
+      "root",
+    ])
+  })
+
+  it("places items by an override, into a folder from another machine or out to the root", () => {
+    const bots = [inFolder(botEntry(1, "Ada", "idle"), 7), vps(9, "Vee", null)]
+    const placement = new Map<string, string | null>([
+      ["bot:vps:9", "folder:ops"],
+      ["bot:local:1", null],
+    ])
+    const rows = sidebarRows([], new Set(), new Set(), bots, [], organized([]), { placement })
+    expect(labels(rows)).toEqual(["folder:Ops 1 idle", "-bot:Vee", "bot:Ada"])
+  })
+
+  it("keeps the pinned section in pin order with its own container", () => {
+    const rows = sidebarRows([], new Set(), new Set(), [botEntry(1, "Ada", "idle"), botEntry(2, "Bob", "idle")], ["local:2", "local:1"])
+    expect(rows.map((row) => (row.kind === "bot" ? `${row.container}:${row.entry.listed.bot.spec.name}` : row.kind))).toEqual(["section", "pinned:Bob", "pinned:Ada"])
   })
 })
