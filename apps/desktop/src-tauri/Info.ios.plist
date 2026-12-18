@@ -19,6 +19,8 @@
 	<false/>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Mango connects to your private Mango daemon over Tailscale.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Mango uses the microphone when you talk with your agents in Voice Mode.</string>
 	<key>NSUserActivityTypes</key>
 	<array>
 		<string>INSendMessageIntent</string>

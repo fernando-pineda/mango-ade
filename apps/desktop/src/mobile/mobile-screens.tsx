@@ -1,4 +1,4 @@
-import { RiAddLine, RiCpuLine, RiDashboard3Line, RiDownloadCloud2Line, RiLayoutMasonryLine, RiNotification3Line, RiPaletteLine, RiSearchLine, RiSparkling2Line, RiStackLine } from "@remixicon/react"
+import { RiAddLine, RiCpuLine, RiDashboard3Line, RiDownloadCloud2Line, RiLayoutMasonryLine, RiNotification3Line, RiPaletteLine, RiSearchLine, RiSparkling2Line, RiStackLine, RiVoiceprintLine } from "@remixicon/react"
 import { useMemo, useState } from "react"
 
 import { newBotWorker, newTerminal } from "@/actions"
@@ -33,6 +33,7 @@ import { ProvidersSection } from "@/settings/providers-section"
 import { SkillSection } from "@/settings/skill-section"
 import { UpdatesSection } from "@/settings/updates-section"
 import { UsageSection } from "@/settings/usage-section"
+import { VoiceSection } from "@/settings/voice-section"
 import { placesStore } from "@/state/places"
 import { checkForUpdates, updatesStore } from "@/state/updates"
 import { settingsSectionStore, viewStore, type SettingsSection } from "@/state/view"
@@ -402,7 +403,7 @@ export function MobileVaultScreen({ onOpenDrawer }: { onOpenDrawer: () => void }
   )
 }
 
-type MobileSettingsTab = "machines" | "skill" | "generative-ui" | "appearance" | "providers" | "notifications" | "updates" | "usage"
+type MobileSettingsTab = "machines" | "skill" | "generative-ui" | "appearance" | "providers" | "voice" | "notifications" | "updates" | "usage"
 
 const SETTINGS_TABS: readonly { id: MobileSettingsTab; label: string; icon: Icon }[] = [
   { id: "machines", label: "Machines", icon: RiCpuLine },
@@ -410,6 +411,7 @@ const SETTINGS_TABS: readonly { id: MobileSettingsTab; label: string; icon: Icon
   { id: "generative-ui", label: "Generative UI", icon: RiLayoutMasonryLine },
   { id: "appearance", label: "Appearance", icon: RiPaletteLine },
   { id: "providers", label: "Providers", icon: RiStackLine },
+  { id: "voice", label: "Voice", icon: RiVoiceprintLine },
   { id: "notifications", label: "Alerts", icon: RiNotification3Line },
   { id: "updates", label: "Updates", icon: RiDownloadCloud2Line },
   { id: "usage", label: "Usage", icon: RiDashboard3Line },
@@ -420,6 +422,7 @@ function mobileTabForSection(section: SettingsSection): MobileSettingsTab {
     case "appearance":
     case "generative-ui":
     case "providers":
+    case "voice":
     case "notifications":
     case "updates":
     case "usage":
@@ -497,6 +500,8 @@ export function MobileSettingsScreen({
             <AppearanceSection />
           ) : tab === "providers" ? (
             <ProvidersSection />
+          ) : tab === "voice" ? (
+            <VoiceSection />
           ) : tab === "notifications" ? (
             <NotificationsSection />
           ) : tab === "updates" ? (

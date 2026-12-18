@@ -9,6 +9,7 @@ import { chatAvatarState, ChatTranscript, QueuedMessages, useBotChat, useChatAct
 import { isChatBusy } from "@/bots/chat-store"
 import { useBotDraft, useBotDraftFiles } from "@/bots/drafts"
 import { ReplyPreview } from "@/bots/chat-bubble"
+import { VoiceModeBar, VoiceModeButton } from "@/bots/voice-mode"
 import { BotModelMenu } from "@/bots/model-menu"
 import { setReplyTarget, useReplyTarget } from "@/bots/reply"
 import { BotSidebarPanel, BotSidebarSheet, BotSidebarToggle } from "@/bots/bot-sidebar"
@@ -99,6 +100,7 @@ function LoadedBotPane({
         allowSubmitWhileBusy
         above={
           <>
+            <VoiceModeBar agent={bot.spec.name} bot={bot.id} className="mb-2" place={place} />
             {reply === undefined ? null : (
               <ReplyPreview
                 className="mb-2"
@@ -112,6 +114,7 @@ function LoadedBotPane({
             <QueuedMessages className="mb-2" queue={chat.queue} replying={busy} onRemove={unqueue} onSteer={steerQueued} />
           </>
         }
+        beforeSubmit={<VoiceModeButton agent={bot.spec.name} bot={bot.id} className="size-9" disabled={offline} place={place} />}
         busy={busy}
         disabled={offline}
         files={draftFiles}

@@ -629,6 +629,24 @@ describe("MobileBotView header actions menu", () => {
     vi.unstubAllGlobals()
   })
 
+  it("puts a disabled Voice Mode button directly left of Send until a Gemini key is set", async () => {
+    const root = createRoot(harness.container as unknown as HTMLElement)
+    try {
+      await act(async () => {
+        root.render(<MobileBotView onOpenDrawer={() => {}} />)
+        await flush()
+      })
+      const voice = harness.container.querySelector("[data-voice-mode]")
+      expect(voice?.getAttribute("data-voice-mode")).toBe("unavailable")
+      expect(voice?.getAttribute("aria-disabled")).toBe("true")
+      expect((voice?.nextSibling as Element | null)?.getAttribute("aria-label")).toBe("Send message")
+    } finally {
+      act(() => {
+        root.unmount()
+      })
+    }
+  })
+
   it("shows the ACP chat with its history and composer and wires every header action", async () => {
     const root = createRoot(harness.container as unknown as HTMLElement)
     try {

@@ -27,6 +27,7 @@ use mango_transport::{
     UnixError, default_config_path, default_socket_path, default_state_root, prepare_private_dir,
 };
 use mango_vault::VaultService;
+use mango_voice::{DEFAULT_ENDPOINT, DaemonAgents, IDLE_TIMEOUT, VoiceConfig, VoiceService};
 use mango_widgets::{Fetched, Resolver, WidgetsService};
 use tokio::sync::{broadcast, mpsc};
 
@@ -149,7 +150,16 @@ pub async fn run(args: DaemonArgs) -> Result<DaemonOutcome, DaemonCommandError> 
             LoginEnv(sessions.clone()),
         )?)?
         .with(DesignService::open(&root.join("design")))?
-        .with(widgets)?;
+        .with(widgets)?
+        .with(VoiceService::new(
+            VoiceConfig {
+                state_dir: root.join("voice"),
+                vault_dir: vault_dir.clone(),
+                endpoint: DEFAULT_ENDPOINT.to_owned(),
+                idle_timeout: IDLE_TIMEOUT,
+            },
+            Arc::new(DaemonAgents::new(socket.clone())),
+        ))?;
     let (services, displays) = if args.local && !cfg!(target_os = "macos") {
         let services = services.with(VaultService::new(vault_dir.clone(), NoDisplay, timeline))?;
         (services, Displays::none())

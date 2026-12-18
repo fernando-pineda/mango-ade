@@ -934,6 +934,66 @@ async fn stop_ends_a_reply_and_delete_removes_the_bot() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_voice_bridge_drives_a_real_agent_chat_through_the_bots_service() {
+    use mango_voice::{Agents, DaemonAgents, Line};
+
+    let host = Host::start();
+    let bot = create(&host).await;
+    let agents = DaemonAgents::new(host.dir.join("mango.sock"));
+
+    let profile = agents.profile(bot).await.unwrap();
+    assert_eq!(profile.name, "Pip");
+    assert_eq!(profile.soul, "cheerful");
+    assert!(profile.recent.is_empty());
+    assert!(agents.profile(BotId(bot.0 + 1000)).await.is_err());
+
+    let mut replies = agents.replies(bot).await.unwrap();
+    agents
+        .send(bot, "echo from voice".to_owned())
+        .await
+        .unwrap();
+    let reply = tokio::time::timeout(Duration::from_secs(10), replies.recv())
+        .await
+        .expect("the agent reply never reached the voice bridge")
+        .unwrap();
+    assert_eq!(reply, "echo: from voice");
+    assert_eq!(
+        agents.recent(bot, 5).await.unwrap(),
+        [
+            Line {
+                from: "owner".to_owned(),
+                text: "echo from voice".to_owned(),
+            },
+            Line {
+                from: "agent".to_owned(),
+                text: "echo: from voice".to_owned(),
+            },
+        ]
+    );
+    assert!(!agents.status(bot).await.unwrap().replying);
+
+    agents.send(bot, "hang".to_owned()).await.unwrap();
+    let mut replying = false;
+    for _ in 0..WAIT_STEPS {
+        replying = agents.status(bot).await.unwrap().replying;
+        if replying {
+            break;
+        }
+        tokio::time::sleep(WAIT_STEP).await;
+    }
+    assert!(replying);
+    agents.stop(bot).await.unwrap();
+    for _ in 0..WAIT_STEPS {
+        replying = agents.status(bot).await.unwrap().replying;
+        if !replying {
+            break;
+        }
+        tokio::time::sleep(WAIT_STEP).await;
+    }
+    assert!(!replying);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn bot_workers_get_their_bot_in_the_environment() {
     let host = Host::start();
     let bot = create(&host).await;

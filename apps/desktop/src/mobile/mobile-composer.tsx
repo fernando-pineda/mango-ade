@@ -53,6 +53,7 @@ export function MobileComposer({
   commands = [],
   initialHistory = [],
   tools = null,
+  beforeSubmit = null,
   attachmentTiles = false,
   attachments = true,
   mentions,
@@ -77,6 +78,7 @@ export function MobileComposer({
   commands?: readonly PromptInputCommand[]
   initialHistory?: readonly string[]
   tools?: ReactNode
+  beforeSubmit?: ReactNode
   attachmentTiles?: boolean
   attachments?: boolean
   mentions?: { place: PlaceId; suggestions: readonly AgentSuggestion[] | null }
@@ -237,6 +239,7 @@ export function MobileComposer({
             {tools}
           </PromptInputTools>
           <div className="flex shrink-0 items-center gap-1.5">
+            {beforeSubmit}
             <PromptInputSubmit
               busy={busy}
               disabled={busy && stopDisabled ? true : undefined}
