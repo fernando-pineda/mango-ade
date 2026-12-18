@@ -10,7 +10,7 @@ pub enum Bots {}
 
 impl Family for Bots {
     const ID: FamilyId = FamilyId::BOTS;
-    const VERSION: u16 = 27;
+    const VERSION: u16 = 28;
     type Request = BotsRequest;
     type Response = BotsResponse;
     type Event = BotEvent;
@@ -557,6 +557,25 @@ pub enum UiComponent {
         title: String,
         size: Option<WidgetSize>,
     },
+    UiOptions {
+        title: Option<String>,
+        prompt: Option<String>,
+        options: Vec<UiDesignOption>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiDesignOption {
+    pub id: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub preview: UiOptionPreview,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UiOptionPreview {
+    Html { html: String, height: Option<u32> },
+    Image { media: UiMedia },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2472,7 +2491,7 @@ mod tests {
             postcard::from_bytes::<UiComponent>(&encoded).unwrap(),
             widget
         );
-        assert_eq!(Bots::VERSION, 27);
+        assert_eq!(Bots::VERSION, 28);
     }
 
     #[test]
@@ -2486,6 +2505,53 @@ mod tests {
         let encoded = postcard::to_stdvec(&event).unwrap();
         assert_eq!(encoded[0], 17);
         assert_eq!(postcard::from_bytes::<BotEvent>(&encoded).unwrap(), event);
+    }
+
+    #[test]
+    fn ui_options_are_appended_after_the_widget() {
+        let options = UiComponent::UiOptions {
+            title: Some("Sidebar".to_owned()),
+            prompt: Some("Pick a direction".to_owned()),
+            options: vec![
+                UiDesignOption {
+                    id: "option-a".to_owned(),
+                    title: "Compact".to_owned(),
+                    description: Some("Dense rows".to_owned()),
+                    preview: UiOptionPreview::Html {
+                        html: r#"<div class="flex gap-2">A</div>"#.to_owned(),
+                        height: Some(240),
+                    },
+                },
+                UiDesignOption {
+                    id: "option-b".to_owned(),
+                    title: "Airy".to_owned(),
+                    description: None,
+                    preview: UiOptionPreview::Image {
+                        media: UiMedia {
+                            kind: MediaKind::Image,
+                            source: MediaSource::Attachment {
+                                id: "1-0-b.png".to_owned(),
+                                mime_type: "image/png".to_owned(),
+                                size: 4,
+                            },
+                            alt: "Airy sidebar".to_owned(),
+                            title: None,
+                            caption: None,
+                        },
+                    },
+                },
+            ],
+        };
+        let encoded = postcard::to_stdvec(&options).unwrap();
+        assert_eq!(encoded[0], 13);
+        assert_eq!(
+            postcard::from_bytes::<UiComponent>(&encoded).unwrap(),
+            options
+        );
+        let part = Part::Ui(options);
+        let encoded = postcard::to_stdvec(&part).unwrap();
+        assert_eq!(postcard::from_bytes::<Part>(&encoded).unwrap(), part);
+        assert_eq!(Bots::VERSION, 28);
     }
 
     #[test]

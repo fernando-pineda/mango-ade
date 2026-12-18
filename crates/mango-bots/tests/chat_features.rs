@@ -14,8 +14,8 @@ use mango_protocol::bots::{
     Action, BotEvent, BotId, BotSettings, Bots, BotsRequest, BotsResponse, BrowserStep,
     ChatMessage, ComponentProp, CustomComponentSpec, Feedback, FlowCommand, GenerationStatus,
     ImageFormat, ImageGeneration, MediaKind, MediaSource, Outcome, PageRequest, Part, PropKind,
-    Role, UiChartKind, UiComponent, UiMedia, UiNumber, UiOption, UiPlace, UiQuestion, UiSelect,
-    UiSeries,
+    Role, UiChartKind, UiComponent, UiDesignOption, UiMedia, UiNumber, UiOption, UiOptionPreview,
+    UiPlace, UiQuestion, UiSelect, UiSeries,
 };
 use serde_json::{Value, json};
 use support::{Daemon, FakeAgent, FakeHost};
@@ -454,6 +454,126 @@ async fn render_ui_copies_place_photos_and_validates_generative_ui_cards() {
         ),
     ] {
         let refused = daemon.act(bot, action).await;
+        assert!(
+            matches!(&refused, Outcome::Failed(text) if text.contains(reason)),
+            "{reason}: {refused:?}"
+        );
+    }
+
+    daemon.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn html_option(id: &str, html: &str, height: Option<u32>) -> UiDesignOption {
+    UiDesignOption {
+        id: id.to_owned(),
+        title: format!("Option {id}"),
+        description: None,
+        preview: UiOptionPreview::Html {
+            html: html.to_owned(),
+            height,
+        },
+    }
+}
+
+fn design_options(options: Vec<UiDesignOption>) -> Action {
+    Action::RenderUi(UiComponent::UiOptions {
+        title: Some("Sidebar".to_owned()),
+        prompt: None,
+        options,
+    })
+}
+
+#[tokio::test]
+async fn render_ui_stages_design_option_images_and_refuses_unsafe_or_too_few_options() {
+    let (dir, daemon, _host) = start("ui-options", Duration::from_secs(3600)).await;
+    let bot = daemon.create_bot("Designer").await;
+    let mockup = dir.join("option-b.png");
+    std::fs::write(&mockup, b"\x89PNG fake").unwrap();
+    let card = |html: &str| html_option("a", html, Some(240));
+    let shown = daemon
+        .act(
+            bot,
+            design_options(vec![
+                card(r#"<div class="flex gap-2 rounded-xl bg-mango-surface p-4">A</div>"#),
+                UiDesignOption {
+                    id: " b ".to_owned(),
+                    title: "Photo".to_owned(),
+                    description: Some("Moodboard".to_owned()),
+                    preview: UiOptionPreview::Image {
+                        media: UiMedia {
+                            kind: MediaKind::Image,
+                            source: MediaSource::Path(mockup.display().to_string()),
+                            alt: "Airy sidebar".to_owned(),
+                            title: None,
+                            caption: None,
+                        },
+                    },
+                },
+            ]),
+        )
+        .await;
+    assert_eq!(
+        shown,
+        Outcome::Text("shown to the owner in the chat".to_owned())
+    );
+    let reply = history(&daemon, bot).await.pop().unwrap();
+    let Some(UiComponent::UiOptions { options, .. }) =
+        reply.parts.iter().find_map(|part| match part {
+            Part::Ui(component) => Some(component),
+            _ => None,
+        })
+    else {
+        panic!("expected design options, got {reply:?}");
+    };
+    assert_eq!(options[1].id, "b");
+    assert!(
+        matches!(
+            &options[1].preview,
+            UiOptionPreview::Image { media: UiMedia { source: MediaSource::Attachment { mime_type, size: 9, .. }, .. } }
+                if mime_type == "image/png"
+        ),
+        "{options:?}"
+    );
+
+    let other = |id: &str| html_option(id, "<p>b</p>", None);
+    for (options, reason) in [
+        (vec![card("<p>a</p>")], "2 to 4"),
+        (
+            vec![
+                card("<p>a</p>"),
+                other("b"),
+                other("c"),
+                other("d"),
+                other("e"),
+            ],
+            "2 to 4",
+        ),
+        (vec![card("<p>a</p>"), other("a")], "unique id"),
+        (vec![card("<p>a</p>"), other(" ")], "unique id"),
+        (
+            vec![card(r#"<p>a</p><SCRIPT>alert(1)</SCRIPT>"#), other("b")],
+            "<script",
+        ),
+        (
+            vec![card(r#"<a href="JavaScript:alert(1)">x</a>"#), other("b")],
+            "javascript:",
+        ),
+        (
+            vec![card(r#"<iframe src="https://example.com">"#), other("b")],
+            "<iframe",
+        ),
+        (
+            vec![card(&"a".repeat(64 * 1024 + 1)), other("b")],
+            "1 byte to 64 KiB",
+        ),
+        (vec![card("   "), other("b")], "1 byte to 64 KiB"),
+        (
+            vec![html_option("a", "<p>a</p>", Some(40)), other("b")],
+            "height",
+        ),
+    ] {
+        let refused = daemon.act(bot, design_options(options)).await;
         assert!(
             matches!(&refused, Outcome::Failed(text) if text.contains(reason)),
             "{reason}: {refused:?}"

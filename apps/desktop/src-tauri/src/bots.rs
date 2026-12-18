@@ -11,9 +11,9 @@ use mango_protocol::bots::{
     GenerationStatus, Group, GroupId, GroupSpec, ImageGeneration, ListedBot, ListedGroup,
     MediaKind, MediaSource, Metric, Outcome, Part, PeerBot, PropKind, Provider, ProviderStatus,
     QueuedMessage, Role, Schedule, ScheduledTask, ScheduledTaskSpec, SessionOptions, TaskRunStatus,
-    Tone, UiChartKind, UiComponent, UiMedia, UiPlace, UiQuestion, UiSelect, UiSky, UiWeather,
-    UiWeatherCondition, WorkTask, WorkTaskPatch, WorkTaskPriority, WorkTaskSpec, WorkTaskStatus,
-    present,
+    Tone, UiChartKind, UiComponent, UiDesignOption, UiMedia, UiOptionPreview, UiPlace, UiQuestion,
+    UiSelect, UiSky, UiWeather, UiWeatherCondition, WorkTask, WorkTaskPatch, WorkTaskPriority,
+    WorkTaskSpec, WorkTaskStatus, present,
 };
 use mango_protocol::session::{SessionId, SessionInfo};
 use mango_protocol::widgets::WidgetSize;
@@ -417,6 +417,52 @@ pub enum UiComponentDto {
         #[serde(skip_serializing_if = "Option::is_none")]
         size: Option<&'static str>,
     },
+    #[serde(rename = "ui_options")]
+    UiOptions {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        prompt: Option<String>,
+        options: Vec<DesignOptionDto>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DesignOptionDto {
+    id: String,
+    title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    preview: OptionPreviewDto,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum OptionPreviewDto {
+    Html {
+        html: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        height: Option<u32>,
+    },
+    Image {
+        media: UiMediaDto,
+    },
+}
+
+impl From<UiDesignOption> for DesignOptionDto {
+    fn from(option: UiDesignOption) -> Self {
+        Self {
+            id: option.id,
+            title: option.title,
+            description: option.description,
+            preview: match option.preview {
+                UiOptionPreview::Html { html, height } => OptionPreviewDto::Html { html, height },
+                UiOptionPreview::Image { media } => OptionPreviewDto::Image {
+                    media: media.into(),
+                },
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1575,6 +1621,15 @@ impl From<UiComponent> for UiComponentDto {
                 slug,
                 title,
                 size: size.map(WidgetSize::as_str),
+            },
+            UiComponent::UiOptions {
+                title,
+                prompt,
+                options,
+            } => Self::UiOptions {
+                title,
+                prompt,
+                options: options.into_iter().map(Into::into).collect(),
             },
         }
     }
@@ -3023,6 +3078,43 @@ mod tests {
         assert_eq!(
             widget,
             serde_json::json!({"kind": "widget", "slug": "pickleball", "title": "Pickleball", "size": "small"})
+        );
+        let options = serde_json::to_value(UiComponentDto::from(UiComponent::UiOptions {
+            title: Some("Sidebar".to_owned()),
+            prompt: None,
+            options: vec![
+                UiDesignOption {
+                    id: "a".to_owned(),
+                    title: "Compact".to_owned(),
+                    description: Some("Dense".to_owned()),
+                    preview: UiOptionPreview::Html {
+                        html: "<p class=\"p-4\">A</p>".to_owned(),
+                        height: Some(240),
+                    },
+                },
+                UiDesignOption {
+                    id: "b".to_owned(),
+                    title: "Photo".to_owned(),
+                    description: None,
+                    preview: UiOptionPreview::Image {
+                        media: UiMedia {
+                            kind: MediaKind::Image,
+                            source: MediaSource::Url("https://example.com/b.png".to_owned()),
+                            alt: "B".to_owned(),
+                            title: None,
+                            caption: None,
+                        },
+                    },
+                },
+            ],
+        }))
+        .unwrap();
+        assert_eq!(
+            options,
+            serde_json::json!({"kind": "ui_options", "title": "Sidebar", "options": [
+                {"id": "a", "title": "Compact", "description": "Dense", "preview": {"type": "html", "html": "<p class=\"p-4\">A</p>", "height": 240}},
+                {"id": "b", "title": "Photo", "preview": {"type": "image", "media": {"kind": "image", "source": {"type": "url", "url": "https://example.com/b.png"}, "alt": "B"}}}
+            ]})
         );
         let spec = CustomComponentSpec {
             slug: "deploy-status".to_owned(),
