@@ -56,22 +56,23 @@ function isExternalHttpUrl(href: string | undefined): href is string {
   }
 }
 
-const MENTION_SCHEME = "agent:"
+const AGENT_SCHEME = "agent:"
+const GROUP_SCHEME = "group:"
 
-export const MarkdownMentionContext = createContext<((target: string, label: string) => ReactNode) | null>(null)
+export const MarkdownMentionContext = createContext<((target: string, label: string, kind?: "group") => ReactNode) | null>(null)
 
 function urlTransform(url: string): string {
-  return url.startsWith(MENTION_SCHEME) ? url : defaultUrlTransform(url)
+  return url.startsWith(AGENT_SCHEME) || url.startsWith(GROUP_SCHEME) ? url : defaultUrlTransform(url)
 }
 
 function MarkdownLink({ href, children }: ComponentProps<"a">) {
   const mention = useContext(MarkdownMentionContext)
-  if (mention !== null && href?.startsWith(MENTION_SCHEME)) {
+  if (mention !== null && (href?.startsWith(AGENT_SCHEME) || href?.startsWith(GROUP_SCHEME))) {
     const label = Children.toArray(children)
       .filter((child) => typeof child === "string")
       .join("")
       .replace(/^@/, "")
-    return mention(href.slice(MENTION_SCHEME.length), label)
+    return href.startsWith(GROUP_SCHEME) ? mention(href.slice(GROUP_SCHEME.length), label, "group") : mention(href.slice(AGENT_SCHEME.length), label)
   }
   if (!isExternalHttpUrl(href)) return <span className={cx("font-medium text-text-primary", WRAP)}>{children}</span>
   const onClick = (event: MouseEvent<HTMLAnchorElement>) => {

@@ -7,10 +7,12 @@ import { groupIndicator, type FolderEntry, type GroupEntry } from "@/sidebar/row
 import { INDENT, ROW_START, rowClass, TreeLines } from "@/sidebar/session-row"
 import { StateIndicator, type IndicatorState } from "@/sidebar/state-indicator"
 import { toggleCollapsed } from "@/state/workspace"
+import { cx } from "@/utils/cx"
 
 import { GroupAvatar } from "./group-avatar"
 import type { Folder, Group } from "./ipc"
 import { folderDeletionStore, folderEditorStore, groupDeletionStore, groupEditorStore, moveRequestStore } from "./organization"
+import { organizationDragStore, startOrganizationDrag, useDragged, useFolderDropActive } from "./organization-drag"
 import { showGroup } from "./store"
 
 export type MenuAction = { id: string; label: string; destructive?: boolean; run: () => void }
@@ -95,10 +97,14 @@ export function FolderRow({
   entering: boolean
 }) {
   const Icon = collapsed ? RiFolder3Line : RiFolderOpenLine
+  const dropActive = useFolderDropActive(entry.place, entry.folder.id)
   return (
     <RowMenu actions={folderMenuActions(entry.place, entry.folder)}>
       <Collapsible
-        className={rowClass(selected, entering)}
+        className={cx(rowClass(selected, entering), dropActive && "bg-background-tertiary-default ring-2 ring-border-focus-ring ring-inset")}
+        data-drop-active={dropActive ? "true" : undefined}
+        data-drop-folder={entry.folder.id}
+        data-drop-place={entry.place}
         data-folder={entry.key}
         open={!collapsed}
         style={{ paddingLeft: ROW_START }}
@@ -140,10 +146,13 @@ export function GroupRow({
   entering: boolean
 }) {
   const { group } = entry.listed
+  const dragged = useDragged(entry.key)
   return (
     <RowMenu actions={groupMenuActions(entry.place, group)}>
       <div
-        className={rowClass(selected, entering)}
+        className={cx(rowClass(selected, entering), dragged && "opacity-40")}
+        data-drop-folder={group.folder ?? undefined}
+        data-drop-place={group.folder === null ? undefined : entry.place}
         data-group={entry.key}
         data-group-replying={entry.listed.replying.length > 0 ? "true" : undefined}
         role="button"
@@ -159,6 +168,13 @@ export function GroupRow({
             showGroup(entry.place, group.id)
           }
         }}
+        onPointerDown={(event) => {
+          startOrganizationDrag(event, {
+            place: entry.place,
+            key: entry.key,
+            target: { kind: "group", id: group.id, name: group.spec.name, folder: group.folder },
+          })
+        }}
       >
         <TreeLines guides={guides} open={false} />
         <GroupAvatar avatars={entry.members.map((member) => member.listed.bot.spec.avatar)} size={18} />
@@ -167,5 +183,19 @@ export function GroupRow({
         <StateIndicator state={groupIndicator(entry)} />
       </div>
     </RowMenu>
+  )
+}
+
+export function OrganizationDragPill() {
+  const drag = organizationDragStore.use((current) => current)
+  if (drag === null) return null
+  return (
+    <div
+      className="pointer-events-none fixed z-50 max-w-48 truncate rounded-xl border border-separator-border bg-background-primary-default px-2.5 py-1 text-body-2-medium text-text-primary shadow-card"
+      data-drag-pill=""
+      style={{ left: drag.x + 12, top: drag.y + 12 }}
+    >
+      {drag.source.target.name}
+    </div>
   )
 }

@@ -12,10 +12,12 @@ import { StateIndicator } from "@/sidebar/state-indicator"
 import { placesStore } from "@/state/places"
 import { viewStore } from "@/state/view"
 import { togglePinBot } from "@/state/workspace"
+import { cx } from "@/utils/cx"
 
 import { BotStatusAvatar } from "./bot-avatar"
 import type { Bot } from "./ipc"
 import { moveRequestStore } from "./organization"
+import { startOrganizationDrag, useDragged } from "./organization-drag"
 import {
   BOTS_INTERVAL_MS,
   botActivityStore,
@@ -202,11 +204,15 @@ export function BotRow({
   const { place, listed, avatarState, unseen } = entry
   const { bot } = listed
   const rollup = botRollupSection(entry, workers)
+  const folder = listed.folder ?? null
+  const dragged = useDragged(entry.key)
   return (
-    <BotContextMenu bot={bot} folder={listed.folder ?? null} pinned={pinned} place={place} triggerClassName="block h-full">
+    <BotContextMenu bot={bot} folder={folder} pinned={pinned} place={place} triggerClassName="block h-full">
       <Collapsible
-        className={rowClass(selected, entering)}
+        className={cx(rowClass(selected, entering), dragged && "opacity-40")}
         data-bot={entry.key}
+        data-drop-folder={folder ?? undefined}
+        data-drop-place={folder === null ? undefined : place}
         data-bot-avatar-state={avatarState}
         data-bot-state={rollup}
         data-bot-unseen={unseen ? "true" : undefined}
@@ -216,6 +222,9 @@ export function BotRow({
         onOpenChange={onToggleCollapse}
         onClick={() => {
           showBot(place, bot.id)
+        }}
+        onPointerDown={(event) => {
+          startOrganizationDrag(event, { place, key: entry.key, target: { kind: "bot", id: bot.id, name: bot.spec.name, folder } })
         }}
       >
         <TreeLines guides={guides} open={hasWorkers && !collapsed} />

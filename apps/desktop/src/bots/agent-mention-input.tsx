@@ -19,14 +19,19 @@ import {
   AGENT_MENTION_TYPE,
   agentMentionCodec,
   agentSuggestions,
+  GROUP_MENTION_TYPE,
   groupSuggestions,
   mentionAvatar,
   parseMentions,
+  suggestionToken,
   type AgentMention,
   type AgentSuggestion,
+  type GroupSource,
 } from "./agent-mentions"
 import { BotAvatar } from "./bot-avatar"
-import { peerBots, type Avatar, type PeerBot } from "./ipc"
+import { GroupAvatar } from "./group-avatar"
+import { peerBots, type Avatar, type ListedBot, type ListedGroup, type PeerBot } from "./ipc"
+import { botsStore, organizationStore } from "./store"
 
 export const peerAgentsStore = createStore<ReadonlyMap<PlaceId, readonly PeerBot[]>>(new Map())
 
@@ -54,9 +59,28 @@ function usePeerAgents(place: PlaceId): readonly PeerBot[] | undefined {
   return peers
 }
 
+function groupAvatars(listed: ListedGroup, bots: readonly ListedBot[]): Avatar[] {
+  return listed.group.spec.members.flatMap((member) => {
+    const found = bots.find((candidate) => candidate.bot.id === member.bot)
+    return found === undefined ? [] : [found.bot.spec.avatar]
+  })
+}
+
 export function useAgentSuggestions(place: PlaceId, bot: number): AgentSuggestion[] | null {
   const peers = usePeerAgents(place)
-  return useMemo(() => (peers === undefined ? null : agentSuggestions(peers, bot)), [peers, bot])
+  const groups = organizationStore.use((current) => current.get(place)?.groups)
+  const bots = botsStore.use((current) => current.get(place)?.bots)
+  return useMemo(() => {
+    if (peers === undefined) return null
+    const machine = peers.find((peer) => peer.local)?.place
+    const sources: GroupSource[] =
+      machine === undefined
+        ? []
+        : (groups ?? [])
+            .filter((listed) => listed.group.spec.members.some((member) => member.bot === bot))
+            .map((listed) => ({ place: machine, id: listed.group.id, name: listed.group.spec.name, avatars: groupAvatars(listed, bots ?? []) }))
+    return agentSuggestions(peers, bot, sources)
+  }, [peers, bot, groups, bots])
 }
 
 export function useGroupSuggestions(place: PlaceId, members: readonly number[]): AgentSuggestion[] | null {
@@ -69,14 +93,25 @@ function MentionAvatar({ avatar, size }: { avatar: Avatar | null; size: number }
   return <BotAvatar avatar={avatar} size={size} />
 }
 
+function useMentionedGroupAvatars(place: PlaceId, target: string): readonly Avatar[] {
+  const listed = organizationStore.use((current) => current.get(place)?.groups.find((candidate) => String(candidate.group.id) === target.slice(target.lastIndexOf(":") + 1)))
+  const bots = botsStore.use((current) => current.get(place)?.bots)
+  return useMemo(() => (listed === undefined ? [] : groupAvatars(listed, bots ?? [])), [listed, bots])
+}
+
+function GroupMentionAvatar({ place, target, size }: { place: PlaceId; target: string; size: number }) {
+  return <GroupAvatar avatars={useMentionedGroupAvatars(place, target)} size={size} />
+}
+
 export function MentionChip({ place, mention }: { place: PlaceId; mention: AgentMention }) {
+  const group = mention.kind === GROUP_MENTION_TYPE
   const avatar = peerAgentsStore.use((current) => mentionAvatar(current.get(place), mention.target))
   return (
     <span
       className="mx-px inline-flex max-w-full items-center gap-1 rounded-md bg-dropdown-item-hover-background px-1 align-bottom text-body-medium whitespace-nowrap text-text-primary"
-      data-agent-mention={mention.target}
+      {...(group ? { "data-group-mention": mention.target } : { "data-agent-mention": mention.target })}
     >
-      <MentionAvatar avatar={avatar} size={16} />
+      {group ? <GroupMentionAvatar place={place} size={16} target={mention.target} /> : <MentionAvatar avatar={avatar} size={16} />}
       <span className="truncate">{mention.label}</span>
     </span>
   )
@@ -93,13 +128,13 @@ function agentTrigger(suggestions: readonly AgentSuggestion[] | null, touch: boo
   return {
     char: "@",
     type: AGENT_MENTION_TYPE,
-    title: "Agents",
+    title: "Agents and groups",
     items: suggestions ?? [],
     ...(suggestions === null ? { emptyState: "Loading agents…" } : {}),
-    toToken: (item) => ({ type: AGENT_MENTION_TYPE, value: item.id, label: item.label }),
+    toToken: suggestionToken,
     renderItem: (item) => (
       <span className={cx("flex min-w-0 flex-1 items-center gap-2", touch && "min-h-8")} data-agent-suggestion={item.id}>
-        <MentionAvatar avatar={item.avatar} size={touch ? 24 : 20} />
+        {item.group === undefined ? <MentionAvatar avatar={item.avatar} size={touch ? 24 : 20} /> : <GroupAvatar avatars={item.group} size={touch ? 24 : 20} />}
         <span className="min-w-0 flex-1 truncate text-body-medium text-text-primary">{item.label}</span>
         {item.description === undefined ? null : (
           <span className="max-w-[45%] shrink-0 truncate text-body-2-regular text-text-tertiary">{item.description}</span>
@@ -161,7 +196,7 @@ export function AgentMentionInput({
   }, [input, touch])
   const renderToken = (token: Token) => (
     <>
-      <MentionAvatar avatar={mentionAvatar(peers, token.value)} size={16} />
+      {token.type === GROUP_MENTION_TYPE ? <GroupMentionAvatar place={place} size={16} target={token.value} /> : <MentionAvatar avatar={mentionAvatar(peers, token.value)} size={16} />}
       <span className="truncate">{token.label}</span>
     </>
   )
@@ -173,7 +208,7 @@ export function AgentMentionInput({
         autoFocus={autoFocus}
         className={className}
         codec={agentMentionCodec}
-        getTokenDescription={() => "agent"}
+        getTokenDescription={(token) => (token.type === GROUP_MENTION_TYPE ? "group" : "agent")}
         isDisabled={disabled}
         menuClassName={touch ? "w-[min(18rem,calc(100vw-32px))]" : undefined}
         placeholder={placeholder}

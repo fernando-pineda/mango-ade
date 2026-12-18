@@ -3,6 +3,7 @@ import { useMemo, useState } from "react"
 
 import { useGroupSuggestions } from "@/bots/agent-mention-input"
 import { GroupAvatar } from "@/bots/group-avatar"
+import { ReplyPreview } from "@/bots/chat-bubble"
 import { isGroupBusy } from "@/bots/group-chat-store"
 import {
   ClearGroupDialog,
@@ -15,6 +16,8 @@ import {
 } from "@/bots/group-view"
 import type { ListedGroup } from "@/bots/ipc"
 import { groupEditorStore } from "@/bots/organization"
+import { setReplyTarget, useReplyTarget } from "@/bots/reply"
+import { groupKey } from "@/bots/store"
 import type { PlaceId } from "@/lib/ipc"
 
 import { MobileComposer } from "./mobile-composer"
@@ -47,6 +50,7 @@ export function MobileGroupPane({
   const { submit, stop } = useGroupActions(place, group.id, setDraft)
   const [clearing, setClearing] = useState(false)
   const busy = isGroupBusy(chat)
+  const reply = useReplyTarget(groupKey(place, group.id))
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background-full" data-screen="mobile-group">
       <MobileHeader
@@ -87,6 +91,17 @@ export function MobileGroupPane({
       <GroupTranscript chat={chat} group={group.id} members={members} name={group.spec.name} place={place} />
       <MobileComposer
         allowSubmitWhileBusy
+        above={
+          reply === undefined ? null : (
+            <ReplyPreview
+              className="mb-2"
+              target={reply}
+              onCancel={() => {
+                setReplyTarget(groupKey(place, group.id), undefined)
+              }}
+            />
+          )
+        }
         attachments={false}
         busy={busy}
         disabled={offline}

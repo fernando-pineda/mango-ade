@@ -89,11 +89,11 @@ export async function loadGroupChat(place: PlaceId, group: number): Promise<void
   }
 }
 
-export async function sendGroupChat(place: PlaceId, group: number, text: string): Promise<void> {
+export async function sendGroupChat(place: PlaceId, group: number, text: string, replyTo?: number): Promise<void> {
   const key = groupKey(place, group)
   patch(key, (previous) => ({ ...previous, sending: true, error: null }))
   try {
-    await sendToBotGroup(place, group, text)
+    await sendToBotGroup(place, group, text, replyTo)
     patch(key, (previous) => ({ ...previous, sending: false }))
   } catch (failure) {
     patch(key, (previous) => ({ ...previous, sending: false, error: `Could not send: ${String(failure)}` }))

@@ -271,6 +271,7 @@ const partSchema = v.variant("type", [
   }),
   v.object({ type: v.literal("ui"), component: uiComponentSchema }),
   v.object({ type: v.literal("generation"), generation: generationSchema }),
+  v.object({ type: v.literal("reply"), messageId: v.number(), author: v.string(), bot: v.optional(v.number()), excerpt: v.string() }),
 ])
 
 const messageSchema = v.object({
@@ -376,7 +377,8 @@ export type CustomComponent = v.InferOutput<typeof customComponentSchema>
 export type BotReport = v.InferOutput<typeof reportSchema>
 export type BotLiveEvent = v.InferOutput<typeof liveSchema>
 export type MediaInput = { mimeType: string; name?: string } & ({ dataBase64: string } | { upload: string; size: number })
-export type Outgoing = { text: string; images: MediaInput[]; videos: MediaInput[]; files: MediaInput[] }
+export type ReplyTarget = { messageId: number; author: string; bot?: number; excerpt: string }
+export type Outgoing = { text: string; images: MediaInput[]; videos: MediaInput[]; files: MediaInput[]; reply?: ReplyTarget }
 
 export async function listBots(place: PlaceId): Promise<ListedBot[]> {
   return v.parse(v.array(listedSchema), await invoke("bots", { place }))
@@ -458,8 +460,8 @@ export async function botGroupHistory(place: PlaceId, group: number): Promise<Gr
   return v.parse(groupHistorySchema, await invoke("bot_group_history", { place, group }))
 }
 
-export async function sendToBotGroup(place: PlaceId, group: number, text: string): Promise<void> {
-  await invoke("send_to_bot_group", { place, group, text })
+export async function sendToBotGroup(place: PlaceId, group: number, text: string, replyTo?: number): Promise<void> {
+  await invoke("send_to_bot_group", { place, group, text, replyTo })
 }
 
 export async function subscribeBotGroup(place: PlaceId, group: number, bot: number, onChunk: (chunk: ChunkDto) => void): Promise<boolean> {
@@ -491,7 +493,7 @@ export async function sendToBot(
   outgoing: Outgoing,
   onChunk: (chunk: ChunkDto) => void,
 ): Promise<void> {
-  await invoke("send_to_bot", { place, bot, ...outgoing, chunks: chunkChannel(onChunk) })
+  await invoke("send_to_bot", { place, bot, ...outgoing, replyTo: outgoing.reply?.messageId, chunks: chunkChannel(onChunk) })
 }
 
 export async function editBotMessage(
@@ -505,7 +507,7 @@ export async function editBotMessage(
 }
 
 export async function queueBotMessage(place: PlaceId, bot: number, outgoing: Outgoing, steer: boolean): Promise<void> {
-  await invoke("queue_bot_message", { place, bot, ...outgoing, steer })
+  await invoke("queue_bot_message", { place, bot, ...outgoing, replyTo: outgoing.reply?.messageId, steer })
 }
 
 export async function unqueueBotMessage(place: PlaceId, bot: number, id: number): Promise<void> {

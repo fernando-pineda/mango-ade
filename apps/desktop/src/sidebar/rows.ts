@@ -8,22 +8,11 @@ import type { AgentLayout } from "@/state/workspace"
 
 import type { IndicatorState } from "./state-indicator"
 
-export type Section = "pinned" | "folders" | "groups" | "waiting" | "working" | "done" | "idle"
+export type Section = "pinned"
+
+export type BotRollup = "waiting" | "working" | "done" | "idle"
 
 export const SECTION_HEIGHT = 28
-
-type SectionTitle = { id: Section; title: string }
-
-const PINNED_SECTION: SectionTitle = { id: "pinned", title: "Pinned" }
-
-const STATUS_SECTIONS: readonly SectionTitle[] = [
-  { id: "waiting", title: "Waiting" },
-  { id: "working", title: "Working" },
-  { id: "done", title: "Done" },
-  { id: "idle", title: "Idle" },
-]
-
-const SECTIONS: readonly SectionTitle[] = [PINNED_SECTION, ...STATUS_SECTIONS]
 
 export type SectionRow = { kind: "section"; section: Section; title: string; count: number }
 
@@ -124,15 +113,12 @@ function folderIndicator(states: readonly IndicatorState[]): IndicatorState {
   return "idle"
 }
 
-export function botSectionOf(avatarState: AvatarState): Exclude<Section, "pinned"> {
+export function botSectionOf(avatarState: AvatarState): BotRollup {
   const indicator = avatarToIndicatorState(avatarState)
   return indicator === "unseen" ? "idle" : indicator
 }
 
-export function botRollupSection(
-  entry: BotEntry,
-  workers: readonly Session[],
-): Exclude<Section, "pinned"> {
+export function botRollupSection(entry: BotEntry, workers: readonly Session[]): BotRollup {
   let waiting = false
   for (const worker of workers) {
     if (worker.state === "working") return "working"
@@ -160,14 +146,6 @@ export function pinnedBotEntries(bots: readonly BotEntry[], pinnedKeys: readonly
     byKey.delete(key)
   }
   return result
-}
-
-export function sectionOf(session: Session, pinned: boolean, hasWorkingDescendant = false): Section {
-  if (pinned) return "pinned"
-  const own = session.state ?? "idle"
-  if (own === "waiting") return "waiting"
-  if (hasWorkingDescendant) return "working"
-  return own
 }
 
 type SessionGroups = {
@@ -250,8 +228,6 @@ export function sidebarRows(
     if (!nested) return false
     return nested.some((child) => predicate(child.session) || hasDescendant(child.key, predicate))
   }
-  const hasWorkingDescendant = (key: SessionKey): boolean =>
-    hasDescendant(key, (session) => session.state === "working")
   const hasMobileDescendant = (key: SessionKey): boolean =>
     hasDescendant(key, (session) => session.mobileViewing)
 
@@ -268,7 +244,7 @@ export function sidebarRows(
     if (folder) folder.groups.push(group)
     else rootGroups.push(group)
   }
-  const botsBySection = new Map<Section, BotEntry[]>(SECTIONS.map((section) => [section.id, []]))
+  const rootBots: BotEntry[] = []
   for (const entry of bots) {
     if (pinnedBotSet.has(entry.key)) continue
     const folder = folderOf(entry.place, entry.listed.folder)
@@ -276,15 +252,10 @@ export function sidebarRows(
       folder.bots.push(entry)
       continue
     }
-    const workers = (groups.workers.get(entry.key) ?? []).map((worker) => worker.session)
-    botsBySection.get(botRollupSection(entry, workers))?.push(entry)
+    rootBots.push(entry)
   }
-  const agentsBySection = new Map<Section, SessionEntry[]>(SECTIONS.map((section) => [section.id, []]))
-  for (const agent of tree.roots) {
-    agentsBySection
-      .get(sectionOf(agent.session, pinned.has(agent.key), hasWorkingDescendant(agent.key)))
-      ?.push(agent)
-  }
+  const pinnedSessions = tree.roots.filter((agent) => pinned.has(agent.key))
+  const rootSessions = tree.roots.filter((agent) => !pinned.has(agent.key))
 
   const rows: SidebarRow[] = []
   const addTree = (entry: SessionEntry, guides: readonly boolean[]) => {
@@ -326,17 +297,17 @@ export function sidebarRows(
     rows.push({ kind: "group", entry, rowKey: entry.key, guides })
   }
 
-  const addSection = (section: SectionTitle, sectionBots: readonly BotEntry[]) => {
-    const sectionAgents = agentsBySection.get(section.id) ?? []
-    if (sectionBots.length === 0 && sectionAgents.length === 0) return
-    rows.push({ kind: "section", section: section.id, title: section.title, count: sectionBots.length + sectionAgents.length })
-    for (const entry of sectionBots) addBot(entry)
-    for (const agent of sectionAgents) addTree(agent, [])
+  if (pinnedBotsInOrder.length + pinnedSessions.length > 0) {
+    rows.push({
+      kind: "section",
+      section: "pinned",
+      title: "Pinned",
+      count: pinnedBotsInOrder.length + pinnedSessions.length,
+    })
+    for (const entry of pinnedBotsInOrder) addBot(entry)
+    for (const agent of pinnedSessions) addTree(agent, [])
   }
-
-  addSection(PINNED_SECTION, pinnedBotsInOrder)
   if (folders.size > 0) {
-    rows.push({ kind: "section", section: "folders", title: "Folders", count: folders.size })
     for (const [rowKey, { folder, bots: folderBots, groups: folderGroups }] of folders) {
       const isCollapsed = collapsed.has(rowKey)
       const indicator = folderIndicator([
@@ -362,12 +333,9 @@ export function sidebarRows(
       })
     }
   }
-  if (rootGroups.length > 0) {
-    rows.push({ kind: "section", section: "groups", title: "Groups", count: rootGroups.length })
-    for (const entry of rootGroups) addGroup(entry, [])
-  }
-
-  for (const section of STATUS_SECTIONS) addSection(section, botsBySection.get(section.id) ?? [])
+  for (const entry of rootGroups) addGroup(entry, [])
+  for (const entry of rootBots) addBot(entry)
+  for (const agent of rootSessions) addTree(agent, [])
   return rows
 }
 

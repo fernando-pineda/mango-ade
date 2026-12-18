@@ -190,6 +190,7 @@ export async function attachChat(place: PlaceId, bot: number): Promise<void> {
 
 export function userMessage(outgoing: Outgoing, sentAtMs: number): MessageDto {
   const parts: PartDto[] = []
+  if (outgoing.reply !== undefined) parts.push({ type: "reply", ...outgoing.reply })
   if (outgoing.text !== "") parts.push({ type: "text", text: outgoing.text })
   const named = (item: MediaInput) => (item.name === undefined ? {} : { name: item.name })
   const chip = (item: MediaInput): PartDto => ({

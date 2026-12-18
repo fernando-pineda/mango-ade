@@ -1,5 +1,5 @@
 import { RiEraserLine, RiErrorWarningLine, RiSettings3Line } from "@remixicon/react"
-import { useEffect, useMemo, useState } from "react"
+import { Fragment, useEffect, useMemo, useState } from "react"
 
 import { AgentThinking } from "@/components/application/agent-thinking/agent-thinking"
 import { ScrollSurface } from "@/components/application/multi-agent-chat/scroll-surface"
@@ -22,8 +22,10 @@ import { DEFAULT_AVATAR } from "./avatar-model"
 import { PromptInputMentionField, useGroupSuggestions } from "./agent-mention-input"
 import { BotAvatar, BotStatusAvatar } from "./bot-avatar"
 import { useStickToBottom } from "./chat"
+import { DatePill, MessageActions, MessageAnchor, ReplyButton, ReplyPreview, SwipeToReply } from "./chat-bubble"
 import { ChatEventNotice } from "./chat-notice"
 import { AssistantParts, UserParts } from "./chat-parts"
+import { dayDividers } from "./chat-time"
 import { GroupAvatar } from "./group-avatar"
 import {
   clearGroupChat,
@@ -38,6 +40,7 @@ import {
 } from "./group-chat-store"
 import type { Avatar, ListedBot, ListedGroup, MessageDto, PartDto } from "./ipc"
 import { groupEditorStore } from "./organization"
+import { getReplyTarget, replyTargetOf, setReplyTarget, startReply, useReplyTarget } from "./reply"
 import { botsStore, groupKey, markGroupSeen } from "./store"
 
 export type GroupMemberView = { id: number; name: string; avatar: Avatar }
@@ -84,36 +87,74 @@ export function groupSubtitle(members: readonly GroupMemberView[]): string {
   return members.length === 1 ? "1 agent" : `${String(members.length)} agents`
 }
 
-function MemberHeader({ name, avatar, live }: { name: string; avatar: Avatar; live: boolean }) {
+function MemberName({ name }: { name: string }) {
+  return <span className="truncate text-body-2-medium text-text-primary">{name}</span>
+}
+
+function MemberAvatar({ avatar, live }: { avatar: Avatar; live: boolean }) {
   return (
-    <div className="flex min-w-0 items-center gap-2 px-1">
-      {live ? <BotStatusAvatar avatar={avatar} size={22} state="working" /> : <BotAvatar avatar={avatar} size={22} still />}
-      <span className="truncate text-body-2-medium text-text-primary">{name}</span>
-    </div>
+    <span className="mt-0.5 shrink-0">
+      {live ? <BotStatusAvatar avatar={avatar} size={28} state="working" /> : <BotAvatar avatar={avatar} size={28} still />}
+    </span>
   )
 }
 
-function GroupMessage({ place, message, members, index }: { place: PlaceId; message: MessageDto; members: readonly GroupMemberView[]; index: number }) {
+function GroupMessage({ place, group, message, members, index }: { place: PlaceId; group: number; message: MessageDto; members: readonly GroupMemberView[]; index: number }) {
   if (message.kind !== undefined || message.role === "system") return <ChatEventNotice message={message} />
-  if (message.role === "user") return <UserParts owner={{ place, bot: members[0]?.id ?? 0 }} parts={message.parts} />
+  const mine = message.role === "user"
   const author = message.member
   const current = members.find((member) => member.id === author?.botId)
+  const name = mine ? "You" : (author?.name ?? current?.name ?? "Agent")
+  const target = replyTargetOf(message, name, mine ? undefined : author?.botId)
+  const onReply = target === null ? undefined : () => { startReply(groupKey(place, group), target) }
+  const id = message.id ?? 0
   return (
-    <div className="flex min-w-0 flex-col gap-1.5" data-group-reply={author?.botId}>
-      <MemberHeader avatar={author?.avatar ?? current?.avatar ?? DEFAULT_AVATAR} live={false} name={author?.name ?? current?.name ?? "Agent"} />
-      <AssistantParts live={false} messageKey={`group-${String(message.id ?? index)}`} owner={{ place, bot: author?.botId ?? 0 }} parts={message.parts} />
-    </div>
+    <MessageAnchor id={id > 0 ? id : undefined}>
+      <SwipeToReply onReply={onReply}>
+        {mine ? (
+          <UserParts owner={{ place, bot: members[0]?.id ?? 0 }} parts={message.parts} sentAtMs={message.sentAtMs}>
+            {onReply === undefined ? null : (
+              <MessageActions>
+                <ReplyButton onReply={onReply} />
+              </MessageActions>
+            )}
+          </UserParts>
+        ) : (
+          <div data-group-reply={author?.botId}>
+            <AssistantParts
+              avatar={<MemberAvatar avatar={author?.avatar ?? current?.avatar ?? DEFAULT_AVATAR} live={false} />}
+              header={<MemberName name={name} />}
+              live={false}
+              messageKey={`group-${String(message.id ?? index)}`}
+              owner={{ place, bot: author?.botId ?? 0 }}
+              parts={message.parts}
+              sentAtMs={message.sentAtMs}
+              onReply={onReply}
+            />
+          </div>
+        )}
+      </SwipeToReply>
+    </MessageAnchor>
   )
 }
 
 function LiveReply({ place, member, parts }: { place: PlaceId; member: GroupMemberView; parts: readonly PartDto[] }) {
   return (
-    <div className="flex min-w-0 flex-col gap-1.5" data-group-live={member.id}>
-      <MemberHeader avatar={member.avatar} live name={member.name} />
+    <div data-group-live={member.id}>
       {parts.length === 0 ? (
-        <AgentThinking className="px-1" label={`${member.name} is thinking`} variant="wave" />
+        <div className="flex items-start gap-2">
+          <MemberAvatar avatar={member.avatar} live />
+          <AgentThinking className="px-1" label={`${member.name} is thinking`} variant="wave" />
+        </div>
       ) : (
-        <AssistantParts live messageKey={`group-live-${String(member.id)}`} owner={{ place, bot: member.id }} parts={parts} />
+        <AssistantParts
+          live
+          avatar={<MemberAvatar avatar={member.avatar} live />}
+          header={<MemberName name={member.name} />}
+          messageKey={`group-live-${String(member.id)}`}
+          owner={{ place, bot: member.id }}
+          parts={parts}
+        />
       )}
     </div>
   )
@@ -134,6 +175,7 @@ export function GroupTranscript({
 }) {
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null)
   useStickToBottom(viewport, chat, groupKey(place, group))
+  const dividers = useMemo(() => dayDividers(chat.messages), [chat.messages])
   const replying = members.filter((member) => chat.replying.includes(member.id))
   if (chat.loading && chat.messages.length === 0) {
     return (
@@ -157,7 +199,10 @@ export function GroupTranscript({
     <ScrollSurface className="flex-1" contentClassName="px-4" fadeBottom label={`Group chat ${name}`} scrollRef={setViewport} surface="secondary">
       <div aria-busy={replying.length > 0} className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-6 py-6 select-text" data-chat="messages" data-group-chat="">
         {chat.messages.map((message, index) => (
-          <GroupMessage key={`${String(message.id ?? 0)}-${String(message.sentAtMs)}-${String(index)}`} index={index} members={members} message={message} place={place} />
+          <Fragment key={`${String(message.id ?? 0)}-${String(message.sentAtMs)}-${String(index)}`}>
+            {dividers.has(index) ? <DatePill sentAtMs={message.sentAtMs} /> : null}
+            <GroupMessage group={group} index={index} members={members} message={message} place={place} />
+          </Fragment>
         ))}
         {replying.map((member) => (
           <LiveReply key={member.id} member={member} parts={chat.live.get(member.id) ?? []} place={place} />
@@ -182,6 +227,7 @@ export function GroupTranscript({
 }
 
 export function useGroupActions(place: PlaceId, group: number, setDraft: (next: string) => void) {
+  const key = groupKey(place, group)
   return {
     submit: async ({ text, files }: PromptInputMessage) => {
       if (files.length > 0) {
@@ -189,11 +235,14 @@ export function useGroupActions(place: PlaceId, group: number, setDraft: (next: 
         return
       }
       if (text.trim() === "") return
+      const reply = getReplyTarget(key)
       setDraft("")
+      setReplyTarget(key, undefined)
       try {
-        await sendGroupChat(place, group, text)
+        await sendGroupChat(place, group, text, reply?.messageId)
       } catch {
         setDraft(text)
+        setReplyTarget(key, reply)
       }
     },
     stop: () => {
@@ -224,8 +273,18 @@ function GroupComposer({ place, listed, members, chat }: { place: PlaceId; liste
   const memberIds = useMemo(() => members.map((member) => member.id), [members])
   const suggestions = useGroupSuggestions(place, memberIds)
   const busy = isGroupBusy(chat)
+  const reply = useReplyTarget(groupKey(place, group.id))
   return (
     <div className="mx-auto w-full max-w-3xl shrink-0 px-4 pt-1 pb-4" data-chat-composer="" data-group-composer="">
+      {reply === undefined ? null : (
+        <ReplyPreview
+          className="mb-2"
+          target={reply}
+          onCancel={() => {
+            setReplyTarget(groupKey(place, group.id), undefined)
+          }}
+        />
+      )}
       <PromptInput allowSubmitWhileBusy busy={busy} value={draft} variant="pill" onSubmit={submit} onValueChange={setDraft}>
         <PromptInputBody>
           <PromptInputMentionField

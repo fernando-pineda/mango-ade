@@ -113,7 +113,7 @@ describe("group chat store", () => {
 
   it("sends text and reports a failed send without losing the conversation", async () => {
     await sendGroupChat("host", 4, "[@Ada](agent:studio:7) go")
-    expect(sendToBotGroup).toHaveBeenCalledWith("host", 4, "[@Ada](agent:studio:7) go")
+    expect(sendToBotGroup).toHaveBeenCalledWith("host", 4, "[@Ada](agent:studio:7) go", undefined)
     vi.mocked(sendToBotGroup).mockRejectedValueOnce(new Error("offline"))
     await expect(sendGroupChat("host", 4, "again")).rejects.toThrow("offline")
     expect(chat().error).toBe("Could not send: Error: offline")

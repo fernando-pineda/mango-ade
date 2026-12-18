@@ -6,7 +6,8 @@ import * as v from "valibot"
 import { NoReadyProvider } from "@/bots/bot-dialog"
 import { BotRow, useBotEntries, useBotsRefresh } from "@/bots/bot-row"
 import { folderEditorStore, groupEditorStore, useOrganized } from "@/bots/organization"
-import { FolderRow, GroupRow } from "@/bots/organization-rows"
+import { organizationErrorStore, useRootDropActive } from "@/bots/organization-drag"
+import { FolderRow, GroupRow, OrganizationDragPill } from "@/bots/organization-rows"
 import { botEditorStore, botKey, botsStore, groupKey, loadProviders, shownBotStore, shownGroupStore, usableProviders } from "@/bots/store"
 import { MangoLogo } from "@/components/brand/mango-logo"
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/base/context-menu/context-menu"
@@ -216,6 +217,8 @@ function AgentsPanel() {
       if (botsStore.get().get(place)?.providers == null) void loadProviders(place)
     }
   }, [noBots, connectedKey])
+  const rootDropActive = useRootDropActive()
+  const moveError = organizationErrorStore.use((current) => current)
   const providerLists = connected.map((snapshot) => botsByPlace.get(snapshot.place)?.providers)
   const noReadyProvider =
     providerLists.length > 0 &&
@@ -223,6 +226,7 @@ function AgentsPanel() {
 
   return (
       <div className="flex min-h-0 flex-1 flex-col">
+        <OrganizationDragPill />
         <SectionHeader
           addLabel="New session"
           extra={
@@ -260,8 +264,10 @@ function AgentsPanel() {
         />
         <div
           ref={scroller}
-          className="min-h-0 flex-1 overflow-y-auto px-[7px] pb-1"
+          className={cx("min-h-0 flex-1 overflow-y-auto px-[7px] pb-1 transition-colors duration-100", rootDropActive && "bg-background-tertiary-default/60")}
           data-agents-list=""
+          data-drop-active={rootDropActive ? "true" : undefined}
+          data-drop-root=""
         >
           {rows.length === 0 ? (
             noReadyProvider ? (
@@ -388,6 +394,11 @@ function AgentsPanel() {
               )
             })}
           </div>
+          {moveError === null ? null : (
+            <p className="px-2 py-1 text-caption-1-regular break-words text-text-destructive" role="alert">
+              {moveError}
+            </p>
+          )}
           {errors.map((error) => (
             <p key={error} className="px-2 py-1 text-caption-1-regular break-words text-text-destructive" role="alert">
               {error}
