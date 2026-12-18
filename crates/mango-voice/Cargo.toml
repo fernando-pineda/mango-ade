@@ -27,4 +27,4 @@ tokio-tungstenite.workspace = true
 [dev-dependencies]
 mango-vault.workspace = true
 mango-transport.workspace = true
-tokio = { workspace = true, features = ["fs", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "macros", "net", "rt", "rt-multi-thread", "sync", "test-util", "time"] }
