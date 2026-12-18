@@ -148,4 +148,28 @@ describe("WidgetRenderer", () => {
       [100, 0],
     ])
   })
+
+  it("highlights today and clears the week when the local week rolls over while it is open", () => {
+    vi.setSystemTime(new Date("2026-12-21T05:59:30Z"))
+    const monday = Date.parse("2026-12-21T06:00:00Z")
+    const spec: JsonObject = {
+      title: "Pills",
+      timezone: "America/Merida",
+      layout: {
+        type: "repeat",
+        items: "state.taken",
+        direction: "horizontal",
+        child: { type: "vstack", children: [{ type: "text", content: "{{index}}:{{item}}" }, { type: "text", content: "*", when: { path: "index", equals_path: "now.weekday" } }] },
+      },
+      state: { taken: [true, true, true, true, true, true, true] },
+      reset: { every: "week", state: { taken: [false, false, false, false, false, false, false] }, upcoming: [monday, monday + 7 * 86_400_000] },
+    }
+    const view = mount(spec, "medium", () => undefined)
+    expect(view.textContent).toBe("0:true1:true2:true3:true4:true5:true6:true*")
+    act(() => {
+      vi.advanceTimersByTime(30_000)
+    })
+    expect(view.textContent).toBe("0:false*1:false2:false3:false4:false5:false6:false")
+  })
+
 })
