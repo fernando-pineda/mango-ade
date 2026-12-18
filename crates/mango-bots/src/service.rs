@@ -20,8 +20,8 @@ use mango_protocol::bots::{
     Login, MAX_SENT_KEYS, MAX_TRANSFER_CHUNK_BYTES, MediaKind, MediaSource, Outcome, PageRequest,
     PageToolCall, Part, PeerBot, PromptKind, Provider, ProviderStatus, QueuedMessage, Role,
     Schedule, ScheduledTask, ScheduledTaskSpec, SessionOptions, TaskRunStatus, UiChartKind,
-    UiComponent, UiMedia, UiNumber, UiPlace, WorkTask, WorkTaskPatch, WorkTaskPriority,
-    WorkTaskSpec, WorkTaskStatus, present,
+    UiComponent, UiDesignOption, UiMedia, UiNumber, UiOptionPreview, UiPlace, WorkTask,
+    WorkTaskPatch, WorkTaskPriority, WorkTaskSpec, WorkTaskStatus, present,
 };
 use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
 use serde::Deserialize;
@@ -90,6 +90,17 @@ const MAX_CHART_SERIES: usize = 6;
 const MAX_CHART_POINTS: usize = 60;
 const MAX_AVATAR_FIELD_BYTES: usize = 64;
 const MAX_UI_COMPONENT_BYTES: usize = 128 * 1024;
+const MAX_UI_OPTIONS: usize = 4;
+const MAX_UI_OPTION_HTML_BYTES: usize = 64 * 1024;
+const UI_OPTION_HEIGHTS: std::ops::RangeInclusive<u32> = 120..=1600;
+const UNSAFE_UI_OPTION_MARKUP: [&str; 6] = [
+    "<script",
+    "<iframe",
+    "<object",
+    "<embed",
+    "javascript:",
+    "vbscript:",
+];
 const MAX_TOOL_OUTPUT_BYTES: usize = 64 * 1024;
 const MAX_READ_LINES: u32 = 500;
 const WAIT_LINES: u32 = 80;
@@ -5167,6 +5178,55 @@ impl<H: Host> Shared<H> {
                     size,
                 }
             }
+            UiComponent::UiOptions {
+                title,
+                prompt,
+                options,
+            } => {
+                if options.len() < 2 || options.len() > MAX_UI_OPTIONS {
+                    return Err(format!(
+                        "ui_options shows 2 to {MAX_UI_OPTIONS} design options"
+                    ));
+                }
+                let mut ids = HashSet::new();
+                if options.iter().any(|option| {
+                    option.id.trim().is_empty()
+                        || option.title.trim().is_empty()
+                        || !ids.insert(option.id.trim())
+                }) {
+                    return Err("every design option needs a unique id and a title".to_owned());
+                }
+                UiComponent::UiOptions {
+                    title,
+                    prompt,
+                    options: options
+                        .into_iter()
+                        .map(|option| {
+                            Ok(UiDesignOption {
+                                id: option.id.trim().to_owned(),
+                                preview: match option.preview {
+                                    UiOptionPreview::Html { html, height } => {
+                                        check_option_html(&option.title, &html, height)?;
+                                        UiOptionPreview::Html { html, height }
+                                    }
+                                    UiOptionPreview::Image { media: item } => {
+                                        if item.kind != MediaKind::Image {
+                                            return Err(format!(
+                                                "design option {} shows an image, not a video",
+                                                option.title
+                                            ));
+                                        }
+                                        UiOptionPreview::Image {
+                                            media: media(item)?,
+                                        }
+                                    }
+                                },
+                                ..option
+                            })
+                        })
+                        .collect::<Result<_, String>>()?,
+                }
+            }
         })
     }
 
@@ -6755,6 +6815,32 @@ fn check_workspace(dir: &str) -> Result<(), String> {
 
 fn random_key() -> Result<String, BotsError> {
     random_hex::<32>().map_err(|error| BotsError::Agent(error.to_string()))
+}
+
+fn check_option_html(title: &str, html: &str, height: Option<u32>) -> Result<(), String> {
+    if html.trim().is_empty() || html.len() > MAX_UI_OPTION_HTML_BYTES {
+        return Err(format!(
+            "design option {title} needs html of 1 byte to {} KiB",
+            MAX_UI_OPTION_HTML_BYTES / 1024
+        ));
+    }
+    let lower = html.to_ascii_lowercase();
+    if let Some(found) = UNSAFE_UI_OPTION_MARKUP
+        .iter()
+        .find(|unsafe_markup| lower.contains(*unsafe_markup))
+    {
+        return Err(format!(
+            "design option {title} contains {found}; mockups are static HTML and Tailwind classes only, so HTML-escape it when it is visible text"
+        ));
+    }
+    if height.is_some_and(|height| !UI_OPTION_HEIGHTS.contains(&height)) {
+        return Err(format!(
+            "a design option height is {} to {} px",
+            UI_OPTION_HEIGHTS.start(),
+            UI_OPTION_HEIGHTS.end()
+        ));
+    }
+    Ok(())
 }
 
 fn finite(numbers: impl IntoIterator<Item = UiNumber>) -> Result<(), String> {
