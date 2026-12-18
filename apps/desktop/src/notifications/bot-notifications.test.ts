@@ -154,12 +154,16 @@ describe("bot notifications", () => {
     clearBotToasts()
   })
 
-  it("notifies with OS banner + in-app toast when an unfocused agent finishes a reply and opens on click", async () => {
+  function notice(bot: number, outcome: "finished" | "failed", detail: string | null) {
+    receiveReport({ type: "notified", place: "host", bot, outcome, detail })
+  }
+
+  it("notifies with OS banner + in-app toast when an unfocused agent replies to the owner and opens on click", async () => {
     setBots("host", [{ bot: makeBot(1, "Ops"), replying: true }])
     stop = await startNotifications(false, false)
     focusHandler?.({ payload: false })
 
-    setBots("host", [{ bot: makeBot(1, "Ops"), replying: false }])
+    notice(1, "finished", "PR #120 opened")
     await flush()
 
     expect(botToastsStore.get()).toHaveLength(1)
@@ -170,7 +174,7 @@ describe("bot notifications", () => {
       botName: "Ops",
       kind: "done",
       headline: "Finished",
-      detail: null,
+      detail: "PR #120 opened",
     })
 
     expect(mocks.showOsNotification).toHaveBeenCalledTimes(1)
@@ -179,7 +183,7 @@ describe("bot notifications", () => {
     expect(osCall).toEqual({
       id: expect.any(Number) as number,
       title: "Ops",
-      body: "Finished · vps",
+      body: "Finished · vps\nPR #120 opened",
       thread: "bot:host:1",
       actionTypeId: null,
       extra: { kind: "bot", place: "host", bot: 1 },
@@ -208,7 +212,7 @@ describe("bot notifications", () => {
     setBots("host", [{ bot: makeBot(8, "Writer"), replying: true }])
     stop = await startNotifications(false, false)
 
-    setBots("host", [{ bot: makeBot(8, "Writer"), replying: false }])
+    notice(8, "finished", null)
     await flush()
 
     expect(botToastsStore.get()).toHaveLength(1)
@@ -220,7 +224,7 @@ describe("bot notifications", () => {
     stop = await startNotifications(false, true)
     focusHandler?.({ payload: false })
 
-    setBots("host", [{ bot: makeBot(9, "Mac"), replying: false }])
+    notice(9, "finished", null)
     await flush()
 
     const sent = mocks.showOsNotification.mock.calls[0]?.[0]
@@ -238,14 +242,13 @@ describe("bot notifications", () => {
     showBot("host", 2)
     stop = await startNotifications(false, false)
 
-    setBots("host", [{ bot: makeBot(2, "Reviewer"), replying: false }])
+    notice(2, "finished", "done")
     await flush()
     expect(botToastsStore.get()).toHaveLength(0)
     expect(mocks.showOsNotification).not.toHaveBeenCalled()
 
     focusHandler?.({ payload: false })
-    setBots("host", [{ bot: makeBot(2, "Reviewer"), replying: true }])
-    setBots("host", [{ bot: makeBot(2, "Reviewer"), replying: false }])
+    notice(2, "finished", "done")
     await flush()
 
     expect(botToastsStore.get()).toHaveLength(1)
@@ -255,39 +258,44 @@ describe("bot notifications", () => {
     expect(botToastsStore.get()).toHaveLength(0)
   })
 
-  it("stays quiet for replies to worker reports, peer agent messages and scheduled tasks", async () => {
+  it("stays quiet when a reply ends without a daemon notification", async () => {
+    setBots("host", [{ bot: makeBot(3, "Coordinator"), replying: false }])
     stop = await startNotifications(false, false)
-    for (const kind of ["agent-report", "bot-message", "scheduled-task"] as const) {
-      setBots("host", [{ bot: makeBot(3, "Coordinator"), replying: false }])
-      receiveReport({ place: "host", bot: 3, message: { role: "system", parts: [{ type: "text", text: "done" }], sentAtMs: 5, kind } })
-      setBots("host", [{ bot: makeBot(3, "Coordinator"), replying: true }])
-      setBots("host", [{ bot: makeBot(3, "Coordinator"), replying: false }])
-      await flush()
-    }
-    expect(botToastsStore.get()).toHaveLength(0)
-    expect(mocks.showOsNotification).not.toHaveBeenCalled()
+    focusHandler?.({ payload: false })
 
     setBots("host", [{ bot: makeBot(3, "Coordinator"), replying: true }])
+    receiveReport({ type: "turn", place: "host", bot: 3, replying: true })
     setBots("host", [{ bot: makeBot(3, "Coordinator"), replying: false }])
+    receiveReport({ type: "turn", place: "host", bot: 3, replying: false })
     await flush()
-    expect(botToastsStore.get()).toHaveLength(1)
-  })
 
-  it("still notifies the owner's reply when a worker report lands during that turn", async () => {
-    setBots("host", [{ bot: makeBot(7, "Lead"), replying: true }])
-    stop = await startNotifications(false, false)
-    receiveReport({ place: "host", bot: 7, message: { role: "system", parts: [{ type: "text", text: "done" }], sentAtMs: 5, kind: "agent-report" } })
-    setBots("host", [{ bot: makeBot(7, "Lead"), replying: false }])
-    await flush()
-    expect(botToastsStore.get()).toHaveLength(1)
-  })
-
-  it("only notifies when a reply ends, not while an agent stays idle or keeps replying", async () => {
-    setBots("host", [{ bot: makeBot(4, "Idle"), replying: false }])
-    stop = await startNotifications(false, false)
-    setBots("host", [{ bot: makeBot(4, "Idle"), replying: false }, { bot: makeBot(6, "Busy"), replying: true }])
-    await flush()
     expect(botToastsStore.get()).toHaveLength(0)
+    expect(mocks.showOsNotification).not.toHaveBeenCalled()
+  })
+
+  it("shows the failure reason when the daemon reports a failed reply", async () => {
+    setBots("host", [{ bot: makeBot(6, "Builder"), replying: true }])
+    stop = await startNotifications(false, false)
+    focusHandler?.({ payload: false })
+
+    notice(6, "failed", "provider timeout")
+    await flush()
+
+    expect(botToastsStore.get()[0]).toMatchObject({ kind: "failed", headline: "Failed", detail: "provider timeout" })
+    expect(mocks.showOsNotification.mock.calls[0]?.[0]).toMatchObject({ body: "Failed · vps\nprovider timeout" })
+  })
+
+  it("collapses whitespace and shortens a long reply in the notification", async () => {
+    setBots("host", [{ bot: makeBot(4, "Writer"), replying: true }])
+    stop = await startNotifications(false, false)
+
+    notice(4, "finished", `first line\n\n${"x".repeat(400)}`)
+    await flush()
+
+    const detail = botToastsStore.get()[0]?.detail ?? ""
+    expect(detail.startsWith("first line xxx")).toBe(true)
+    expect(detail.endsWith("...")).toBe(true)
+    expect(Array.from(detail)).toHaveLength(163)
   })
 
   it("respects notificationsEnabledStore when disabled and marks unseen cleanly", async () => {
@@ -295,7 +303,7 @@ describe("bot notifications", () => {
     setBots("host", [{ bot: makeBot(5, "Muted"), replying: true }])
     stop = await startNotifications(false, false)
 
-    setBots("host", [{ bot: makeBot(5, "Muted"), replying: false }])
+    notice(5, "finished", "hello")
     await flush()
 
     expect(botToastsStore.get()).toHaveLength(0)

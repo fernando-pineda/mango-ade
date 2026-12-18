@@ -146,12 +146,6 @@ export function compactionSummary(text: string): { headline: string; summary: st
   return { headline: match[1] ?? "Conversation compacted", summary: text.slice(match[0].length).trim() }
 }
 
-export const INTERNAL_KINDS: ReadonlySet<NonNullable<MessageDto["kind"]>> = new Set([
-  "agent-report",
-  "bot-message",
-  "scheduled-task",
-])
-
 export function outgoingFrom(text: string, staged: readonly StagedAttachment[]): Outgoing {
   const outgoing: Outgoing = { text, images: [], videos: [], files: [] }
   for (const { kind, input } of staged) {

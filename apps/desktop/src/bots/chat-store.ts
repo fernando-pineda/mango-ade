@@ -5,7 +5,6 @@ import {
   appendMessage,
   applyChunk,
   editedMessage,
-  INTERNAL_KINDS,
   isLastChunk,
   messageText,
   removedGeneration,
@@ -35,7 +34,7 @@ import {
   type PartDto,
   type QueuedDto,
 } from "./ipc"
-import { botKey, botsStore, markBotReplying, recordBotActivity, refreshBots } from "./store"
+import { botKey, botsStore, markBotReplying, publishBotNotice, recordBotActivity, refreshBots } from "./store"
 
 export type ChatStatus = "loading" | "idle" | "sending" | "streaming"
 
@@ -54,7 +53,6 @@ export const EMPTY_CHAT: BotChatState = { messages: [], live: null, status: "loa
 export const chatsStore = createStore<ReadonlyMap<string, BotChatState>>(new Map())
 
 const generations = new Map<string, number>()
-const silentTurns = new Set<string>()
 const pendingSent = new Map<string, MessageDto>()
 const resuming = new Set<string>()
 
@@ -216,7 +214,6 @@ async function startTurn(place: PlaceId, bot: number, { sent, messagesBefore, re
   const key = botKey(place, bot)
   const before = chatOf(key)
   const generation = nextGeneration(key)
-  silentTurns.delete(key)
   pendingSent.set(key, sent)
   markBotReplying(place, bot, true)
   patch(key, (previous) => ({ ...previous, messages: [...messagesBefore(previous.messages), sent], live: [], status: "sending", error: null }))
@@ -228,7 +225,6 @@ async function startTurn(place: PlaceId, bot: number, { sent, messagesBefore, re
       await settle(place, bot, generation, String(failure))
       return
     }
-    silentTurns.add(key)
     pendingSent.delete(key)
     markBotReplying(place, bot, false)
     patch(key, (previous) => ({
@@ -276,7 +272,6 @@ export function dismissChatError(place: PlaceId, bot: number): void {
 export function forgetChat(place: PlaceId, bot: number): void {
   const key = botKey(place, bot)
   generations.delete(key)
-  silentTurns.delete(key)
   pendingSent.delete(key)
   resuming.delete(key)
   if (!chatsStore.get().has(key)) return
@@ -360,6 +355,10 @@ function receiveLive(event: BotLiveEvent): void {
     receiveTurn(event.place, event.bot, event.replying)
     return
   }
+  if (event.type === "notified") {
+    publishBotNotice({ place: event.place, bot: event.bot, outcome: event.outcome, detail: event.detail })
+    return
+  }
   if (event.type === "generation") {
     applyGeneration(event.place, event.bot, event.generation)
     return
@@ -407,8 +406,6 @@ export function receiveReport(event: BotReport | BotLiveEvent): void {
   }
   const { place, bot, message } = event
   const key = botKey(place, bot)
-  const replying = listedReplying(place, bot)
-  if (message.kind !== undefined && INTERNAL_KINDS.has(message.kind) && !replying && !isChatBusy(chatOf(key))) silentTurns.add(key)
   recordBotActivity(place, bot, message.sentAtMs)
   if (!chatsStore.get().has(key)) return
   patch(key, (previous) => ({
@@ -416,8 +413,3 @@ export function receiveReport(event: BotReport | BotLiveEvent): void {
     messages: message.kind === "compaction" || message.kind === "clear" ? withBoundary(previous.messages, message, pendingSent.get(key)) : appendMessage(previous.messages, message),
   }))
 }
-
-export function takeSilentTurn(place: PlaceId, bot: number): boolean {
-  return silentTurns.delete(botKey(place, bot))
-}
-

@@ -1,6 +1,6 @@
 import { AnimatePresence, motion, useReducedMotion } from "motion/react"
 
-import { BotStatusAvatar } from "@/bots/bot-avatar"
+import { BotStatusAvatar, type AvatarState } from "@/bots/bot-avatar"
 import { CloseButton } from "@/components/base/buttons/close-button"
 import { cx } from "@/utils/cx"
 
@@ -13,7 +13,9 @@ import {
   type BotNotificationKind,
 } from "./bot-notifications"
 
-const KIND_BADGE: Record<BotNotificationKind, string> = { done: "Done" }
+const KIND_BADGE: Record<BotNotificationKind, string> = { done: "Done", failed: "Failed" }
+
+const KIND_AVATAR: Record<BotNotificationKind, AvatarState> = { done: "done", failed: "blocked" }
 
 export function BotNotificationToasts({ className }: { className?: string }) {
   const toasts = botToastsStore.use((current) => current)
@@ -51,7 +53,7 @@ export function BotNotificationToasts({ className }: { className?: string }) {
                     openBotFromNotification(item.place, item.bot)
                   }}
                 >
-                  <BotStatusAvatar avatar={item.avatar} className="mt-0.5" size={28} state={item.kind} stillWhenIdle />
+                  <BotStatusAvatar avatar={item.avatar} className="mt-0.5" size={28} state={KIND_AVATAR[item.kind]} stillWhenIdle />
                   <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                     <span className="flex w-full min-w-0 items-center gap-1.5">
                       <span className="truncate text-body-medium text-text-primary">{item.botName}</span>

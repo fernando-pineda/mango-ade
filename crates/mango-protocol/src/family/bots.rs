@@ -10,7 +10,7 @@ pub enum Bots {}
 
 impl Family for Bots {
     const ID: FamilyId = FamilyId::BOTS;
-    const VERSION: u16 = 25;
+    const VERSION: u16 = 26;
     type Request = BotsRequest;
     type Response = BotsResponse;
     type Event = BotEvent;
@@ -1442,6 +1442,12 @@ pub enum BotsResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BotNotificationKind {
+    Finished { snippet: Option<String> },
+    Failed { error: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BotEvent {
     Text(String),
     Reasoning(String),
@@ -1489,6 +1495,10 @@ pub enum BotEvent {
     Side {
         bot: BotId,
         pending: Vec<QueuedMessage>,
+    },
+    Notified {
+        bot: BotId,
+        kind: BotNotificationKind,
     },
 }
 
@@ -2344,7 +2354,20 @@ mod tests {
             postcard::from_bytes::<UiComponent>(&encoded).unwrap(),
             widget
         );
-        assert_eq!(Bots::VERSION, 25);
+        assert_eq!(Bots::VERSION, 26);
+    }
+
+    #[test]
+    fn owner_notifications_append_a_live_event() {
+        let event = BotEvent::Notified {
+            bot: BotId(1),
+            kind: BotNotificationKind::Finished {
+                snippet: Some("PR opened".to_owned()),
+            },
+        };
+        let encoded = postcard::to_stdvec(&event).unwrap();
+        assert_eq!(encoded[0], 17);
+        assert_eq!(postcard::from_bytes::<BotEvent>(&encoded).unwrap(), event);
     }
 
     #[test]
