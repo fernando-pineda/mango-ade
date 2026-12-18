@@ -59,7 +59,7 @@ function StoredVideo({ owner, part }: { owner: Owner; part: Extract<PartDto, { t
   return <video aria-label={part.name ?? "Video"} className="max-h-72 w-full rounded-xl bg-background-tertiary-default" controls data-part="video" playsInline preload="metadata" src={url} />
 }
 
-export function PartView({ owner, part, live }: { owner: Owner; part: PartDto; live: boolean }) {
+export function PartView({ fit = false, owner, part, live }: { fit?: boolean; owner: Owner; part: PartDto; live: boolean }) {
   switch (part.type) {
     case "text":
       return <StreamedText animate={live} text={part.text} />
@@ -90,7 +90,7 @@ export function PartView({ owner, part, live }: { owner: Owner; part: PartDto; l
         </Suspense>
       )
     case "reply":
-      return <QuotedReply place={owner.place} reply={part} />
+      return <QuotedReply fit={fit} place={owner.place} reply={part} />
   }
 }
 
@@ -193,7 +193,7 @@ export function UserParts({
   const text = parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
   const reply = parts.find((part) => part.type === "reply")
   const media = parts.filter((part) => part.type !== "text" && part.type !== "reply")
-  const quote = reply === undefined ? null : <PartView live={false} owner={owner} part={reply} />
+  const quote = reply === undefined ? null : <PartView fit={!bubble} live={false} owner={owner} part={reply} />
   const mediaRow =
     media.length === 0 ? null : (
       <div className={cx("flex max-w-full min-w-0 flex-wrap gap-2", !bubble && "justify-end")}>

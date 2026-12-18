@@ -103,12 +103,15 @@ function QuoteAuthor({ place, target }: { place: PlaceId; target: ReplyTarget })
   )
 }
 
-export function QuotedReply({ place, reply }: { place: PlaceId; reply: ReplyTarget }) {
+export function QuotedReply({ fit = false, place, reply }: { fit?: boolean; place: PlaceId; reply: ReplyTarget }) {
   const jump = useContext(QuoteJumpContext)
   const excerpt = plainExcerpt(reply.excerpt)
   return (
     <button
-      className="flex w-full min-w-0 cursor-pointer flex-col gap-0.5 rounded-lg border border-separator-border bg-background-secondary-default px-2.5 py-1.5 text-start"
+      className={cx(
+        "flex min-w-0 cursor-pointer flex-col gap-0.5 rounded-lg border border-separator-border bg-background-secondary-default px-2.5 py-1.5 text-start",
+        fit ? "w-fit max-w-full" : "w-full",
+      )}
       data-quoted-reply={reply.messageId}
       title={excerpt}
       type="button"
@@ -117,7 +120,9 @@ export function QuotedReply({ place, reply }: { place: PlaceId; reply: ReplyTarg
       }}
     >
       <QuoteAuthor place={place} target={reply} />
-      <span className="line-clamp-2 w-full min-w-0 overflow-hidden text-caption-1-regular text-text-secondary [overflow-wrap:anywhere]">{excerpt}</span>
+      <span className={cx("line-clamp-2 min-w-0 overflow-hidden text-caption-1-regular text-text-secondary [overflow-wrap:anywhere]", fit ? "max-w-full" : "w-full")}>
+        {excerpt}
+      </span>
     </button>
   )
 }
