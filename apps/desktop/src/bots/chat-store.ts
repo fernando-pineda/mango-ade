@@ -56,6 +56,9 @@ export const chatsStore = createStore<ReadonlyMap<string, BotChatState>>(new Map
 const generations = new Map<string, number>()
 const pendingSent = new Map<string, MessageDto>()
 const resuming = new Set<string>()
+const watched = new Map<string, number>()
+const fetching = new Set<string>()
+const startedWhileFetching = new Set<string>()
 
 function chatOf(key: string): BotChatState {
   return chatsStore.get().get(key) ?? EMPTY_CHAT
@@ -98,15 +101,39 @@ function merged(key: string, history: readonly MessageDto[], previous: readonly 
   )
 }
 
+export function watchChat(place: PlaceId, bot: number): () => void {
+  const key = botKey(place, bot)
+  watched.set(key, (watched.get(key) ?? 0) + 1)
+  return () => {
+    const left = (watched.get(key) ?? 1) - 1
+    if (left > 0) watched.set(key, left)
+    else watched.delete(key)
+  }
+}
+
+async function fetchHistory(key: string, place: PlaceId, bot: number): ReturnType<typeof botHistory> {
+  fetching.add(key)
+  startedWhileFetching.delete(key)
+  try {
+    return await botHistory(place, bot)
+  } finally {
+    fetching.delete(key)
+  }
+}
+
+function replyingNow(key: string, replying: readonly PartDto[] | null): boolean {
+  return startedWhileFetching.delete(key) || replying !== null
+}
+
 async function reloadAfterTurn(place: PlaceId, bot: number, generation: number, error: string | null, deferFailure: boolean): Promise<void> {
   const key = botKey(place, bot)
   void refreshBots(place)
   try {
-    const history = await botHistory(place, bot)
+    const history = await fetchHistory(key, place, bot)
     if (!current(key, generation)) return
     patch(key, (previous) => ({ messages: merged(key, history.messages, previous.messages), live: null, status: "idle", error, queue: history.queue, side: history.side, stale: false }))
     pendingSent.delete(key)
-    if (history.replying !== null) void attachChat(place, bot)
+    if (replyingNow(key, history.replying)) void attachChat(place, bot)
   } catch (failure) {
     if (!current(key, generation)) return
     patch(key, (previous) => ({ ...previous, live: null, status: "idle", error: deferFailure ? null : (error ?? String(failure)), stale: deferFailure }))
@@ -139,11 +166,11 @@ export async function loadChat(place: PlaceId, bot: number): Promise<void> {
   const generation = nextGeneration(key)
   patch(key, (previous) => previous)
   try {
-    const history = await botHistory(place, bot)
+    const history = await fetchHistory(key, place, bot)
     if (!current(key, generation)) return
     patch(key, (previous) => ({ messages: merged(key, history.messages, previous.messages), live: null, status: "idle", error: null, queue: history.queue, side: history.side, stale: false }))
     pendingSent.delete(key)
-    if (history.replying !== null) await attachChat(place, bot)
+    if (replyingNow(key, history.replying)) await attachChat(place, bot)
   } catch (failure) {
     if (!current(key, generation)) return
     patch(key, (previous) => ({ ...previous, status: "idle", error: `Could not load the conversation: ${String(failure)}` }))
@@ -274,6 +301,7 @@ export function dismissChatError(place: PlaceId, bot: number): void {
 export function forgetChat(place: PlaceId, bot: number): void {
   const key = botKey(place, bot)
   generations.delete(key)
+  startedWhileFetching.delete(key)
   pendingSent.delete(key)
   resuming.delete(key)
   if (!chatsStore.get().has(key)) return
@@ -324,6 +352,14 @@ function receiveRewound(place: PlaceId, bot: number, fromId: number): void {
 function receiveTurn(place: PlaceId, bot: number, replying: boolean): void {
   if (!replying && listedReplying(place, bot)) recordBotActivity(place, bot, Date.now())
   markBotReplying(place, bot, replying)
+  const key = botKey(place, bot)
+  if (!replying) {
+    startedWhileFetching.delete(key)
+    return
+  }
+  if (!watched.has(key)) return
+  if (fetching.has(key)) startedWhileFetching.add(key)
+  else if (chatsStore.get().has(key) && !isChatBusy(chatOf(key))) void attachChat(place, bot)
 }
 
 function patchGeneration(place: PlaceId, bot: number, id: number, change: (generation: GenerationDto) => GenerationDto): void {

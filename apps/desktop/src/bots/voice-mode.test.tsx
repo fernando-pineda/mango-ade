@@ -26,8 +26,8 @@ import { settingsSectionStore, viewStore } from "@/state/view"
 
 import { startCapture } from "./voice-audio"
 import { hangupVoice, sendVoiceAudio, startVoice, voiceStatus, type VoiceEventDto, type VoiceStatus } from "./voice-ipc"
-import { VoiceModeBar, VoiceModeButton } from "./voice-mode"
-import { endVoiceMode, voiceCallStore, voiceStatusStore } from "./voice-store"
+import { VoiceControls, VoiceHalo, VoiceLiveStatus, VoiceModeButton } from "./voice-mode"
+import { endVoiceMode, voiceCallStore, voiceLine, voiceStatusStore, type VoiceCall } from "./voice-store"
 
 const STATUS: VoiceStatus = {
   supported: true,
@@ -48,16 +48,47 @@ function pointer(type: string, pointerType: string): Event {
   return event
 }
 
+function Composer() {
+  return (
+    <VoiceHalo bot={7} place="host" radius={28}>
+      <div data-composer="">
+        <VoiceLiveStatus agent="Pip" bot={7} place="host" />
+        <VoiceControls agent="Pip" bot={7} place="host" />
+        <VoiceModeButton agent="Pip" bot={7} place="host" />
+      </div>
+    </VoiceHalo>
+  )
+}
+
 async function render() {
   await act(async () => {
-    root.render(
-      <>
-        <VoiceModeBar agent="Pip" bot={7} place="host" />
-        <VoiceModeButton agent="Pip" bot={7} place="host" />
-      </>,
-    )
+    root.render(<Composer />)
     await Promise.resolve()
   })
+}
+
+function status(): HTMLElement | null {
+  return host.querySelector<HTMLElement>("[data-voice-status]")
+}
+
+function halo(): HTMLElement {
+  const element = host.querySelector<HTMLElement>("[data-voice-halo]")
+  if (element === null) throw new Error("no halo")
+  return element
+}
+
+function animations(): string[] {
+  return [...host.querySelectorAll<SVGElement>(".bui-composer-loader-rect")].map((rect) => rect.style.animation)
+}
+
+let frames: FrameRequestCallback[] = []
+
+function runFrames(count: number) {
+  for (let index = 0; index < count; index += 1) {
+    const pending = frames
+    frames = []
+    for (const frame of pending) frame(index * 16)
+  }
 }
 
 function voiceButton(): HTMLButtonElement {
@@ -77,6 +108,9 @@ beforeAll(() => {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  frames = []
+  vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) => frames.push(frame))
+  vi.stubGlobal("cancelAnimationFrame", vi.fn())
   voiceStatusStore.set(new Map())
   voiceCallStore.set(null)
   viewStore.set("bots")
@@ -93,6 +127,7 @@ afterEach(() => {
   })
   host.remove()
   document.body.innerHTML = ""
+  vi.unstubAllGlobals()
 })
 
 describe("Voice Mode button", () => {
@@ -144,7 +179,7 @@ describe("Voice Mode button", () => {
     expect(startVoice).not.toHaveBeenCalled()
   })
 
-  it("starts Voice Mode with a key and drives the voice bar through a live call", async () => {
+  it("runs the whole call inside the composer: status, heard words, mute, speaker and end", async () => {
     vi.mocked(voiceStatus).mockResolvedValue({ ...STATUS, configured: true })
     let emit: (event: VoiceEventDto) => void = () => undefined
     vi.mocked(startVoice).mockImplementation((_place, _bot, onEvent) => {
@@ -161,53 +196,153 @@ describe("Voice Mode button", () => {
     const button = voiceButton()
     expect(button.dataset.voiceMode).toBe("ready")
     expect(button.hasAttribute("aria-disabled")).toBe(false)
+    expect(status()).toBeNull()
+    expect(halo().dataset.voiceHalo).toBe("idle")
+    expect(host.querySelector("[data-voice-mic]")).toBeNull()
 
     await act(async () => {
       button.click()
       for (let i = 0; i < 4; i += 1) await Promise.resolve()
     })
     expect(startVoice).toHaveBeenCalledWith("host", 7, expect.any(Function))
-    const bar = () => host.querySelector<HTMLElement>("[data-voice-bar]")
-    expect(bar()?.dataset.voicePhase).toBe("connecting")
-    expect(bar()?.textContent).toContain("Connecting to Gemini Live")
+    expect(status()?.dataset.voiceStatus).toBe("connecting")
+    expect(status()?.textContent).toContain("Connecting to Gemini Live")
+    expect(halo().dataset.voiceHalo).toBe("active")
+    expect(host.querySelector("[data-voice-bar]")).toBeNull()
 
     act(() => {
       chunk(Uint8Array.from([1, 2, 3]))
       emit({ type: "live" })
-      emit({ type: "transcript", speaker: "owner", text: "run the" })
+      emit({ type: "transcript", speaker: "owner", text: " run the" })
       emit({ type: "transcript", speaker: "owner", text: " tests" })
     })
     expect(sendVoiceAudio).toHaveBeenCalledWith(41, "AQID")
-    expect(bar()?.dataset.voicePhase).toBe("live")
-    expect(bar()?.textContent).toContain("Listening")
-    expect(bar()?.querySelector("[data-voice-transcript]")?.textContent).toBe("run the tests")
+    expect(status()?.dataset.voiceStatus).toBe("live")
+    expect(status()?.textContent).toContain("Listening")
+    expect(host.querySelector("[data-voice-heard]")?.textContent).toBe("run the tests")
 
     act(() => {
       emit({ type: "tool", name: "send_to_agent", running: true })
     })
-    expect(bar()?.textContent).toContain("Passing it to Pip")
+    expect(status()?.textContent).toContain("Passing it to Pip")
+    expect(host.querySelector("[data-voice-heard]")?.textContent).toBe("Talk to Pip…")
     act(() => {
       emit({ type: "tool", name: "send_to_agent", running: false })
       emit({ type: "audio", pcm: "AAAA" })
-      emit({ type: "transcript", speaker: "agent", text: "Sent it over." })
+      emit({ type: "transcript", speaker: "agent", text: "On it." })
     })
-    expect(bar()?.textContent).toContain("Speaking")
-    expect(bar()?.querySelector("[data-voice-transcript]")?.textContent).toBe("Sent it over.")
+    expect(status()?.textContent).toContain("Speaking")
+    expect(voiceCallStore.get()?.said).toBe("On it.")
+    act(() => {
+      emit({ type: "turnComplete" })
+    })
+    expect(voiceCallStore.get()?.said).toBe("On it.")
 
-    const mic = bar()?.querySelector<HTMLButtonElement>("[data-voice-mic]")
+    act(() => {
+      emit({ type: "transcript", speaker: "agent", text: "Pip says the logs are clean." })
+      emit({ type: "transcript", speaker: "owner", text: "great, and" })
+    })
+    expect(voiceCallStore.get()?.said).toBe("Pip says the logs are clean.")
+    act(() => {
+      emit({ type: "turnComplete" })
+    })
+    expect(voiceCallStore.get()?.said).toBe("")
+    expect(host.querySelector("[data-voice-heard]")?.textContent).toBe("great, and")
+    act(() => {
+      emit({ type: "transcript", speaker: "agent", text: "Sure." })
+      emit({ type: "turnComplete" })
+    })
+    expect(host.querySelector("[data-voice-heard]")?.textContent).toBe("Talk to Pip…")
+
+    const mic = host.querySelector<HTMLButtonElement>("[data-voice-mic]")
     act(() => {
       mic?.click()
     })
     expect(mic?.getAttribute("aria-pressed")).toBe("true")
-    expect(voiceButton().getAttribute("aria-pressed")).toBe("true")
+    const speaker = host.querySelector<HTMLButtonElement>("[data-voice-speaker]")
+    act(() => {
+      speaker?.click()
+    })
+    expect(speaker?.getAttribute("aria-pressed")).toBe("true")
 
     await act(async () => {
-      bar()?.querySelector<HTMLButtonElement>("[data-voice-end]")?.click()
+      host.querySelector<HTMLButtonElement>("[data-voice-end]")?.click()
       await Promise.resolve()
     })
     expect(hangupVoice).toHaveBeenCalledWith(41)
     expect(stop).toHaveBeenCalled()
-    expect(bar()).toBeNull()
+    expect(status()).toBeNull()
+    expect(host.querySelector("[data-voice-end]")).toBeNull()
+    expect(halo().dataset.voiceHalo).toBe("idle")
+  })
+
+  it("grows the halo with the voice level without touching the orbit animation", async () => {
+    vi.mocked(voiceStatus).mockResolvedValue({ ...STATUS, configured: true })
+    let emit: (event: VoiceEventDto) => void = () => undefined
+    vi.mocked(startVoice).mockImplementation((_place, _bot, onEvent) => {
+      emit = onEvent
+      return Promise.resolve(3)
+    })
+    vi.mocked(startCapture).mockResolvedValue({ stop: vi.fn() })
+    await render()
+    await act(async () => {
+      voiceButton().click()
+      for (let i = 0; i < 4; i += 1) await Promise.resolve()
+    })
+    act(() => {
+      emit({ type: "live" })
+    })
+    const orbit = animations()
+    expect(orbit.length).toBeGreaterThan(0)
+    expect(orbit.every((animation) => animation.includes("bui-composer-loader-dash"))).toBe(true)
+    const level = () => Number(halo().style.getPropertyValue("--voice-level"))
+    runFrames(5)
+    expect(level()).toBe(0)
+    expect(halo().style.getPropertyValue("--voice-level")).toBe("0.000")
+
+    act(() => {
+      emit({ type: "audio", pcm: "AAAA" })
+    })
+    runFrames(3)
+    const loud = level()
+    expect(loud).toBeGreaterThan(0.3)
+    runFrames(10)
+    expect(level()).toBeGreaterThan(loud)
+    expect(animations()).toEqual(orbit)
+
+    act(() => {
+      voiceCallStore.set({ ...(voiceCallStore.get() as VoiceCall), speaking: false, micLevel: 0 })
+    })
+    const peak = level()
+    runFrames(1)
+    expect(level()).toBeLessThan(peak)
+    expect(level()).toBeGreaterThan(peak * 0.8)
+    expect(animations()).toEqual(orbit)
+    const aura = host.querySelector<HTMLElement>("[data-voice-aura]")
+    expect(aura?.style.inset).toContain("var(--voice-level, 0)")
+  })
+
+  it("keeps the halo still when the system asks for reduced motion", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("reduce") }))
+    vi.mocked(voiceStatus).mockResolvedValue({ ...STATUS, configured: true })
+    let emit: (event: VoiceEventDto) => void = () => undefined
+    vi.mocked(startVoice).mockImplementation((_place, _bot, onEvent) => {
+      emit = onEvent
+      return Promise.resolve(4)
+    })
+    vi.mocked(startCapture).mockResolvedValue({ stop: vi.fn() })
+    await render()
+    await act(async () => {
+      voiceButton().click()
+      for (let i = 0; i < 4; i += 1) await Promise.resolve()
+    })
+    act(() => {
+      emit({ type: "live" })
+      emit({ type: "audio", pcm: "AAAA" })
+    })
+    runFrames(5)
+    expect(frames).toHaveLength(0)
+    expect(halo().style.getPropertyValue("--voice-level")).toBe("")
   })
 
   it("ends the call when its chat closes but not on a StrictMode remount", async () => {
@@ -217,8 +352,7 @@ describe("Voice Mode button", () => {
     await act(async () => {
       root.render(
         <StrictMode>
-          <VoiceModeBar agent="Pip" bot={7} place="host" />
-          <VoiceModeButton agent="Pip" bot={7} place="host" />
+          <Composer />
         </StrictMode>,
       )
       await Promise.resolve()
@@ -239,7 +373,7 @@ describe("Voice Mode button", () => {
     expect(hangupVoice).toHaveBeenCalledWith(12)
   })
 
-  it("keeps the reason on screen when the call fails", async () => {
+  it("keeps the reason inside the composer when the call fails", async () => {
     vi.mocked(voiceStatus).mockResolvedValue({ ...STATUS, configured: true })
     vi.mocked(startVoice).mockImplementation((_place, _bot, onEvent) => {
       queueMicrotask(() => {
@@ -253,13 +387,14 @@ describe("Voice Mode button", () => {
       voiceButton().click()
       for (let i = 0; i < 6; i += 1) await Promise.resolve()
     })
-    const bar = host.querySelector<HTMLElement>("[data-voice-bar]")
-    expect(bar?.dataset.voicePhase).toBe("ended")
-    expect(bar?.textContent).toContain("API key not valid")
+    expect(status()?.dataset.voiceStatus).toBe("ended")
+    expect(status()?.textContent).toContain("API key not valid")
+    expect(host.querySelector("[data-voice-end]")).toBeNull()
+    expect(halo().dataset.voiceHalo).toBe("idle")
     act(() => {
-      bar?.querySelector<HTMLButtonElement>('[aria-label="Dismiss"]')?.click()
+      host.querySelector<HTMLButtonElement>("[data-voice-dismiss]")?.click()
     })
-    expect(host.querySelector("[data-voice-bar]")).toBeNull()
+    expect(status()).toBeNull()
   })
 
   it("says the microphone is blocked in plain words", async () => {
@@ -271,7 +406,40 @@ describe("Voice Mode button", () => {
       voiceButton().click()
       for (let i = 0; i < 6; i += 1) await Promise.resolve()
     })
-    expect(host.querySelector("[data-voice-bar]")?.textContent).toContain("Allow microphone access")
+    expect(status()?.textContent).toContain("Allow microphone access")
     expect(hangupVoice).toHaveBeenCalledWith(9)
+  })
+})
+
+describe("spoken reply in the chat", () => {
+  const call: VoiceCall = {
+    place: "host",
+    bot: 7,
+    phase: "live",
+    micMuted: false,
+    agentMuted: false,
+    speaking: true,
+    micLevel: 0,
+    agentLevel: 0,
+    heard: "",
+    said: "On it, checking the logs.",
+    saidAfter: 10,
+    fresh: false,
+    sent: false,
+    ownerLast: false,
+    tool: null,
+    error: null,
+  }
+  const owner = { id: 11, role: "user" as const, parts: [{ type: "text" as const, text: "check the logs" }], sentAtMs: 1 }
+  const reply = { id: 12, role: "assistant" as const, parts: [{ type: "text" as const, text: "Logs are clean." }], sentAtMs: 2 }
+
+  it("shows what Gemini says until the agent's own reply lands after it", () => {
+    expect(voiceLine(call, [])).toBe("On it, checking the logs.")
+    expect(voiceLine(call, [owner])).toBe("On it, checking the logs.")
+    expect(voiceLine(call, [{ ...reply, id: 9 }])).toBe("On it, checking the logs.")
+    expect(voiceLine(call, [owner, reply])).toBeNull()
+    expect(voiceLine({ ...call, said: "  " }, [])).toBeNull()
+    expect(voiceLine({ ...call, phase: "ended" }, [])).toBeNull()
+    expect(voiceLine(null, [])).toBeNull()
   })
 })

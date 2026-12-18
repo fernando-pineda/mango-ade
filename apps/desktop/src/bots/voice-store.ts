@@ -3,6 +3,11 @@ import { useEffect } from "react"
 import type { PlaceId } from "@/lib/ipc"
 import { createStore } from "@/lib/store"
 
+import { persistedId } from "./chat-model"
+import { chatsStore } from "./chat-store"
+import type { MessageDto } from "./ipc"
+import { botKey } from "./store"
+
 import { base64ToBytes, bytesToBase64, Playback, startCapture, type Capture } from "./voice-audio"
 import { hangupVoice, sendVoiceAudio, startVoice, voiceStatus, type VoiceEventDto, type VoiceStatus } from "./voice-ipc"
 
@@ -17,9 +22,12 @@ export type VoiceCall = {
   speaking: boolean
   micLevel: number
   agentLevel: number
-  owner: string
-  agent: string
-  lastSpeaker: "owner" | "agent" | null
+  heard: string
+  said: string
+  saidAfter: number
+  fresh: boolean
+  sent: boolean
+  ownerLast: boolean
   tool: string | null
   error: string | null
 }
@@ -55,16 +63,43 @@ export function useVoiceCall(place: PlaceId, bot: number): VoiceCall | null {
   return voiceCallStore.use((call) => (call !== null && call.place === place && call.bot === bot ? call : null))
 }
 
+export function useVoicePhase(place: PlaceId, bot: number): VoicePhase | null {
+  return voiceCallStore.use((call) => (call !== null && call.place === place && call.bot === bot ? call.phase : null))
+}
+
+export function voiceLevel(call: VoiceCall | null): number {
+  if (call === null || call.phase !== "live") return 0
+  if (call.speaking) return call.agentMuted ? 0 : call.agentLevel
+  return call.micMuted ? 0 : call.micLevel
+}
+
+export function voiceLine(call: VoiceCall | null, messages: readonly MessageDto[]): string | null {
+  if (call === null || call.phase === "ended" || call.said.trim() === "") return null
+  const answered = messages.some((message) => message.role === "assistant" && message.kind === undefined && persistedId(message) > call.saidAfter)
+  return answered ? null : call.said
+}
+
+export function useVoiceLine(place: PlaceId, bot: number, messages: readonly MessageDto[]): string | null {
+  return voiceCallStore.use((call) => (call !== null && call.place === place && call.bot === bot ? voiceLine(call, messages) : null))
+}
+
+function latestMessageId(call: VoiceCall): number {
+  const messages = chatsStore.get().get(botKey(call.place, call.bot))?.messages ?? []
+  return messages.reduce((latest, message) => Math.max(latest, persistedId(message)), 0)
+}
+
 function update(change: (call: VoiceCall) => Partial<VoiceCall>) {
   const call = voiceCallStore.get()
   if (call !== null) voiceCallStore.set({ ...call, ...change(call) })
 }
 
+const DISPATCH_TOOLS = new Set(["send_to_agent", "stop_agent"])
+
 function transcript(call: VoiceCall, speaker: "owner" | "agent", text: string): Partial<VoiceCall> {
-  const fresh = call.lastSpeaker !== speaker
-  return speaker === "owner"
-    ? { owner: fresh ? text.trimStart() : call.owner + text, lastSpeaker: speaker }
-    : { agent: fresh ? text.trimStart() : call.agent + text, lastSpeaker: speaker }
+  if (speaker === "owner") return { heard: call.heard === "" ? text.trimStart() : call.heard + text, ownerLast: true }
+  return call.fresh
+    ? { said: text.trimStart(), saidAfter: latestMessageId(call), fresh: false, ownerLast: false }
+    : { said: call.said + text, ownerLast: false }
 }
 
 function handle(current: Session, event: VoiceEventDto) {
@@ -78,7 +113,7 @@ function handle(current: Session, event: VoiceEventDto) {
       return
     case "audio": {
       const agentLevel = current.playback.play(base64ToBytes(event.pcm))
-      update(() => ({ speaking: true, agentLevel }))
+      update(() => ({ speaking: true, agentLevel, ownerLast: false }))
       return
     }
     case "transcript":
@@ -86,11 +121,17 @@ function handle(current: Session, event: VoiceEventDto) {
       return
     case "interrupted":
       current.playback.interrupt()
+      update(() => ({ fresh: true }))
       return
     case "turnComplete":
+      update((call) => ({ heard: call.ownerLast ? call.heard : "", said: call.sent ? call.said : "", sent: false, fresh: true }))
       return
     case "tool":
-      update(() => ({ tool: event.running ? event.name : null }))
+      update((call) => ({
+        tool: event.running ? event.name : null,
+        heard: event.running && DISPATCH_TOOLS.has(event.name) ? "" : call.heard,
+        sent: call.sent || (event.running && event.name === "send_to_agent"),
+      }))
       return
     case "ended":
       finish(event.reason)
@@ -139,9 +180,12 @@ export function startVoiceMode(place: PlaceId, bot: number) {
     speaking: false,
     micLevel: 0,
     agentLevel: 0,
-    owner: "",
-    agent: "",
-    lastSpeaker: null,
+    heard: "",
+    said: "",
+    saidAfter: 0,
+    fresh: true,
+    sent: false,
+    ownerLast: false,
     tool: null,
     error: null,
   })

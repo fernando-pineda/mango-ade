@@ -21,7 +21,7 @@ vi.mock("./ipc", () => ({
   setBotProviderEnabled: vi.fn(),
 }))
 
-import { attachChat, chatsStore, editChatMessage, forgetChat, loadChat, queueChat, receiveReport, resumeChat, sendChat, steerQueuedChat, unqueueChat } from "./chat-store"
+import { attachChat, chatsStore, editChatMessage, forgetChat, loadChat, queueChat, receiveReport, resumeChat, sendChat, steerQueuedChat, unqueueChat, watchChat } from "./chat-store"
 import { botActivityStore, botsStore, subscribeBotNotices, type BotNotice } from "./store"
 import type { ChunkDto, HistoryDto } from "./ipc"
 
@@ -645,6 +645,55 @@ describe("bot chat store", () => {
       await settling
       await flush()
       expect(chat()?.messages.map((message) => message.id)).toEqual([1, 2])
+    })
+  })
+
+  describe("when a turn starts on its own, as Voice Mode does", () => {
+    it("streams it into a chat on screen and leaves chats nobody watches alone", async () => {
+      mocks.subscribeBot.mockResolvedValue(true)
+      await loadChat("host", 1)
+      receiveReport({ type: "turn", place: "host", bot: 1, replying: true })
+      expect(mocks.subscribeBot).not.toHaveBeenCalled()
+
+      receiveReport({ type: "turn", place: "host", bot: 1, replying: false })
+      const unwatch = watchChat("host", 1)
+      receiveReport({ type: "turn", place: "host", bot: 1, replying: true })
+      await flush()
+      expect(mocks.subscribeBot).toHaveBeenCalledTimes(1)
+      expect(chat()?.status).toBe("streaming")
+      unwatch()
+    })
+
+    it("attaches the next queued turn that starts while the finished reply is still reloading", async () => {
+      let emit: OnChunk = () => {}
+      mocks.subscribeBot.mockImplementation((_place: string, _bot: number, onChunk: OnChunk) => {
+        emit = onChunk
+        return Promise.resolve(true)
+      })
+      const unwatch = watchChat("host", 1)
+      await loadChat("host", 1)
+      receiveReport({ type: "turn", place: "host", bot: 1, replying: true })
+      await flush()
+      expect(mocks.subscribeBot).toHaveBeenCalledTimes(1)
+
+      let release: (history: HistoryDto) => void = () => {}
+      mocks.botHistory.mockReturnValueOnce(new Promise<HistoryDto>((resolve) => { release = resolve }))
+      emit({ type: "finished" })
+      await flush()
+      receiveReport({ type: "turn", place: "host", bot: 1, replying: false })
+      receiveReport({ type: "turn", place: "host", bot: 1, replying: true })
+      expect(mocks.subscribeBot).toHaveBeenCalledTimes(1)
+      release(EMPTY)
+      await flush()
+      expect(mocks.subscribeBot).toHaveBeenCalledTimes(2)
+      expect(chat()?.status).toBe("streaming")
+
+      mocks.botHistory.mockResolvedValue(EMPTY)
+      emit({ type: "finished" })
+      await flush()
+      expect(mocks.subscribeBot).toHaveBeenCalledTimes(2)
+      expect(chat()?.status).toBe("idle")
+      unwatch()
     })
   })
 })

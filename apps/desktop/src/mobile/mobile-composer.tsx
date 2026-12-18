@@ -58,6 +58,9 @@ export function MobileComposer({
   attachments = true,
   mentions,
   above = null,
+  frame,
+  field,
+  submit = true,
   onSubmit,
   onStop,
   onTouchKey,
@@ -83,6 +86,9 @@ export function MobileComposer({
   attachments?: boolean
   mentions?: { place: PlaceId; suggestions: readonly AgentSuggestion[] | null }
   above?: ReactNode
+  frame?: (input: ReactNode) => ReactNode
+  field?: ReactNode
+  submit?: boolean
   onSubmit: (message: PromptInputMessage) => void | Promise<void>
   onStop?: () => void
   onTouchKey?: (key: TouchKey) => void
@@ -168,89 +174,94 @@ export function MobileComposer({
       style={{ paddingBottom }}
     >
       {above}
-      <PromptInput
-        allowSubmitWhileBusy={allowSubmitWhileBusy}
-        beforeForm={floatingSheet}
-        busy={busy}
-        commands={commands}
-        disabled={disabled}
-        files={files}
-        initialHistory={initialHistory}
-        value={value}
-        variant="mobile"
-        onSubmit={(message) => {
-          setSheetOpen(false)
-          return onSubmit(message)
-        }}
-        onFilesChange={onFilesChange}
-        onValueChange={onValueChange}
-      >
-        <PromptInputBody>
-          {attachmentTiles ? <ComposerAttachmentTiles /> : <PromptInputAttachments />}
-          {mentions === undefined ? (
-            <PromptInputTextarea
-              aria-label={placeholder}
-              className="px-3.5 pt-2.5 pb-1"
-              enterKeyHint="send"
-              maxHeightPx={128}
-              placeholder={placeholder}
-            />
-          ) : (
-            <PromptInputMentionField
-              touch
-              ariaLabel={placeholder}
-              className="px-3.5 pt-2.5 pb-1"
-              place={mentions.place}
-              placeholder={placeholder}
-              suggestions={mentions.suggestions}
-            />
-          )}
-        </PromptInputBody>
-        <PromptInputToolbar className="px-2 pt-0.5 pb-2">
-          <PromptInputTools className="gap-1">
-            {hasSheet ? (
-              <PromptInputButton
-                active={sheetOpen}
-                aria-expanded={sheetOpen}
-                aria-label={sheetOpen ? "Close quick actions" : "Open quick actions"}
-                className={cx(
-                  "size-8 rounded-full text-text-primary hover:bg-background-tertiary-default hover:text-text-primary active:scale-95",
-                  sheetOpen && "rotate-45 bg-background-tertiary-default text-text-primary",
-                )}
-                data-composer-toggle
-                size="small"
-                onClick={() => {
-                  setSheetOpen((open) => !open)
-                }}
-              >
-                <RiAddLine size={17} />
-              </PromptInputButton>
-            ) : null}
-            {attachments ? (
-              <PromptInputAttachButton
+      {(frame ?? ((input: ReactNode) => input))(
+        <PromptInput
+          allowSubmitWhileBusy={allowSubmitWhileBusy}
+          beforeForm={floatingSheet}
+          busy={busy}
+          className={frame === undefined ? undefined : "bg-transparent"}
+          commands={commands}
+          disabled={disabled}
+          files={files}
+          initialHistory={initialHistory}
+          value={value}
+          variant="mobile"
+          onSubmit={(message) => {
+            setSheetOpen(false)
+            return onSubmit(message)
+          }}
+          onFilesChange={onFilesChange}
+          onValueChange={onValueChange}
+        >
+          <PromptInputBody>
+            {attachmentTiles ? <ComposerAttachmentTiles /> : <PromptInputAttachments />}
+            {field ?? (mentions === undefined ? (
+              <PromptInputTextarea
+                aria-label={placeholder}
+                className="px-3.5 pt-2.5 pb-1"
+                enterKeyHint="send"
+                maxHeightPx={128}
+                placeholder={placeholder}
+              />
+            ) : (
+              <PromptInputMentionField
+                touch
+                ariaLabel={placeholder}
+                className="px-3.5 pt-2.5 pb-1"
+                place={mentions.place}
+                placeholder={placeholder}
+                suggestions={mentions.suggestions}
+              />
+            ))}
+          </PromptInputBody>
+          <PromptInputToolbar className="px-2 pt-0.5 pb-2">
+            <PromptInputTools className="gap-1">
+              {hasSheet ? (
+                <PromptInputButton
+                  active={sheetOpen}
+                  aria-expanded={sheetOpen}
+                  aria-label={sheetOpen ? "Close quick actions" : "Open quick actions"}
+                  className={cx(
+                    "size-8 rounded-full text-text-primary hover:bg-background-tertiary-default hover:text-text-primary active:scale-95",
+                    sheetOpen && "rotate-45 bg-background-tertiary-default text-text-primary",
+                  )}
+                  data-composer-toggle
+                  size="small"
+                  onClick={() => {
+                    setSheetOpen((open) => !open)
+                  }}
+                >
+                  <RiAddLine size={17} />
+                </PromptInputButton>
+              ) : null}
+              {attachments ? (
+                <PromptInputAttachButton
+                  className="size-8 rounded-full text-text-secondary hover:bg-background-tertiary-default hover:text-text-primary"
+                  size="small"
+                />
+              ) : null}
+              <PromptInputSlashButton
                 className="size-8 rounded-full text-text-secondary hover:bg-background-tertiary-default hover:text-text-primary"
                 size="small"
               />
-            ) : null}
-            <PromptInputSlashButton
-              className="size-8 rounded-full text-text-secondary hover:bg-background-tertiary-default hover:text-text-primary"
-              size="small"
-            />
-            {tools}
-          </PromptInputTools>
-          <div className="flex shrink-0 items-center gap-1.5">
-            {beforeSubmit}
-            <PromptInputSubmit
-              busy={busy}
-              disabled={busy && stopDisabled ? true : undefined}
-              sendLabel="Send message"
-              status={status}
-              stopLabel="Stop response"
-              onStop={onStop}
-            />
-          </div>
-        </PromptInputToolbar>
-      </PromptInput>
+              {tools}
+            </PromptInputTools>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {beforeSubmit}
+              {submit ? (
+                <PromptInputSubmit
+                  busy={busy}
+                  disabled={busy && stopDisabled ? true : undefined}
+                  sendLabel="Send message"
+                  status={status}
+                  stopLabel="Stop response"
+                  onStop={onStop}
+                />
+              ) : null}
+            </div>
+          </PromptInputToolbar>
+        </PromptInput>,
+      )}
     </div>
   )
 }

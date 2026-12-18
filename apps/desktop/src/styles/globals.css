@@ -298,6 +298,21 @@ input[type="search"]::-webkit-search-cancel-button {
   animation-iteration-count: infinite;
 }
 
+@keyframes bui-composer-loader-dash {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: -100;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bui-composer-loader-rect {
+    animation: none !important;
+  }
+}
+
 /* Infinity comet: the dash segment laps the normalized (pathLength=100)
  * figure-eight once per animation-duration. */
 @keyframes bui-agent-thinking-dash {
