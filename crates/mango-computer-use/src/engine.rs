@@ -570,6 +570,11 @@ impl Runner {
 
     async fn speech(&mut self, event: SpeechEvent) {
         let decision = match &event {
+            SpeechEvent::Began => {
+                self.prepared = false;
+                self.read_ahead();
+                None
+            }
             SpeechEvent::Partial { text } => {
                 self.emit(LiveEvent::Transcript {
                     text: text.clone(),

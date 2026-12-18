@@ -1242,6 +1242,35 @@ async fn a_planner_that_reads_ahead_and_sets_its_own_step_limit_is_obeyed() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_screen_is_read_ahead_as_soon_as_speech_begins() {
+    let driver = MockDriver::default();
+    driver.set_snapshot(AxSnapshot {
+        app: "Music".into(),
+        ..AxSnapshot::default()
+    });
+    let planner = Arc::new(Ahead::default());
+    let handle = LiveEngine::spawn(
+        Arc::new(driver.clone()),
+        planner.clone(),
+        EngineConfig::default(),
+        Arc::new(|_| {}),
+    );
+    assert!(handle.send(LiveCommand::Speech(SpeechEvent::Began)).await);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(*planner.prepared.lock().unwrap(), ["Music"]);
+    assert_eq!(planner.planned.load(Ordering::SeqCst), 0);
+    let partial = SpeechEvent::Partial {
+        text: "pon la siguiente".into(),
+    };
+    assert!(handle.send(LiveCommand::Speech(partial)).await);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(planner.prepared.lock().unwrap().len(), 1);
+    assert!(handle.send(LiveCommand::Speech(SpeechEvent::Began)).await);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(planner.prepared.lock().unwrap().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_final_utterance_with_nothing_to_do_ends_after_one_reminder() {
     let mut live = harness(vec![(20, vec![]), (20, vec![]), (20, vec![])]);
     start(&live, "eh, es un buen").await;

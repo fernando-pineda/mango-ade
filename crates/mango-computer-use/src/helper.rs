@@ -637,6 +637,10 @@ mod tests {
             })))
         );
         assert_eq!(
+            decode(r#"{"event":"speech","kind":"began"}"#),
+            Some(Incoming::Event(DriverEvent::Speech(SpeechEvent::Began)))
+        );
+        assert_eq!(
             decode(r#"{"event":"user_input","at":{"x":1.0,"y":2.0}}"#),
             Some(Incoming::Event(DriverEvent::UserInput {
                 at: Point { x: 1.0, y: 2.0 }
