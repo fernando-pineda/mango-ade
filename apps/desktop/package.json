@@ -1,7 +1,7 @@
 {
   "name": "mango-desktop",
   "private": true,
-  "version": "2.7.0",
+  "version": "2.8.1",
   "type": "module",
   "packageManager": "pnpm@12.16.1",
   "scripts": {
@@ -16,6 +16,9 @@
     "ios:dev": "tauri ios dev",
     "ios:build": "tauri ios build",
     "ios:testflight": "scripts/ios-testflight",
+    "android:init": "scripts/android-build --prepare-only",
+    "android:dev": "tauri android dev",
+    "android:build": "scripts/android-build",
     "bundle": "scripts/bundle",
     "check": "pnpm typecheck && pnpm lint && pnpm test && pnpm build"
   },

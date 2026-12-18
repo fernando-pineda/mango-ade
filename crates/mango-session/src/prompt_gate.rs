@@ -1,6 +1,7 @@
 const SCAN_LINES: usize = 18;
 const EXCERPT_LINES: usize = 10;
 const MAX_EXCERPT_CHARS: usize = 600;
+const MAX_EXCERPT_LINE_CHARS: usize = 200;
 const OPTION_SCAN_LINES: usize = 25;
 const MAX_OPTION_CHARS: usize = 120;
 const CURSORS: &[char] = &['❯', '▸', '►', '›', '●', '>'];
@@ -185,12 +186,20 @@ pub fn tail_excerpt(screen_text: &str) -> Option<String> {
 
 fn excerpt(raw_lines: &[&str]) -> String {
     let start = raw_lines.len().saturating_sub(EXCERPT_LINES);
-    let joined = raw_lines[start..].join("\n");
-    let skip = joined.chars().count().saturating_sub(MAX_EXCERPT_CHARS);
+    let joined = raw_lines[start..]
+        .iter()
+        .map(|line| tail_chars(line, MAX_EXCERPT_LINE_CHARS))
+        .collect::<Vec<_>>()
+        .join("\n");
+    tail_chars(&joined, MAX_EXCERPT_CHARS)
+}
+
+fn tail_chars(text: &str, max_chars: usize) -> String {
+    let skip = text.chars().count().saturating_sub(max_chars);
     if skip == 0 {
-        joined
+        text.to_owned()
     } else {
-        format!("...{}", joined.chars().skip(skip).collect::<String>())
+        format!("...{}", text.chars().skip(skip).collect::<String>())
     }
 }
 
@@ -627,10 +636,18 @@ Enter to confirm";
         assert_eq!(found.kind, PromptKind::Permission);
         assert!(found.excerpt.contains("Allow running"));
 
-        let long = format!("{}\n{yn}", "x".repeat(MAX_EXCERPT_CHARS));
+        let long = format!(
+            "{}\n{yn}",
+            vec!["x".repeat(MAX_EXCERPT_LINE_CHARS); 4].join("\n")
+        );
         let found = detect(&long).expect("prompt below a long line");
         assert!(found.excerpt.starts_with("..."), "{}", found.excerpt);
         assert!(found.excerpt.ends_with("(y/n)"), "{}", found.excerpt);
+
+        let trailing = format!("{yn}\n{}", "echoed brief ".repeat(80));
+        let found = detect(&trailing).expect("prompt above a long line");
+        assert!(found.excerpt.contains("(y/n)"), "{}", found.excerpt);
+        assert!(found.excerpt.ends_with("echoed brief"), "{}", found.excerpt);
 
         let tui = "\
 Permission required

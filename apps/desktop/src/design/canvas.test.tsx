@@ -13,6 +13,7 @@ vi.mock("./ipc", () => ({
   getAsset: vi.fn(),
   markDelivered: vi.fn(),
   updateJourney: vi.fn(),
+  deleteJourney: vi.fn(),
   exportFramesPng: vi.fn(),
 }))
 vi.mock("./export", () => ({ exportFrames: vi.fn(() => Promise.resolve()) }))
@@ -27,9 +28,10 @@ import { schemeStore } from "@/state/theme"
 import { camera } from "./canvas"
 import { submitComment } from "./deliver"
 import { exportFrames } from "./export"
-import { sampleComment, sampleJourney } from "./fixture"
+import { sampleComment, sampleJourney, sampleSummary } from "./fixture"
+import * as ipc from "./ipc"
 import { JourneyReview } from "./journey-review"
-import { designStore, update } from "./store"
+import { designStore, removeJourney, update } from "./store"
 
 const BOT = { id: 3, spec: { name: "Builder", avatar: { shape: "blob", color: "orange", eyes: null } } } as unknown as Bot
 
@@ -255,5 +257,49 @@ describe("journey review canvas", () => {
       q("[data-comments-toggle]").click()
     })
     expect(host.querySelector("[data-comments-drawer]")).not.toBeNull()
+  })
+
+  it("returns to the empty home with a clean header when the only active journey is deleted", async () => {
+    render()
+    expect(host.querySelectorAll("[data-shot]")).toHaveLength(2)
+    await act(async () => {
+      await removeJourney(7)
+    })
+    expect(q("[data-design-home]").textContent).toContain("No journeys yet")
+    expect(host.querySelector("[data-shot]")).toBeNull()
+    expect(host.querySelector("[data-minimap]")).toBeNull()
+    expect(host.querySelector("[data-zoom-controls]")).toBeNull()
+    expect(q("[data-design-header] h1").textContent).toBe("Mango Design")
+    expect(designStore.get().error).toBeNull()
+  })
+
+  it("falls back to the same empty home on mobile after deleting the active journey", async () => {
+    render(true)
+    expect(host.querySelectorAll("[data-shot]")).toHaveLength(2)
+    await act(async () => {
+      await removeJourney(7)
+    })
+    expect(q("[data-design-home]").textContent).toContain("No journeys yet")
+    expect(host.querySelector("[data-shot]")).toBeNull()
+    expect(q("[data-design-header] h1").textContent).toBe("Mango Design")
+  })
+
+  it("opens the remaining journey after the active one is deleted", async () => {
+    update(() => ({ journeys: [sampleSummary(7), sampleSummary(8)] }))
+    let list = [sampleSummary(7), sampleSummary(8)]
+    vi.mocked(ipc.listJourneys).mockImplementation(() => Promise.resolve(list))
+    vi.mocked(ipc.getJourney).mockImplementation((_place, id) => Promise.resolve({ ...sampleJourney(), id, title: id === 7 ? "Sign in" : "Other" }))
+    render()
+    expect(q("[data-design-header] h1").textContent).toBe("Sign in")
+    await act(async () => {})
+    list = [sampleSummary(8)]
+    vi.mocked(ipc.getJourney).mockImplementation((_place, id) => (id === 7 ? Promise.reject(new Error("no journey 7")) : Promise.resolve({ ...sampleJourney(), id, title: "Other" })))
+    await act(async () => {
+      await removeJourney(7)
+    })
+    await act(async () => {})
+    expect(q("[data-design-header] h1").textContent).toBe("Other")
+    expect(host.querySelectorAll("[data-shot]")).toHaveLength(2)
+    expect(designStore.get().error).toBeNull()
   })
 })

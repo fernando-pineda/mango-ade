@@ -810,6 +810,8 @@ pub struct MessageDto {
     peer: Option<PeerOriginDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     kind: Option<&'static str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    side: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -874,6 +876,11 @@ pub enum BotReportDto {
         bot: u64,
         id: u64,
     },
+    Side {
+        place: PlaceId,
+        bot: u64,
+        pending: Vec<QueuedMessageDto>,
+    },
 }
 
 impl BotReportDto {
@@ -915,6 +922,11 @@ impl BotReportDto {
                 bot: bot.0,
                 id,
             },
+            BotEvent::Side { bot, pending } => Self::Side {
+                place,
+                bot: bot.0,
+                pending: pending.into_iter().map(QueuedMessageDto::from).collect(),
+            },
             _ => return None,
         })
     }
@@ -927,6 +939,7 @@ pub struct HistoryDto {
     messages: Vec<MessageDto>,
     replying: Option<Vec<PartDto>>,
     queue: Vec<QueuedMessageDto>,
+    side: Vec<QueuedMessageDto>,
 }
 
 impl HistoryDto {
@@ -1508,7 +1521,8 @@ fn event_chunk(event: BotEvent) -> Option<ChunkDto> {
         | BotEvent::Rewound { .. }
         | BotEvent::CustomComponentsChanged
         | BotEvent::Generated { .. }
-        | BotEvent::GenerationRemoved { .. } => return None,
+        | BotEvent::GenerationRemoved { .. }
+        | BotEvent::Side { .. } => return None,
     })
 }
 
@@ -1583,9 +1597,10 @@ impl From<Part> for PartDto {
 
 impl From<ChatMessage> for MessageDto {
     fn from(message: ChatMessage) -> Self {
+        let side = matches!(message.role, Role::SideAsk | Role::SideReply);
         let (role, agent, peer, kind) = match message.role {
-            Role::User => ("user", None, None, None),
-            Role::Bot => ("assistant", None, None, None),
+            Role::User | Role::SideAsk => ("user", None, None, None),
+            Role::Bot | Role::SideReply => ("assistant", None, None, None),
             Role::Agent {
                 session,
                 name,
@@ -1637,6 +1652,7 @@ impl From<ChatMessage> for MessageDto {
             agent,
             peer,
             kind,
+            side,
         }
     }
 }
@@ -1763,10 +1779,12 @@ pub async fn history(connector: &Connector, bot: u64) -> Result<HistoryDto, Comm
             messages,
             replying,
             queue,
+            side,
         } => Ok(HistoryDto {
             messages: messages.into_iter().map(MessageDto::from).collect(),
             replying: replying.map(|parts| parts.into_iter().map(PartDto::from).collect()),
             queue: queue.into_iter().map(QueuedMessageDto::from).collect(),
+            side: side.into_iter().map(QueuedMessageDto::from).collect(),
         }),
         _ => Err(CommandError::Unexpected),
     }
@@ -2683,6 +2701,40 @@ mod tests {
             serde_json::to_value(rewound).unwrap(),
             serde_json::json!({"type": "rewound", "place": "local", "bot": 2, "fromId": 11})
         );
+        let side = BotReportDto::from_event(
+            place.clone(),
+            BotEvent::Side {
+                bot: BotId(2),
+                pending: vec![QueuedMessage {
+                    id: 8,
+                    text: "how is it going?".to_owned(),
+                    attachments: Vec::new(),
+                    queued_at_ms: 4,
+                }],
+            },
+        );
+        assert_eq!(
+            serde_json::to_value(side).unwrap(),
+            serde_json::json!({"type": "side", "place": "local", "bot": 2, "pending": [{"id": 8, "text": "how is it going?", "attachments": [], "queuedAtMs": 4}]})
+        );
+        for (role, shown) in [(Role::SideAsk, "user"), (Role::SideReply, "assistant")] {
+            let message = BotReportDto::from_event(
+                place.clone(),
+                BotEvent::Message {
+                    bot: BotId(2),
+                    message: ChatMessage {
+                        id: 5,
+                        role,
+                        parts: vec![Part::Text("hi".to_owned())],
+                        sent_at_ms: 3,
+                    },
+                },
+            );
+            assert_eq!(
+                serde_json::to_value(message).unwrap(),
+                serde_json::json!({"type": "message", "place": "local", "bot": 2, "message": {"id": 5, "role": shown, "parts": [{"type": "text", "text": "hi"}], "sentAtMs": 3, "side": true}})
+            );
+        }
         let generation = ImageGeneration {
             id: 4,
             prompt: "a red apple".to_owned(),

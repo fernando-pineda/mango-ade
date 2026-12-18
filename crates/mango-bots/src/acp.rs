@@ -113,6 +113,7 @@ pub(crate) struct Launch<'a> {
     pub cwd: &'a Path,
     pub runner: Runner,
     pub restricted: bool,
+    pub read_only: bool,
 }
 
 struct Registration {
@@ -198,6 +199,7 @@ impl Agent {
             pending.clone(),
             tail,
             launch.restricted,
+            launch.read_only,
         ));
         Ok((
             Self {
@@ -340,6 +342,7 @@ async fn read_lines(
     pending: Arc<Mutex<Pending>>,
     tail: Arc<Mutex<VecDeque<u8>>>,
     restricted: bool,
+    read_only: bool,
 ) {
     let mut lines = BufReader::new(stdout).lines();
     let mut tool_calls = HashMap::new();
@@ -359,6 +362,7 @@ async fn read_lines(
                         message.get("params"),
                         &tool_calls,
                         restricted,
+                        read_only,
                     ))
                     .is_err()
                 {
@@ -431,10 +435,12 @@ fn answer(
     params: Option<&Value>,
     tool_calls: &HashMap<String, Value>,
     restricted: bool,
+    read_only: bool,
 ) -> Value {
     match method {
         "session/request_permission" => {
             let outcome = match params
+                .filter(|_| !read_only)
                 .and_then(|params| tool_approval(params, tool_calls, restricted))
             {
                 Some(option_id) => json!({ "outcome": "selected", "optionId": option_id }),
@@ -650,6 +656,7 @@ mod tests {
             })),
             &empty,
             true,
+            false,
         );
         assert_eq!(permission["result"]["outcome"]["outcome"], "cancelled");
 
@@ -665,6 +672,7 @@ mod tests {
             })),
             &empty,
             true,
+            false,
         );
         assert_eq!(
             direct["result"]["outcome"],
@@ -680,6 +688,7 @@ mod tests {
             })),
             &empty,
             true,
+            false,
         );
         assert_eq!(
             web_search["result"]["outcome"],
@@ -695,6 +704,7 @@ mod tests {
             })),
             &empty,
             true,
+            false,
         );
         assert_eq!(
             web_fetch["result"]["outcome"],
@@ -714,6 +724,7 @@ mod tests {
             })),
             &empty,
             true,
+            false,
         );
         assert_eq!(
             native_search["result"]["outcome"],
@@ -728,6 +739,7 @@ mod tests {
                 "options": [{ "optionId": "allow", "kind": "allow_once" }],
             })),
             &empty,
+            false,
             false,
         );
         assert_eq!(
@@ -761,6 +773,7 @@ mod tests {
             })),
             &tracked,
             true,
+            false,
         );
         assert_eq!(
             via_update["result"]["outcome"],
@@ -780,6 +793,7 @@ mod tests {
             })),
             &empty,
             true,
+            false,
         );
         assert_eq!(
             close_agent_approval["result"]["outcome"],
@@ -800,14 +814,34 @@ mod tests {
             })),
             &tracked,
             true,
+            false,
         );
         assert_eq!(spoofed["result"]["outcome"]["outcome"], "cancelled");
 
         for method in ["fs/read_text_file", "fs/write_text_file", "terminal/create"] {
             assert_eq!(
-                answer(json!(1), method, None, &empty, true)["error"]["code"],
+                answer(json!(1), method, None, &empty, true, false)["error"]["code"],
                 METHOD_NOT_FOUND
             );
+        }
+    }
+
+    #[test]
+    fn a_read_only_session_cancels_every_permission_request_even_mango_and_web_search() {
+        let empty = HashMap::new();
+        for name in ["mcp__mango__agents", "mcp__mango__web_search", "web_search"] {
+            let reply = answer(
+                json!(5),
+                "session/request_permission",
+                Some(&json!({
+                    "toolCall": { "toolCallId": "t", "name": name, "kind": "search" },
+                    "options": [{ "optionId": "allow", "kind": "allow_once" }],
+                })),
+                &empty,
+                false,
+                true,
+            );
+            assert_eq!(reply["result"]["outcome"]["outcome"], "cancelled", "{name}");
         }
     }
 
@@ -824,6 +858,7 @@ mod tests {
                 cwd: Path::new("."),
                 runner: Runner::Probe,
                 restricted: true,
+                read_only: false,
             },
             &runners,
         );
@@ -874,6 +909,7 @@ mod tests {
                 })),
                 &empty,
                 true,
+                false,
             );
             assert_eq!(
                 reply["result"]["outcome"],
@@ -900,6 +936,7 @@ mod tests {
                 })),
                 &empty,
                 true,
+                false,
             );
             assert_eq!(
                 reply["result"]["outcome"],
@@ -921,6 +958,7 @@ mod tests {
             })),
             &empty,
             true,
+            false,
         );
         assert_eq!(
             title_with_args["result"]["outcome"],
@@ -940,6 +978,7 @@ mod tests {
             })),
             &empty,
             true,
+            false,
         );
         assert_eq!(
             spoofed_title_execute["result"]["outcome"]["outcome"],

@@ -35,13 +35,13 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "create_agent",
-            description: "Launch a new worker directly under you: a terminal session you own, running the coding agent program you choose in a project directory, and return its session id. Workers cannot start sessions of their own. When prompt is provided, it also sends the initial task; the worker reports back via `mango report`. Each bot has a limit of live workers.",
+            description: "Launch a new worker directly under you: a terminal session you own, running the coding agent program you choose in a project directory, and return its session id. Workers cannot start sessions of their own. When prompt is provided, it also sends the initial task; the worker reports back via `mango report`. Each bot has a limit of live workers. To open the interactive OpenCode TUI on a specific model and variant, pass program `opencode` and args `[\"--model\", \"provider/model#variant\"]` (the variant is optional): Mango pre-creates the session on that model and opens the full TUI on it. Never use `opencode run`, which is headless.",
             input_schema: || {
                 object(
                     json!({
                         "name": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Display name for the worker: the task in a few words, in the language the owner delegates in." },
                         "program": { "type": "string", "minLength": 1, "description": "Program or executable name to launch in the session." },
-                        "args": { "type": "array", "items": { "type": "string" }, "description": "Optional extra CLI arguments passed to the program." },
+                        "args": { "type": "array", "items": { "type": "string" }, "description": "Optional extra CLI arguments passed to the program. For `opencode`, `--model provider/model#variant` selects the model and variant of the interactive TUI; it cannot be combined with --session, --continue or --standalone." },
                         "dir": { "type": "string", "description": "Working directory for the worker (alias: cwd). Pass an explicit project directory; defaults to your project folder, else the daemon's project directory if not $HOME or /." },
                         "cwd": { "type": "string", "description": "Alias for dir: working directory for the agent." },
                         "prompt": { "type": "string", "minLength": 1, "description": "Optional initial task/prompt to send immediately after creation." },
@@ -56,7 +56,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "prompt_agent",
-            description: "Delegate a task or prompt to one of your workers' terminals and press Enter. Returns immediately without blocking so you stay free; the worker is instructed to report critical outcomes (failures, opened PR, blockers) back via `mango report`.",
+            description: "Delegate a task or prompt to one of your workers' terminals and press Enter. Returns immediately without blocking so you stay free; the worker is instructed to report findings, owner decisions, investigation results, deliverables, opened PRs, failures, blockers and questions back via `mango report`, and never intermediate progress updates.",
             input_schema: || {
                 object(
                     json!({

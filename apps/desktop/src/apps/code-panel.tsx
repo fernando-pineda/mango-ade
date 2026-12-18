@@ -131,7 +131,9 @@ export function CodePanel({ place, app, className }: { place: PlaceId; app: App;
             })}
           </div>
           {current !== null && current.text === null ? (
-            <p className="p-4 text-body-2-regular text-text-secondary">Binary file, {current.bytes} bytes. Replace it with an agent or the app tools.</p>
+            <p className="p-4 text-body-2-regular text-text-secondary">
+              {current.base64 === null ? "Large file" : "Binary file"}, {current.bytes} bytes. Replace it with an agent or the app tools.
+            </p>
           ) : (
             <textarea
               aria-label={active ?? "File"}

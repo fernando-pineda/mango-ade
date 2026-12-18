@@ -1,18 +1,20 @@
-use std::env;
+use std::path::Path;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use mango_protocol::apps::{
-    AppDraft, AppFile, AppManifest, AppPatch, Apps, AppsRequest, AppsResponse, DEFAULT_ENTRY,
+    AppDraft, AppFile, AppManifest, AppPatch, AppsRequest, AppsResponse, DEFAULT_ENTRY, MAX_FILES,
 };
 use mango_protocol::bots::BotId;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::tools::{Annotations, Content, READS, Tool, WRITES, object, respond, text};
-use crate::command::{CommandError, connect};
+pub(super) use crate::apps::creator;
+use crate::apps::{read_source, request, with_folder};
+use crate::command::CommandError;
 
-const BOT_ID_VARIABLE: &str = "MANGO_BOT_ID";
+const CONTENT_BUDGET: usize = 512 * 1024;
 
 pub fn tools() -> Vec<Tool> {
     vec![
@@ -25,7 +27,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "app_get",
-            description: "Inspect one Mango App: its manifest, its files (with contents unless contents is false; text as UTF-8, binary as base64), the status and build and runtime logs of its Rust backend when it has one, and optionally its saved storage keys and values.",
+            description: "Inspect one Mango App: its manifest, its files (with contents unless contents is false; text as UTF-8, binary as base64), the status and build and runtime logs of its Rust backend when it has one, and optionally its saved storage keys and values. Contents stop at 512 KiB per answer; larger files are listed with omitted set, so export the whole bundle byte for byte with the shell command mango app get <slug> --out <dir>.",
             input_schema: || {
                 object(
                     json!({
@@ -41,7 +43,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "app_create",
-            description: "Create a Mango App: a self-contained web app (HTML, JS, CSS, SVG, JSON and assets, no build step) that runs in a sandboxed frame in the owner's Apps tab. Give html for a single-file app or files for a bundle with relative paths; the entry (default index.html) must be an HTML file. Inside the app, window.mango gives persistent storage (storage.get/set/delete/list, async, JSON values), app metadata, theme tokens and agent.send; style with the injected --mango-* CSS variables so the app matches Mango in light and dark mode. The frame has no network: for internet, external APIs (AWS and others), local or tailnet services or data that refreshes on its own, add a Rust crate under backend/ (backend/Cargo.toml with exactly one binary and backend/src/main.rs). Mango builds it with cargo on this machine after every backend/ change and runs it in its own process group with MANGO_APP_DATA_DIR (writable), MANGO_APP_SLUG and MANGO_APP_DIR set. It speaks NDJSON over stdio: each stdin line is {\"id\":n,\"method\":\"name\",\"params\":value} and it must answer on stdout with {\"id\":n,\"ok\":true,\"result\":value} or {\"id\":n,\"ok\":false,\"error\":\"message\"}; a stdout line {\"event\":\"name\",\"data\":value} pushes an event to the open app. Write logs to stderr, never to stdout, and exit when stdin closes. The frontend calls it with await mango.backend.call(method, params), listens with mango.backend.onEvent((event, data) => ...) and reads mango.backend.status() or onStatus(callback). Set background to true for a backend that polls or refreshes on timers; otherwise it starts on the first call and stops after 5 idle minutes.",
+            description: "Create a Mango App: a self-contained web app (HTML, JS, CSS, SVG, JSON and assets, no build step) that runs in a sandboxed frame in the owner's Apps tab. Give html for a single-file app, files for a bundle with relative paths, or source_dir to publish a folder on disk (such as a compiled dist/ with backend/) without copying its bytes into this call; files can also point at a disk file with source_path. The entry (default index.html) must be an HTML file. Prefer source_dir or source_path for compiled bundles, large files and binary assets. Inside the app, window.mango gives persistent storage (storage.get/set/delete/list, async, JSON values), app metadata, theme tokens and agent.send; style with the injected --mango-* CSS variables so the app matches Mango in light and dark mode. The frame has no network: for internet, external APIs (AWS and others), local or tailnet services or data that refreshes on its own, add a Rust crate under backend/ (backend/Cargo.toml with exactly one binary and backend/src/main.rs). Mango builds it with cargo on this machine after every backend/ change and runs it in its own process group with MANGO_APP_DATA_DIR (writable), MANGO_APP_SLUG and MANGO_APP_DIR set. It speaks NDJSON over stdio: each stdin line is {\"id\":n,\"method\":\"name\",\"params\":value} and it must answer on stdout with {\"id\":n,\"ok\":true,\"result\":value} or {\"id\":n,\"ok\":false,\"error\":\"message\"}; a stdout line {\"event\":\"name\",\"data\":value} pushes an event to the open app. Write logs to stderr, never to stdout, and exit when stdin closes. The frontend calls it with await mango.backend.call(method, params), listens with mango.backend.onEvent((event, data) => ...) and reads mango.backend.status() or onStatus(callback). Set background to true for a backend that polls or refreshes on timers; otherwise it starts on the first call and stops after 5 idle minutes.",
             input_schema: || {
                 object(
                     json!({
@@ -53,6 +55,7 @@ pub fn tools() -> Vec<Tool> {
                         "tags": { "type": "array", "items": { "type": "string" }, "maxItems": 16 },
                         "html": { "type": "string", "description": "Shortcut for a single-file app: the content of index.html." },
                         "files": files_schema(),
+                        "source_dir": source_dir_schema(),
                         "background": background_schema(),
                     }),
                     &["slug", "name"],
@@ -63,7 +66,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "app_update",
-            description: "Update a Mango App: change its metadata and add or replace files (patch), remove files, or replace the whole bundle with replace_files. The owner's open app reloads with the new version; its saved storage is kept. A change under backend/ rebuilds and restarts its Rust backend; frontend-only changes leave the running backend alone.",
+            description: "Update a Mango App: change its metadata and add or replace files (patch, from content, source_path or every file of source_dir), remove files, or replace the whole bundle with replace_files (with source_dir it makes the app match that folder exactly, dropping stale hashed assets). The owner's open app reloads with the new version; its saved storage is kept. A change under backend/ rebuilds and restarts its Rust backend; frontend-only changes leave the running backend alone.",
             input_schema: || {
                 object(
                     json!({
@@ -75,6 +78,7 @@ pub fn tools() -> Vec<Tool> {
                         "tags": { "type": "array", "items": { "type": "string" }, "maxItems": 16 },
                         "html": { "type": "string", "description": "New content of index.html." },
                         "files": files_schema(),
+                        "source_dir": source_dir_schema(),
                         "remove": { "type": "array", "items": { "type": "string" }, "description": "Paths of files to delete." },
                         "replace_files": { "type": "boolean", "default": false, "description": "Drop every file not given in this call." },
                         "background": background_schema(),
@@ -132,18 +136,23 @@ fn slug_schema() -> Value {
 fn files_schema() -> Value {
     json!({
         "type": "array",
-        "maxItems": 256,
+        "maxItems": MAX_FILES,
         "items": {
             "type": "object",
             "properties": {
                 "path": { "type": "string", "description": "Relative path such as index.html or assets/logo.png." },
-                "content": { "type": "string" },
+                "content": { "type": "string", "description": "The file content; give content or source_path." },
                 "encoding": { "type": "string", "enum": ["utf8", "base64"], "default": "utf8" },
+                "source_path": { "type": "string", "description": "Absolute path of a regular file on disk whose exact bytes become this app file, instead of content." },
             },
-            "required": ["path", "content"],
+            "required": ["path"],
             "additionalProperties": false,
         },
     })
+}
+
+fn source_dir_schema() -> Value {
+    json!({ "type": "string", "description": "Absolute path of a folder whose files become app files with the same relative paths (backend/ included), byte for byte. Skips entries whose name starts with a dot and node_modules and target folders; refuses symbolic links. A path also given in files or html is an error." })
 }
 
 #[derive(Deserialize)]
@@ -169,6 +178,7 @@ struct CreateArguments {
     tags: Option<Vec<String>>,
     html: Option<String>,
     files: Option<Vec<FileArgument>>,
+    source_dir: Option<String>,
     background: Option<bool>,
 }
 
@@ -183,6 +193,7 @@ struct UpdateArguments {
     tags: Option<Vec<String>>,
     html: Option<String>,
     files: Option<Vec<FileArgument>>,
+    source_dir: Option<String>,
     remove: Option<Vec<String>>,
     replace_files: Option<bool>,
     background: Option<bool>,
@@ -206,8 +217,9 @@ struct CallArguments {
 #[serde(deny_unknown_fields)]
 struct FileArgument {
     path: String,
-    content: String,
+    content: Option<String>,
     encoding: Option<Encoding>,
+    source_path: Option<String>,
 }
 
 #[derive(Deserialize, Clone, Copy)]
@@ -220,16 +232,32 @@ enum Encoding {
 fn app_files(
     html: Option<String>,
     files: Option<Vec<FileArgument>>,
+    source_dir: Option<String>,
 ) -> Result<Vec<AppFile>, CommandError> {
-    let mut decoded = files
+    let mut given = files
         .unwrap_or_default()
         .into_iter()
         .map(|file| {
-            let content = match file.encoding.unwrap_or(Encoding::Utf8) {
-                Encoding::Utf8 => file.content.into_bytes(),
-                Encoding::Base64 => STANDARD.decode(file.content).map_err(|error| {
-                    CommandError::Refused(format!("{} is not valid base64: {error}", file.path))
-                })?,
+            let content = match (file.content, file.source_path, file.encoding) {
+                (Some(content), None, encoding) => match encoding.unwrap_or(Encoding::Utf8) {
+                    Encoding::Utf8 => content.into_bytes(),
+                    Encoding::Base64 => STANDARD.decode(content).map_err(|error| {
+                        CommandError::Refused(format!("{} is not valid base64: {error}", file.path))
+                    })?,
+                },
+                (None, Some(source), None) => read_source(absolute(&source)?)?,
+                (None, Some(_), Some(_)) => {
+                    return Err(CommandError::Refused(format!(
+                        "{} takes encoding only with content",
+                        file.path
+                    )));
+                }
+                _ => {
+                    return Err(CommandError::Refused(format!(
+                        "{} needs either content or source_path",
+                        file.path
+                    )));
+                }
             };
             Ok(AppFile {
                 path: file.path,
@@ -238,28 +266,25 @@ fn app_files(
         })
         .collect::<Result<Vec<_>, CommandError>>()?;
     if let Some(html) = html {
-        if decoded.iter().any(|file| file.path == DEFAULT_ENTRY) {
-            return Err(CommandError::Refused(format!(
-                "give {DEFAULT_ENTRY} either as html or in files, not both"
-            )));
-        }
-        decoded.push(AppFile {
+        given.push(AppFile {
             path: DEFAULT_ENTRY.to_owned(),
             content: html.into_bytes(),
         });
     }
-    Ok(decoded)
+    let folder = source_dir.as_deref().map(absolute).transpose()?;
+    with_folder(given, folder)
 }
 
-pub(super) fn creator() -> Result<Option<BotId>, CommandError> {
-    env::var(BOT_ID_VARIABLE)
-        .ok()
-        .map(|value| {
-            value.parse().map(BotId).map_err(|_| {
-                CommandError::Refused(format!("{BOT_ID_VARIABLE} is not a bot id: {value:?}"))
-            })
-        })
-        .transpose()
+fn absolute(path: &str) -> Result<&Path, CommandError> {
+    let path = Path::new(path);
+    if path.is_absolute() {
+        Ok(path)
+    } else {
+        Err(CommandError::Refused(format!(
+            "{} must be an absolute path",
+            path.display()
+        )))
+    }
 }
 
 fn create_request(
@@ -274,7 +299,8 @@ fn create_request(
             icon: arguments.icon.unwrap_or_default(),
             entry: arguments.entry,
             tags: arguments.tags.unwrap_or_default(),
-            files: app_files(arguments.html, arguments.files)?,
+            files: app_files(arguments.html, arguments.files, arguments.source_dir)?,
+            uploads: Vec::new(),
             background: arguments.background.unwrap_or(false),
         },
         created_by_bot: creator,
@@ -290,19 +316,13 @@ fn update_request(arguments: UpdateArguments) -> Result<AppsRequest, CommandErro
             icon: arguments.icon,
             entry: arguments.entry,
             tags: arguments.tags,
-            files: app_files(arguments.html, arguments.files)?,
+            files: app_files(arguments.html, arguments.files, arguments.source_dir)?,
+            uploads: Vec::new(),
             remove: arguments.remove.unwrap_or_default(),
             replace_files: arguments.replace_files.unwrap_or(false),
             background: arguments.background,
         },
     })
-}
-
-async fn request(request: AppsRequest) -> Result<AppsResponse, CommandError> {
-    match connect().await?.request::<Apps>(request).await? {
-        AppsResponse::Error(error) => Err(CommandError::Refused(error.to_string())),
-        response => Ok(response),
-    }
 }
 
 fn json_text(value: &Value) -> Vec<Content> {
@@ -371,17 +391,25 @@ async fn get(arguments: GetArguments) -> Result<Vec<Content>, CommandError> {
     else {
         return Err(unexpected(&response));
     };
+    let mut budget = CONTENT_BUDGET;
     let files: Vec<Value> = files
         .into_iter()
         .map(|info| {
             let mut entry = json!({ "path": info.path, "bytes": info.bytes });
-            if let Some(body) = bodies.iter().find(|body| body.path == info.path) {
-                let (content, encoding) = match std::str::from_utf8(&body.content) {
-                    Ok(utf8) => (utf8.to_owned(), "utf8"),
-                    Err(_) => (STANDARD.encode(&body.content), "base64"),
-                };
-                entry["content"] = json!(content);
-                entry["encoding"] = json!(encoding);
+            if !contents {
+                return entry;
+            }
+            match bodies.iter().find(|body| body.path == info.path) {
+                Some(body) if body.content.len() <= budget => {
+                    budget -= body.content.len();
+                    let (content, encoding) = match std::str::from_utf8(&body.content) {
+                        Ok(utf8) => (utf8.to_owned(), "utf8"),
+                        Err(_) => (STANDARD.encode(&body.content), "base64"),
+                    };
+                    entry["content"] = json!(content);
+                    entry["encoding"] = json!(encoding);
+                }
+                _ => entry["omitted"] = json!(true),
             }
             entry
         })
@@ -524,6 +552,54 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn disk_sources_mix_with_inline_files_and_refuse_ambiguity() {
+        let scratch = crate::apps::tests::Scratch::new();
+        let wasm = [0, b'a', b's', b'm', 0xff];
+        scratch.put("dist/index.html", b"<p>dist</p>");
+        scratch.put("dist/assets/app.wasm", &wasm);
+        let main = scratch.put("backend/src/main.rs", b"fn main() {}");
+        let dist = scratch.0.join("dist").display().to_string();
+        let AppsRequest::Create { draft, .. } = create_request(
+            parse(json!({
+                "slug": "map",
+                "name": "Map",
+                "source_dir": dist,
+                "files": [
+                    { "path": "backend/src/main.rs", "source_path": main.display().to_string() },
+                    { "path": "notes.txt", "content": "hi" },
+                ],
+            })),
+            None,
+        )
+        .unwrap() else {
+            panic!("expected a create request");
+        };
+        assert_eq!(
+            draft
+                .files
+                .iter()
+                .map(|file| (file.path.as_str(), file.content.clone()))
+                .collect::<Vec<_>>(),
+            [
+                ("backend/src/main.rs", b"fn main() {}".to_vec()),
+                ("notes.txt", b"hi".to_vec()),
+                ("assets/app.wasm", wasm.to_vec()),
+                ("index.html", b"<p>dist</p>".to_vec()),
+            ]
+        );
+        for refused in [
+            json!({ "slug": "x", "source_dir": dist, "html": "<p>twice</p>" }),
+            json!({ "slug": "x", "source_dir": "relative/dist" }),
+            json!({ "slug": "x", "files": [{ "path": "a.rs", "source_path": "src/main.rs" }] }),
+            json!({ "slug": "x", "files": [{ "path": "a.rs" }] }),
+            json!({ "slug": "x", "files": [{ "path": "a.rs", "content": "1", "source_path": main.display().to_string() }] }),
+            json!({ "slug": "x", "files": [{ "path": "a.rs", "encoding": "base64", "source_path": main.display().to_string() }] }),
+        ] {
+            assert!(update_request(parse(refused.clone())).is_err(), "{refused}");
+        }
     }
 
     #[test]

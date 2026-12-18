@@ -979,7 +979,35 @@ async fn a_bot_builds_and_updates_a_mango_app_with_its_tools() {
             .await,
     );
     assert!(updated.contains("\\\"file_count\\\":2"), "{updated}");
+    let dist = host.dir.join("tea-dist");
+    std::fs::create_dir_all(dist.join("assets")).unwrap();
+    std::fs::write(dist.join("index.html"), "<h1>Built</h1>").unwrap();
+    let font: Vec<u8> = (0..=255).collect();
+    std::fs::write(dist.join("assets/tea.woff2"), &font).unwrap();
+    let published = said(
+        &host
+            .turn(
+                bot,
+                &format!(
+                    "tool app_update {{\"slug\":\"tea-timer\",\"source_dir\":\"{}\",\"replace_files\":true}}",
+                    dist.display()
+                ),
+            )
+            .await,
+    );
+    assert!(published.contains("\\\"file_count\\\":2"), "{published}");
     let mut client = host.client().await;
+    let AppsResponse::File(served) = client
+        .request::<Apps>(AppsRequest::File {
+            slug: "tea-timer".to_owned(),
+            path: "assets/tea.woff2".to_owned(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected the font");
+    };
+    assert_eq!(served.content, font);
     let AppsResponse::Apps(apps) = client.request::<Apps>(AppsRequest::List).await.unwrap() else {
         panic!("expected apps");
     };
@@ -991,7 +1019,7 @@ async fn a_bot_builds_and_updates_a_mango_app_with_its_tools() {
             .turn(bot, "tool app_get {\"slug\":\"tea-timer\"}")
             .await,
     );
-    assert!(fetched.contains("<h1>Tea</h1>"), "{fetched}");
+    assert!(fetched.contains("<h1>Built</h1>"), "{fetched}");
     let deleted = said(
         &host
             .turn(bot, "tool app_delete {\"slug\":\"tea-timer\"}")
@@ -4769,6 +4797,89 @@ async fn bot_create_agent_gives_a_worker_its_own_github_account() {
     let listed: Vec<mango_protocol::session::SessionInfo> =
         serde_json::from_str(&host.mango(&["session", "ls", "--json"])).unwrap();
     assert_eq!(listed.len(), 1, "{listed:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bot_create_agent_opens_the_opencode_tui_on_a_precreated_model_session() {
+    let host = Host::with_login(
+        &fake_provider(),
+        "export PATH=\"$HOME/login-bin:$PATH\"\nexport AWS_PROFILE=work\n",
+    );
+    let bin = host.dir.join("home/login-bin");
+    std::fs::create_dir(&bin).unwrap();
+    let log = host.dir.join("session-create.log");
+    executable(
+        &bin.join("opencode"),
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = api ]; then\n  printf '%s|%s|%s\\n' \"$PWD\" \"$AWS_PROFILE\" \"$*\" >> {log}\n  printf '{{\"data\":{{\"id\":\"ses_fake\"}}}}'\n  exit 0\nfi\necho \"tui args=$*\"\nexec cat\n",
+            log = log.display()
+        ),
+    );
+    let bot = create(&host).await;
+    let project = host.dir.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let launch = |name: &str, args: &[&str]| {
+        format!(
+            "tool create_agent {}",
+            serde_json::json!({
+                "name": name,
+                "program": bin.join("opencode").to_string_lossy(),
+                "args": args,
+                "dir": project.to_string_lossy(),
+            })
+        )
+    };
+    let worker = |host: &Host, name: &str| -> SessionId {
+        let listed: Vec<mango_protocol::session::SessionInfo> =
+            serde_json::from_str(&host.mango(&["session", "ls", "--json"])).unwrap();
+        listed
+            .iter()
+            .find(|info| info.name == name)
+            .unwrap_or_else(|| panic!("{name} in {listed:?}"))
+            .id
+    };
+
+    let tui = host
+        .turn(
+            bot,
+            &launch("tui", &["--model", "amazon-bedrock/global.model#high"]),
+        )
+        .await;
+    assert_eq!(failed_tool(&tui), None, "{tui:?}");
+    host.wait_for_text(worker(&host, "tui"), "tui args=--auto --session ses_fake");
+    let body = serde_json::json!({
+        "location": { "directory": project.to_string_lossy() },
+        "model": { "providerID": "amazon-bedrock", "id": "global.model", "variant": "high" },
+    });
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap().trim(),
+        format!(
+            "{}|work|api session.create -d {body}",
+            project.canonicalize().unwrap().display()
+        )
+    );
+
+    let headless = host
+        .turn(bot, &launch("headless", &["run", "--model", "p/m#high"]))
+        .await;
+    assert_eq!(failed_tool(&headless), None, "{headless:?}");
+    host.wait_for_text(worker(&host, "headless"), "tui args=run --model p/m#high");
+
+    let refused = host
+        .turn(bot, &launch("refused", &["--model", "p/m", "--continue"]))
+        .await;
+    assert!(
+        failed_tool(&refused).is_some_and(|reason| reason.contains("--continue")),
+        "{refused:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap().lines().count(),
+        1,
+        "only the accepted launch created a session"
+    );
+    let listed: Vec<mango_protocol::session::SessionInfo> =
+        serde_json::from_str(&host.mango(&["session", "ls", "--json"])).unwrap();
+    assert_eq!(listed.len(), 2, "{listed:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

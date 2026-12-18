@@ -48,12 +48,12 @@ mango computer scroll up|down|left|right [--amount <n>] [--modifiers <m>] [<x> <
 ```
 
 - `session new` prints the new id. Inside a session the new session is your child; `--parent` may name only yourself or a session below you. The directory defaults to your current directory.
-- `spawn-agent` creates a session for an agent program (with optional `--dir` / `--cwd`, `--parent`, `--prompt`, `--json`, and trailing args); outside a session it creates a top-level agent, and inside a session it creates a child under you (respecting tree isolation). Bots use the `create_agent` MCP tool for the same capability; a session a bot creates is that bot's worker, directly under the bot. A bot's worker cannot start sessions: `session new` and `spawn-agent` inside a worker, or run by a bot with `--parent` naming a worker, are refused, and nobody can start a session under a bot's own terminal. Inside a worker, use your own program's in-process subagents instead.
+- `spawn-agent` creates a session for an agent program (with optional `--dir` / `--cwd`, `--parent`, `--prompt`, `--json`, and trailing args); outside a session it creates a top-level agent, and inside a session it creates a child under you (respecting tree isolation). Bots use the `create_agent` MCP tool for the same capability; a session a bot creates is that bot's worker, directly under the bot. To open the interactive OpenCode TUI on a model, a bot passes `program: "opencode"` and `args: ["--model", "provider/model#variant"]`; `create_agent` pre-creates the session on that model and launches `opencode --session <id>`. Never use `opencode run`, which is headless. The CLI `spawn-agent` does not translate `--model`. A bot's worker cannot start sessions: `session new` and `spawn-agent` inside a worker, or run by a bot with `--parent` naming a worker, are refused, and nobody can start a session under a bot's own terminal. Inside a worker, use your own program's in-process subagents instead.
 - `session close --tree` closes the session and every session below it. It prints the closed ids. You can close only yourself and sessions below you.
 - `session rename` changes the name shown in the sidebar and prints nothing. You can rename only yourself and sessions below you. The name is trimmed and needs visible text, at most 128 characters and no control or text direction characters; the same rule applies to `session new --name`. The MCP tool is `session_rename`.
 - Mango reads your state from your terminal: your program's OSC 7501 reports, otherwise output activity (working while you print, idle when quiet). `status` wins until your terminal shows you moved on, and it is the only way to attach a text or, for a program without OSC 7501, to say `waiting` or `done`. Report `waiting` when you need the owner's input and `done` with a short result when you finish. When a session that reported exits, it shows as done until it is closed.
 - `send` delivers a stored message to a session's SQLite bus inbox (`bus.sqlite3`) and wakes any caller currently blocked in `mango inbox --wait`; `--tree` delivers it to the session and all its descendants. `send` does NOT inject keystrokes into the target session's PTY; an interactive TUI (`agy`, `vibe`, `claude`) sitting idle at its prompt will NOT see or act on a `mango send` message unless it is running `mango inbox --wait`. Exception: a `claude` or `vibe` worker with `@mango-ade/tools` hooks installed gets `mango send` messages injected as context after each tool call (PostToolUse / `post_tool`), so a busy worker sees them mid-turn; an idle one still needs `mango inbox --wait`. To send follow-ups to an idle worker that is not waiting on `mango inbox --wait`, close the session and start a new Mango session in the same worktree with an updated brief. Never type into another session's terminal to talk to it. When a bot created your session (you are its worker), that bot may delegate tasks to your terminal once you reported with `status`; treat them like the owner typing. Bots never prompt sessions they did not create.
-- `report <bot_id> "<message>"` sends a critical report back to the bot whose worker you are (a session the bot created). A report wakes the bot so it can tell the owner. Reports from sessions that are not that bot's workers are refused with exit code 1. Use `mango report` ONLY for critical events: failures, an opened PR, or blockers. Never send intermediate progress updates or chatter.
+- `report <bot_id> "<message>"` sends a report back to the bot whose worker you are (a session the bot created). A report wakes the bot so it can tell the owner. Reports from sessions that are not that bot's workers are refused with exit code 1. Use `mango report` for findings, owner decisions, investigation results, deliverables, opened PRs, failures, blockers, and questions that need the bot or the owner; when in doubt, report. Only `mango report` wakes the bot, so never leave a question only in your terminal. Never send intermediate progress updates or chatter.
 - `inbox` prints your unread messages once and marks them read. `--wait` blocks until at least one arrives. `--last <n>` prints the last n messages you sent (`to <id>: <text>`) or received, read or not, without marking anything.
 - `read` prints the last n lines of another session's terminal.
 - `layout split` asks the desktop app to open session `<s>` next to your own pane (right or down). It does nothing when your pane is not on screen.
@@ -181,13 +181,32 @@ Mango Apps are self-contained web apps (dashboards, trackers, calculators, small
 |---|---|
 | `app_list` | every app on this machine with its manifest and backend status |
 | `app_get` | one app: manifest, files (`contents`, default true), backend status and build/runtime logs, and saved storage (`storage: true`) |
-| `app_create` | `slug` (lowercase, digits, single hyphens), `name`, optional `description`, `icon` (one emoji), `tags`, `entry` (default `index.html`), and `html` for one file or `files` `[{ path, content, encoding: "utf8" \| "base64" }]` |
-| `app_update` | same metadata fields, `files` to add or replace, `remove` paths, `replace_files: true` to drop everything not given; `background` on both |
+| `app_create` | `slug` (lowercase, digits, single hyphens), `name`, optional `description`, `icon` (one emoji), `tags`, `entry` (default `index.html`), and `html` for one file, `files` `[{ path, content, encoding: "utf8" \| "base64" }]` or `[{ path, source_path }]`, and `source_dir` |
+| `app_update` | same metadata fields, `files` and `source_dir` to add or replace, `remove` paths, `replace_files: true` to drop everything not given; `background` on both |
 | `app_backend_call` | `slug`, `method`, optional `params`: calls the app's Rust backend as the app would |
 | `app_backend_restart` | restarts the backend, or rebuilds it after a failed build |
 | `app_delete` | removes the app with its files, storage and backend |
 
-Rules: an app runs in a sandboxed frame with no network access, no parent access and no build step, so inline or bundle every script, style, font and image with relative paths. Only the entry is served as an HTML document: keep one page and use in-page or hash routing, and load other content as JS, JSON or CSS. Limits: 256 files, 4 MiB per file, 8 MiB per app. An open app reloads by itself after `app_update`; its storage is kept.
+Rules: an app runs in a sandboxed frame with no network access, no parent access and no build step, so inline or bundle every script, style, font and image with relative paths. Only the entry is served as an HTML document: keep one page and use in-page or hash routing, and load other content as JS, JSON or CSS. Limits: 10,000 files and 2 GiB per app, no per-file limit. An open app reloads by itself after `app_update`; its storage is kept.
+
+Publish compiled bundles from disk, never by pasting their bytes into a tool call:
+
+- `source_dir`: absolute path of a folder (for example a Vite `dist/` plus `backend/`); every file becomes an app file with the same relative path, byte for byte. Entries whose name starts with a dot and `node_modules` and `target` folders are skipped; symbolic links and special files are refused. With `app_update`, add `replace_files: true` to make the app match the folder exactly.
+- `files[].source_path`: absolute path of one regular file on disk, instead of `content`.
+- A path given by two sources (`source_dir`, `files`, `html`) is an error, and so is a path both given and listed in `remove`.
+- `app_get` includes contents up to 512 KiB per answer and marks larger files `omitted`.
+
+The same from a shell, for agents and the owner (`MANGO_BOT_ID` attributes the app to the agent):
+
+```bash
+mango app create map --name "Map" --icon 🗺️ --dir ./bundle   # index.html, assets/ and backend/
+mango app update map --file index.html=./dist/index.html
+mango app update map --dir ./bundle --replace-files
+mango app get map --out ./map-export   # every file, byte for byte
+mango app list --json
+mango app backend-call map ping '{}'
+mango app delete map
+```
 
 Inside the app, `window.mango` is ready before your scripts run:
 
@@ -278,6 +297,7 @@ mango mcp
 ## Launch aliases
 
 - The owner's config can give a program extra arguments and environment variables (a launch alias). A session whose program has one starts with them, so the children you start run without permission prompts. Do not add those flags yourself; start the program directly, for example `mango session new --name worker -- <program> ...`.
+- `opencode` gets `--auto` only when it starts the root TUI, never before a subcommand such as `run`, `mini` or `api`.
 - Only the program itself matches. A command run through a shell wrapper (`sh -c "..."`) gets no alias.
 - `mango doctor` shows how many launch aliases are loaded, or why the table could not be read.
 

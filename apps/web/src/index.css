@@ -56,6 +56,12 @@
     0px 0px 0px 0.5px #00000014,
     0px 0.5px 2px -0.5px #00000014,
     0px 2px 4px 0px #0000000d;
+
+  --frame-metal-top: #dedfe3;
+  --frame-metal-bottom: #b9bbc1;
+  --frame-metal-shade: #9c9ea5;
+  --frame-rim: #f6f6f8;
+  --frame-glass: #050608;
 }
 
 .dark {
@@ -110,6 +116,12 @@
     inset 0 0.5px 0 0 #ffffff0a,
     0 0 0 0.5px #ffffff14,
     0 0.5px 2px 0 #00000040;
+
+  --frame-metal-top: #4b4c52;
+  --frame-metal-bottom: #2a2b30;
+  --frame-metal-shade: #1b1c20;
+  --frame-rim: #62636a;
+  --frame-glass: #030304;
 }
 
 @theme inline {

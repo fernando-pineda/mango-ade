@@ -16,7 +16,7 @@ use mango_protocol::update::{Update as UpdateFamily, UpdateRequest, UpdateRespon
 use mango_protocol::{FamilyId, HandshakeError, RequestError, Side};
 use mango_transport::{HostCredentialPaths, QuicConnection};
 use serde::Serialize;
-#[cfg(not(target_os = "ios"))]
+#[cfg(desktop)]
 use tokio::sync::Semaphore;
 use tokio::sync::{mpsc, oneshot, watch as sync_watch};
 use tokio::task::JoinHandle;
@@ -32,12 +32,12 @@ const MAX_RETRY: Duration = Duration::from_secs(30);
 const UPDATING_RETRY: Duration = Duration::from_millis(150);
 const UPDATING_TIMEOUT: Duration = Duration::from_secs(30);
 const DAEMON_UPDATE_REQUEST_TIMEOUT: Duration = Duration::from_secs(190);
-#[cfg(not(target_os = "ios"))]
+#[cfg(desktop)]
 const LIST_INTERVAL: Duration = Duration::from_secs(1);
-#[cfg(target_os = "ios")]
-const IOS_ACTIVE_LIST_INTERVAL: Duration = Duration::from_secs(3);
-#[cfg(target_os = "ios")]
-const IOS_IDLE_LIST_INTERVAL: Duration = Duration::from_secs(10);
+#[cfg(mobile)]
+const MOBILE_ACTIVE_LIST_INTERVAL: Duration = Duration::from_secs(3);
+#[cfg(mobile)]
+const MOBILE_IDLE_LIST_INTERVAL: Duration = Duration::from_secs(10);
 const COMMAND_QUEUE: usize = 64;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -301,7 +301,7 @@ impl Serialize for CommandError {
 #[derive(Clone)]
 pub struct Connector {
     target: Target,
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(desktop)]
     gate: Arc<Semaphore>,
     quic: Arc<tokio::sync::Mutex<Option<QuicConnection>>>,
     foreground: sync_watch::Receiver<bool>,
@@ -336,7 +336,7 @@ impl Connector {
 
     pub async fn connect(&self) -> Result<Client, ClientError> {
         match &self.target {
-            #[cfg(not(target_os = "ios"))]
+            #[cfg(desktop)]
             Target::Unix(path) => {
                 let _turn = self
                     .gate
@@ -646,7 +646,7 @@ impl Places {
         let (reconnect, reconnects) = sync_watch::channel(());
         let connector = Connector {
             target,
-            #[cfg(not(target_os = "ios"))]
+            #[cfg(desktop)]
             gate: Arc::new(Semaphore::new(1)),
             quic: Arc::default(),
             foreground: self.foreground.subscribe(),
@@ -1134,15 +1134,15 @@ enum Exit {
 }
 
 fn list_interval(has_working: bool) -> Duration {
-    #[cfg(target_os = "ios")]
+    #[cfg(mobile)]
     {
         if has_working {
-            IOS_ACTIVE_LIST_INTERVAL
+            MOBILE_ACTIVE_LIST_INTERVAL
         } else {
-            IOS_IDLE_LIST_INTERVAL
+            MOBILE_IDLE_LIST_INTERVAL
         }
     }
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(desktop)]
     {
         let _ = has_working;
         LIST_INTERVAL

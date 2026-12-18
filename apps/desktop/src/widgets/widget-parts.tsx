@@ -5,6 +5,7 @@ import { Button } from "@/components/base/buttons/button"
 import { Modal, ModalBody, ModalFooter, ModalHeader, useModalClose } from "@/components/base/modal/modal"
 import { SegmentedControl, SegmentedControlItem } from "@/components/base/segmented-control/segmented-control"
 import type { PlaceId } from "@/lib/ipc"
+import { IS_ANDROID } from "@/lib/platform"
 import { createStore } from "@/lib/store"
 
 import { performWidgetAction, removeWidget } from "./actions"
@@ -14,6 +15,7 @@ import { previewSizeStore, widgetKey } from "./store"
 import { SymbolIcon, WidgetRenderer } from "./widget-renderer"
 
 export const HOME_SCREEN_HINT = 'Add "Widgets" from Mango to your Home Screen, then choose this widget.'
+export const ANDROID_WIDGET_HINT = "Open it any time from Apps > Widgets in Mango."
 
 export const widgetDeleteStore = createStore<{ place: PlaceId; widget: Widget } | null>(null)
 
@@ -111,14 +113,26 @@ export function HomeScreenHint({ widget, action }: { widget: Widget; action?: Re
       <WidgetIcon widget={widget} />
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="truncate text-body-2-medium text-text-primary">{widgetTitle(widget)}</span>
-        <span className="text-caption-1-regular text-text-secondary">{HOME_SCREEN_HINT}</span>
+        <span className="text-caption-1-regular text-text-secondary">{IS_ANDROID ? ANDROID_WIDGET_HINT : HOME_SCREEN_HINT}</span>
       </span>
       {action}
     </div>
   )
 }
 
-export function SetupSteps() {
+export function SetupSteps({ android = IS_ANDROID }: { android?: boolean }) {
+  if (android) {
+    return (
+      <div className="flex items-start gap-3 rounded-2xl border border-separator-border bg-background-primary-default p-3" data-widget-setup="android">
+        <span className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-background-tertiary-default text-foreground-icon-primary">
+          <RiSmartphoneLine aria-hidden size={18} />
+        </span>
+        <p className="min-w-0 text-body-2-regular text-text-secondary">
+          Home Screen widgets are available on iPhone and iPad. On Android, your widgets stay live here in Mango.
+        </p>
+      </div>
+    )
+  }
   return (
     <div className="flex items-start gap-3 rounded-2xl border border-separator-border bg-background-primary-default p-3" data-widget-setup="">
       <span className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-background-tertiary-default text-foreground-icon-primary">

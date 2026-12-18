@@ -1,3 +1,4 @@
+mod apps;
 mod bot_host;
 mod bots;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -51,6 +52,8 @@ enum Command {
     Session(session::SessionCommand),
     #[command(subcommand)]
     Bots(bots::BotsCommand),
+    #[command(subcommand)]
+    App(apps::AppCommand),
     SpawnAgent(session::SpawnAgentArgs),
     Providers(session::ProvidersArgs),
     Status(status::StatusArgs),
@@ -159,6 +162,7 @@ fn run(command: Command) -> Result<(), CliError> {
                     Command::Ping(args) => ping::run(args).await?,
                     Command::Session(command) => session::run(command).await?,
                     Command::Bots(command) => bots::run(command).await?,
+                    Command::App(command) => apps::run(command).await?,
                     Command::SpawnAgent(args) => session::spawn_agent(args).await?,
                     Command::Providers(args) => session::run_providers(args).await?,
                     Command::Status(args) => status::run(args).await?,

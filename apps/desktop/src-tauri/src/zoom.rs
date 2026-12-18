@@ -94,7 +94,7 @@ impl Zoom {
     }
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(desktop)]
 pub fn factor(percent: u16) -> f64 {
     f64::from(percent) / 100.0
 }

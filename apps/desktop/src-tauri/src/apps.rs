@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use mango_client::ClientError;
+use mango_client::apps::{read_file, send};
+use mango_client::{Client, ClientError};
 use mango_protocol::apps::{
     AppDraft, AppFile, AppManifest, AppPatch, Apps, AppsError, AppsEvent, AppsRequest,
     AppsResponse, BackendState, BackendStatus,
@@ -303,10 +304,10 @@ pub async fn app_get(
         files: files
             .into_iter()
             .map(|info| {
-                let body = bodies.remove(&info.path).unwrap_or_default();
-                let (text, base64) = match String::from_utf8(body) {
-                    Ok(text) => (Some(text), None),
-                    Err(binary) => (None, Some(STANDARD.encode(binary.into_bytes()))),
+                let (text, base64) = match bodies.remove(&info.path).map(String::from_utf8) {
+                    Some(Ok(text)) => (Some(text), None),
+                    Some(Err(binary)) => (None, Some(STANDARD.encode(binary.into_bytes()))),
+                    None => (None, None),
                 };
                 AppFileDto {
                     path: info.path,
@@ -334,6 +335,7 @@ pub async fn app_create(
             entry: draft.entry,
             tags: draft.tags.unwrap_or_default(),
             files: app_files(draft.files)?,
+            uploads: Vec::new(),
             background: draft.background.unwrap_or(false),
         },
         created_by_bot: None,
@@ -357,6 +359,7 @@ pub async fn app_update(
             entry: patch.entry,
             tags: patch.tags,
             files: app_files(patch.files.unwrap_or_default())?,
+            uploads: Vec::new(),
             remove: patch.remove.unwrap_or_default(),
             replace_files: patch.replace_files.unwrap_or(false),
             background: patch.background,
@@ -606,37 +609,32 @@ pub async fn serve<R: Runtime>(app: &AppHandle<R>, request: Request<Vec<u8>>) ->
     let Ok(connector) = app.state::<Places>().connector(file_request.place.clone()) else {
         return status(StatusCode::NOT_FOUND);
     };
-    let fetched = tokio::time::timeout(
-        FILE_TIMEOUT,
-        fetch(
-            &connector,
-            AppsRequest::File {
-                slug: file_request.slug.clone(),
-                path: file_request.path.clone(),
-            },
-        ),
-    )
-    .await;
-    match fetched {
-        Ok(Ok(file)) => {
+    match fetch(&connector, &file_request.slug, &file_request.path).await {
+        Ok(file) => {
             let body = match head {
                 Some(head) => inject(&String::from_utf8_lossy(&file.content), &head).into_bytes(),
                 None => file.content,
             };
             file_response(&file_request, body)
         }
-        Ok(Err(code)) => status(code),
-        Err(_) => status(StatusCode::GATEWAY_TIMEOUT),
+        Err(code) => status(code),
     }
 }
 
-async fn fetch(connector: &Connector, body: AppsRequest) -> Result<AppFile, StatusCode> {
-    let mut client = connector
-        .connect()
+async fn fetch(connector: &Connector, slug: &str, path: &str) -> Result<AppFile, StatusCode> {
+    let mut client = tokio::time::timeout(FILE_TIMEOUT, connector.connect())
         .await
+        .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
         .map_err(|_| StatusCode::BAD_GATEWAY)?;
-    match client.request::<Apps>(body).await {
+    read_body(&mut client, slug, path).await
+}
+
+async fn read_body(client: &mut Client, slug: &str, path: &str) -> Result<AppFile, StatusCode> {
+    match read_file(client, slug, path, FILE_TIMEOUT).await {
         Ok(AppsResponse::File(file)) => Ok(file),
+        Err(ClientError::Io(error)) if error.kind() == std::io::ErrorKind::TimedOut => {
+            Err(StatusCode::GATEWAY_TIMEOUT)
+        }
         Ok(AppsResponse::Error(
             AppsError::UnknownApp(_)
             | AppsError::UnknownFile(_)
@@ -919,7 +917,7 @@ fn app_files(files: Vec<FileInput>) -> Result<Vec<AppFile>, CommandError> {
 
 async fn request(connector: &Connector, body: AppsRequest) -> Result<AppsResponse, CommandError> {
     let mut client = connector.connect().await?;
-    match client.request::<Apps>(body).await {
+    match send(&mut client, body).await {
         Ok(AppsResponse::Error(error)) => Err(CommandError::Refused(error.to_string())),
         Ok(response) => Ok(response),
         Err(error) if unsupported(&error) => Err(CommandError::Refused(UNSUPPORTED.to_owned())),
@@ -1176,5 +1174,83 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[tokio::test]
+    async fn served_files_larger_than_a_frame_arrive_whole() {
+        use mango_daemon::{DaemonConfig, Services, serve_until};
+        use mango_protocol::MAX_FRAME_LENGTH;
+
+        let dir = std::env::temp_dir().join(format!("mango-apps-serve-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+            .create(&dir)
+            .unwrap();
+        let socket = dir.join("mango.sock");
+        let services = Services::new()
+            .with(mango_apps::AppsService::open(&dir.join("apps")).unwrap())
+            .unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let config = DaemonConfig {
+            socket: socket.clone(),
+            quic_port: None,
+        };
+        let daemon = tokio::spawn(serve_until(
+            config,
+            crate::test_daemon::NoNetwork,
+            services,
+            async {
+                stopped.await.ok();
+            },
+        ));
+        for _ in 0..500 {
+            if socket.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let mut client = Client::connect_unix(&socket).await.unwrap();
+        let video: Vec<u8> = (0..MAX_FRAME_LENGTH + 5)
+            .map(|index| (index % 253) as u8)
+            .collect();
+        let created = send(
+            &mut client,
+            AppsRequest::Create {
+                draft: AppDraft {
+                    slug: "film".to_owned(),
+                    name: "Film".to_owned(),
+                    description: String::new(),
+                    icon: String::new(),
+                    entry: None,
+                    tags: Vec::new(),
+                    files: vec![
+                        AppFile {
+                            path: "index.html".to_owned(),
+                            content: b"<video src=clip.mp4>".to_vec(),
+                        },
+                        AppFile {
+                            path: "clip.mp4".to_owned(),
+                            content: video.clone(),
+                        },
+                    ],
+                    uploads: Vec::new(),
+                    background: false,
+                },
+                created_by_bot: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(created, AppsResponse::Manifest(_)));
+        let served = read_body(&mut client, "film", "clip.mp4").await.unwrap();
+        assert_eq!(served.content, video);
+        assert_eq!(
+            read_body(&mut client, "film", "missing.mp4").await,
+            Err(StatusCode::NOT_FOUND)
+        );
+        drop(client);
+        stop.send(()).unwrap();
+        daemon.await.unwrap().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -5,6 +5,7 @@ import { placeLabel } from "@/apps/apps-view"
 import { EmptyState } from "@/components/empty-state"
 import type { PlaceId, PlaceSnapshot } from "@/lib/ipc"
 import { isConnected } from "@/lib/place-status"
+import { IS_ANDROID } from "@/lib/platform"
 import { MobileHeader } from "@/mobile/mobile-header"
 
 import type { Widget } from "./ipc"
@@ -86,7 +87,7 @@ export default function MobileWidgetsView({ places, onOpenDrawer }: { places: re
               <SetupSteps />
               {rows.length === 0 ? (
                 <EmptyState
-                  description="Ask an agent for a widget, such as your next meeting, a scoreboard or a countdown. It shows up here and in the Home Screen widget gallery."
+                  description={`Ask an agent for a widget, such as your next meeting, a scoreboard or a countdown. ${IS_ANDROID ? "It shows up here." : "It shows up here and in the Home Screen widget gallery."}`}
                   icon={RiLayoutGridLine}
                   title="Home Screen widgets"
                 />

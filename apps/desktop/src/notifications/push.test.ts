@@ -131,6 +131,14 @@ describe("iOS push notifications", () => {
     expect(mocks.registerPushDevice).not.toHaveBeenCalled()
   })
 
+  it("is a no-op on Android, where APNs does not exist", async () => {
+    stop = await startPushNotifications(true, true)
+
+    expect(mocks.invoke).not.toHaveBeenCalled()
+    expect(mocks.addPluginListener).not.toHaveBeenCalled()
+    expect(mocks.registerPushDevice).not.toHaveBeenCalled()
+  })
+
   it("registers APNs token when Host connects, re-registers on rotation, and unregisters when disabled", async () => {
     stop = await startPushNotifications(true)
 

@@ -10,7 +10,7 @@ import {
   type PlaceId,
   type PushEnvironment,
 } from "@/lib/ipc"
-import { IS_MOBILE } from "@/lib/platform"
+import { IS_ANDROID, IS_MOBILE } from "@/lib/platform"
 import { report } from "@/lib/report"
 import { placesStore, sessionKey } from "@/state/places"
 import { viewStore } from "@/state/view"
@@ -90,8 +90,8 @@ async function getInitialPushNotification(): Promise<PushTapPayload | null> {
   return parsed.success ? parsed.output : null
 }
 
-export async function startPushNotifications(mobile = IS_MOBILE): Promise<() => void> {
-  if (!mobile || !isTauri()) return () => undefined
+export async function startPushNotifications(mobile = IS_MOBILE, android = IS_ANDROID): Promise<() => void> {
+  if (!mobile || android || !isTauri()) return () => undefined
 
   const state: {
     active: boolean

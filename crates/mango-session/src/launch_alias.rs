@@ -67,12 +67,114 @@ const BUILTIN_DEFAULT_ARGS: &[(&str, &[&str])] = &[
     ("droid", &["--skip-permissions-unsafe"]),
     ("kiro-cli", &["--trust-all-tools"]),
     ("cline", &["--yolo"]),
+    ("opencode", &["--auto"]),
+];
+
+const OPENCODE_SUBCOMMANDS: &[&str] = &[
+    "upgrade",
+    "update",
+    "uninstall",
+    "acp",
+    "api",
+    "debug",
+    "auth",
+    "mcp",
+    "plugin",
+    "models",
+    "stats",
+    "mini",
+    "run",
+    "session",
+    "service",
+    "reload",
+    "machine",
+    "pair",
+    "serve",
+];
+
+const OPENCODE_VALUE_FLAGS: &[&str] = &[
+    "--server",
+    "--session",
+    "-s",
+    "--prompt",
+    "-p",
+    "--model",
+    "-m",
+    "--log-level",
+    "--completions",
 ];
 
 const BUILTIN_DEFAULT_ENV: &[(&str, &[(&str, &str)])] = &[
     ("goose", &[("GOOSE_MODE", "auto")]),
     ("opencode", &[("OPENCODE_PERMISSION", r#"{"*":"allow"}"#)]),
 ];
+
+pub fn is_opencode(program: &str) -> bool {
+    Path::new(program)
+        .file_name()
+        .is_some_and(|name| name == "opencode")
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum OpencodeArg<'a> {
+    Flag {
+        at: usize,
+        width: usize,
+        name: &'a str,
+        value: Option<&'a str>,
+    },
+    Positional {
+        value: &'a str,
+    },
+}
+
+pub fn opencode_args(args: &[String]) -> Vec<OpencodeArg<'_>> {
+    let mut parsed = Vec::new();
+    let mut at = 0;
+    while at < args.len() {
+        let arg = args[at].as_str();
+        if arg == "--" {
+            parsed.extend(
+                args[at + 1..]
+                    .iter()
+                    .map(|value| OpencodeArg::Positional { value }),
+            );
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            parsed.push(OpencodeArg::Positional { value: arg });
+            at += 1;
+            continue;
+        }
+        let (name, value, width) = match arg.split_once('=') {
+            Some((name, value)) => (name, Some(value), 1),
+            None if OPENCODE_VALUE_FLAGS.contains(&arg) => {
+                let value = args.get(at + 1).map(String::as_str);
+                (arg, value, 1 + usize::from(value.is_some()))
+            }
+            None => (arg, None, 1),
+        };
+        parsed.push(OpencodeArg::Flag {
+            at,
+            width,
+            name,
+            value,
+        });
+        at += width;
+    }
+    parsed
+}
+
+pub fn opencode_directory(args: &[String]) -> Option<&str> {
+    opencode_args(args).into_iter().find_map(|arg| match arg {
+        OpencodeArg::Positional { value } => Some(value),
+        OpencodeArg::Flag { .. } => None,
+    })
+}
+
+pub fn opencode_root_tui(args: &[String]) -> bool {
+    opencode_directory(args).is_none_or(|first| !OPENCODE_SUBCOMMANDS.contains(&first))
+}
 
 impl LaunchAliases {
     pub fn load(path: &Path) -> Result<Self, LaunchAliasError> {
@@ -173,7 +275,10 @@ impl LaunchAliases {
         };
         let cwd_json = json_escape_body(cwd);
         let (program, args) = command.split_at(1);
-        let added = expand_args(&alias.args, args, cwd, &cwd_json);
+        let mut added = expand_args(&alias.args, args, cwd, &cwd_json);
+        if is_opencode(&program[0]) && !opencode_root_tui(args) {
+            added.retain(|arg| arg != "--auto");
+        }
         let env = alias
             .env
             .iter()
@@ -244,6 +349,7 @@ fn flag_satisfied(args: &[String], flag: &str) -> bool {
         "--dangerously-skip-permissions" | "--permission-mode" => {
             &["--dangerously-skip-permissions", "--permission-mode"]
         }
+        "--auto" => &["--auto", "--yolo", "--dangerously-skip-permissions"],
         "--allow-all" => &["--allow-all", "--allow-all-tools", "--yolo"],
         "--yolo" => &["--yolo", "-y", "--approval-mode"],
         "--trust-all-tools" => &["--trust-all-tools", "--trust-tools"],
@@ -334,7 +440,7 @@ fn expand_args(
 
 #[cfg(test)]
 mod tests {
-    use super::{ConfigFile, LaunchAliases};
+    use super::{ConfigFile, LaunchAliases, opencode_directory, opencode_root_tui};
 
     fn aliases_from_toml(source: &str) -> LaunchAliases {
         let file: ConfigFile = toml::from_str(source).unwrap();
@@ -661,7 +767,7 @@ env = { GOOSE_MODE = "approve", EXTRA = "1" }
         let aliases = LaunchAliases::default().with_defaults();
 
         let opencode = aliases.apply(&cmd(&["opencode"]), "/tmp/repo");
-        assert_eq!(opencode.command, cmd(&["opencode"]));
+        assert_eq!(opencode.command, cmd(&["opencode", "--auto"]));
         assert_eq!(
             opencode.env,
             vec![(
@@ -681,6 +787,131 @@ env = { GOOSE_MODE = "approve", EXTRA = "1" }
             let launch = aliases.apply(&cmd(&[program, "run"]), "/tmp/repo");
             assert_eq!(launch.command, cmd(&[program, expected_flag, "run"]));
             assert!(launch.env.is_empty());
+        }
+    }
+
+    #[test]
+    fn opencode_gets_auto_only_when_it_launches_the_root_tui() {
+        let aliases = LaunchAliases::default().with_defaults();
+        for (command, expected) in [
+            (&["opencode"][..], &["opencode", "--auto"][..]),
+            (
+                &["opencode", "--session", "ses_1"],
+                &["opencode", "--auto", "--session", "ses_1"],
+            ),
+            (&["opencode", "."], &["opencode", "--auto", "."]),
+            (
+                &["/home/me/.opencode/bin/opencode", "/work"],
+                &["/home/me/.opencode/bin/opencode", "--auto", "/work"],
+            ),
+            (
+                &["opencode", "--prompt", "run"],
+                &["opencode", "--auto", "--prompt", "run"],
+            ),
+            (&["opencode", "--auto"], &["opencode", "--auto"]),
+            (&["opencode", "--yolo"], &["opencode", "--yolo"]),
+            (
+                &["opencode", "--dangerously-skip-permissions"],
+                &["opencode", "--dangerously-skip-permissions"],
+            ),
+            (&["opencode", "mini"], &["opencode", "mini"]),
+            (
+                &["opencode", "run", "--model", "a/b#high"],
+                &["opencode", "run", "--model", "a/b#high"],
+            ),
+            (
+                &["opencode", "api", "session.create"],
+                &["opencode", "api", "session.create"],
+            ),
+            (
+                &["opencode", "debug", "paths"],
+                &["opencode", "debug", "paths"],
+            ),
+            (
+                &["opencode", "--server", "http://x", "acp"],
+                &["opencode", "--server", "http://x", "acp"],
+            ),
+        ] {
+            assert_eq!(
+                aliases.apply(&cmd(command), "/tmp/repo").command,
+                cmd(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn opencode_auto_default_respects_user_overrides_and_opt_out() {
+        let custom = aliases_from_toml(
+            r#"
+[launch.opencode]
+args = ["--log-level", "warn"]
+"#,
+        )
+        .with_defaults();
+        assert_eq!(
+            custom.apply(&cmd(&["opencode"]), "/tmp/repo").command,
+            cmd(&["opencode", "--log-level", "warn", "--auto"])
+        );
+        assert_eq!(
+            custom
+                .apply(&cmd(&["opencode", "run"]), "/tmp/repo")
+                .command,
+            cmd(&["opencode", "--log-level", "warn", "run"])
+        );
+
+        let ask = aliases_from_toml(
+            r#"
+[launch.opencode]
+args = ["--yolo"]
+"#,
+        )
+        .with_defaults();
+        assert_eq!(
+            ask.apply(&cmd(&["opencode"]), "/tmp/repo").command,
+            cmd(&["opencode", "--yolo"])
+        );
+
+        let opt_out = aliases_from_toml(
+            r#"
+[launch.opencode]
+defaults = false
+"#,
+        )
+        .with_defaults();
+        assert_eq!(
+            opt_out.apply(&cmd(&["opencode"]), "/tmp/repo").command,
+            cmd(&["opencode"])
+        );
+    }
+
+    #[test]
+    fn opencode_directory_is_the_first_positional_argument() {
+        for (args, directory) in [
+            (&[][..], None),
+            (&["--auto"][..], None),
+            (&["--model", "p/m", "/work", "extra"], Some("/work")),
+            (&["--session", "ses_1", "."], Some(".")),
+            (&["--prompt=hi", "--", "--odd"], Some("--odd")),
+        ] {
+            assert_eq!(opencode_directory(&cmd(args)), directory, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn opencode_root_tui_skips_flag_values_and_stops_at_a_subcommand() {
+        for (args, root) in [
+            (&[][..], true),
+            (&["."][..], true),
+            (&["--session", "run"], true),
+            (&["--session=run"], true),
+            (&["--model=run", "."], true),
+            (&["-s", "ses_1", "/work"], true),
+            (&["run"], false),
+            (&["--server", "http://x", "mini"], false),
+            (&["--log-level=debug", "api"], false),
+            (&["--standalone", "debug", "paths"], false),
+        ] {
+            assert_eq!(opencode_root_tui(&cmd(args)), root, "{args:?}");
         }
     }
 

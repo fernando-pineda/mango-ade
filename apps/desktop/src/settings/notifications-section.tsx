@@ -4,7 +4,7 @@ import { useState } from "react"
 import { Button } from "@/components/base/buttons/button"
 import { PendingGlyph } from "@/components/pending-glyph"
 import { Switch } from "@/components/base/switch/switch"
-import { IS_MAC, IS_MOBILE } from "@/lib/platform"
+import { IS_ANDROID, IS_MAC, IS_MOBILE } from "@/lib/platform"
 import { report } from "@/lib/report"
 import {
   notificationPermissionStore,
@@ -21,7 +21,9 @@ function permissionRowCopy(permission: NotificationPermissionStatus, mobile: boo
     return {
       title: "Notifications are blocked",
       detail: mobile
-        ? "Enable notifications for Mango in iOS Settings > Notifications > Mango."
+        ? IS_ANDROID
+          ? "Enable notifications for Mango in Android Settings > Apps > Mango > Notifications."
+          : "Enable notifications for Mango in iOS Settings > Notifications > Mango."
         : mac
           ? "Enable notifications for Mango in System Settings > Notifications > Mango."
           : "Allow notifications for Mango in system settings.",

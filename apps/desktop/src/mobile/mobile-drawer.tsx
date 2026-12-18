@@ -1,4 +1,4 @@
-import { RiAddLine, RiArrowRightSLine, RiCloseLine, RiSettings3Line, RiTerminalBoxLine } from "@remixicon/react"
+import { RiAddLine, RiArrowRightSLine, RiCloseLine, RiSettings3Line, RiSidebarFoldLine, RiTerminalBoxLine } from "@remixicon/react"
 import { AnimatePresence, motion } from "motion/react"
 import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState } from "react"
 
@@ -45,6 +45,7 @@ import { toggleCollapsed, workspaceStore } from "@/state/workspace"
 import { TasksSidebar } from "@/tasks/tasks-sidebar"
 import { useTaskBoard } from "@/tasks/use-task-board"
 
+import { useBackLayer } from "./mobile-back"
 import { attachMobileDrawerGesture } from "./mobile-drawer-gesture"
 import { MobileOfflineBanner } from "./mobile-header"
 import { offlineBannerMessage, remotePlaces, remoteSessions } from "./mobile-places"
@@ -60,6 +61,8 @@ const MOBILE_MODS = modApi({}, () => undefined)
 const DRAWER_WIDTH = 312
 const DRAWER_SPRING = { type: "spring", stiffness: 420, damping: 38, mass: 0.85 } as const
 const IDLE_DRAG = { offset: 0, dragging: false }
+
+function keepOpen() {}
 const ROW_START = 10
 const INDENT = 16
 const ICON = 15
@@ -322,6 +325,7 @@ function MobileDrawerContent({
   hostConfigured = true,
   places: placesProp,
   sessions: sessionsProp,
+  rail = false,
   onClose,
   onSelectSession,
 }: {
@@ -329,6 +333,7 @@ function MobileDrawerContent({
   hostConfigured?: boolean
   places?: readonly PlaceSnapshot[]
   sessions?: ReadonlyMap<SessionKey, SessionEntry>
+  rail?: boolean
   onClose: () => void
   onSelectSession: (entry: SessionEntry) => void
 }) {
@@ -413,9 +418,11 @@ function MobileDrawerContent({
     onCloseRef.current = onClose
   }, [onClose])
 
+  const afterPick = rail ? keepOpen : onClose
+
   useEffect(() => {
     const panel = panelRef.current
-    if (!panel) return
+    if (!panel || rail) return
     return attachMobileDrawerGesture(panel, {
       getWidth: () => panel.getBoundingClientRect().width || DRAWER_WIDTH,
       onOffsetChange: (offset, dragging) => {
@@ -425,7 +432,198 @@ function MobileDrawerContent({
         onCloseRef.current()
       },
     })
-  }, [])
+  }, [rail])
+
+  const content = (
+    <>
+      <div className="flex min-h-13 shrink-0 items-center justify-between gap-2 px-4 py-2">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
+          <MangoLogo className="size-6 shrink-0" />
+          <span className="text-title-3-semibold text-text-primary">Mango</span>
+          {remotes.map((snapshot) => (
+            <span
+              key={snapshot.place}
+              className="flex items-center gap-1.5 rounded-full border border-separator-border bg-background-tertiary-default px-2 py-0.5 text-caption-2-regular text-text-secondary"
+              data-mobile-place={snapshot.place}
+            >
+              <span className={cx("size-1.5 rounded-full", placeDot(snapshot))} />
+              {snapshot.label}
+            </span>
+          ))}
+        </div>
+        <button
+          aria-label={rail ? "Collapse sidebar" : "Close drawer"}
+          className="flex size-8 items-center justify-center rounded-lg text-text-secondary transition-colors active:bg-background-tertiary-default active:text-text-primary"
+          data-mobile-drawer-close=""
+          type="button"
+          onClick={onClose}
+        >
+          {rail ? <RiSidebarFoldLine size={16} /> : <RiCloseLine size={16} />}
+        </button>
+      </div>
+
+      <div className="shrink-0 px-2 pb-2">
+        <SidebarTabs />
+      </div>
+
+      <MobileOfflineBanner message={offlineMessage} reconnect={reconnect} />
+
+      {view === "tasks" ? (
+        <div aria-labelledby={sidebarTabId("tasks")} className="flex min-h-0 flex-1 flex-col pt-1" id={sidebarPanelId("tasks")} role="tabpanel">
+          <DrawerTasks places={remotes} onClose={afterPick} />
+        </div>
+      ) : view === "apps" ? (
+        <div aria-labelledby={sidebarTabId("apps")} className="flex min-h-0 flex-1 flex-col pt-1" id={sidebarPanelId("apps")} role="tabpanel">
+          <Suspense fallback={null}>
+            <DrawerApps places={remotes} onClose={afterPick} />
+          </Suspense>
+        </div>
+      ) : view === "design" ? (
+        <div aria-labelledby={sidebarTabId("design")} className="flex min-h-0 flex-1 flex-col pt-1" id={sidebarPanelId("design")} role="tabpanel">
+          <Suspense fallback={null}>
+            <DrawerDesigns mobile onOpen={afterPick} />
+          </Suspense>
+        </div>
+      ) : (
+        <div
+          aria-labelledby={sidebarTabId("agents")}
+          className="mobile-scroll min-h-0 flex-1 touch-pan-y overflow-y-auto px-2 pb-3"
+          id={sidebarPanelId("agents")}
+          role="tabpanel"
+        >
+          <div className="flex h-10 items-center justify-between px-2">
+            <span className="text-body-medium text-text-primary">Agents</span>
+            <div className="flex items-center gap-0.5">
+              <NewSessionMenu
+                disabled={!anyOnline}
+                trigger={
+                  <button
+                    aria-label="New session"
+                    className="flex size-8 items-center justify-center rounded-lg text-text-secondary transition-colors active:bg-background-tertiary-default active:text-text-primary disabled:opacity-35"
+                    data-mobile-new-session
+                    type="button"
+                  />
+                }
+                triggerContent={<RiTerminalBoxLine size={15} />}
+                onSelect={afterPick}
+              />
+              <button
+                aria-label="New persistent agent"
+                className="flex size-8 items-center justify-center rounded-lg text-text-secondary transition-colors active:bg-background-tertiary-default active:text-text-primary disabled:opacity-35"
+                data-mobile-new-bot
+                disabled={!anyOnline}
+                type="button"
+                onClick={() => {
+                  botEditorStore.set({
+                    place: connected.length === 1 ? (connected[0]?.place ?? null) : null,
+                    bot: null,
+                  })
+                  afterPick()
+                }}
+              >
+                <RiAddLine size={16} />
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-0.5" data-section="mobile-agents">
+            {rows.length === 0 ? (
+              <p className="px-2.5 py-2 text-body-2-regular text-text-tertiary">
+                {remotes.length === 0
+                  ? "Configure a machine to see agents."
+                  : anyOnline
+                    ? "No active agents."
+                    : primary
+                      ? `${primary.label} is ${placeText(primary)}.`
+                      : "No machines configured."}
+              </p>
+            ) : (
+              rows.map((row) =>
+                row.kind === "section" ? (
+                  <div
+                    key={`section:${row.section}`}
+                    className="mt-2.5 mb-1 flex items-center gap-2 px-2.5 text-body-2-regular text-text-tertiary first:mt-0.5"
+                  >
+                    <span>{row.title}</span>
+                    <span className="tabular-nums text-text-tertiary">{row.count}</span>
+                  </div>
+                ) : row.kind === "bot" ? (
+                  <DrawerBotRow
+                    key={row.rowKey}
+                    collapsed={row.collapsed}
+                    entry={row.entry}
+                    hasWorkers={row.hasChildren}
+                    pinned={pinnedBots.includes(row.entry.key)}
+                    selected={selectedRow === row.rowKey}
+                    workers={row.workerKeys.flatMap((workerKey) => {
+                      const worker = filteredSessions.get(workerKey)
+                      return worker ? [worker.session] : []
+                    })}
+                    onClose={afterPick}
+                    onToggleCollapse={() => {
+                      toggleCollapsed(row.rowKey)
+                    }}
+                  />
+                ) : (
+                  <DrawerSessionRow
+                    key={row.entry.key}
+                    collapsed={row.collapsed}
+                    entry={row.entry}
+                    guides={row.guides}
+                    hasChildren={row.hasChildren}
+                    now={now}
+                    selected={selectedRow === row.entry.key}
+                    unseen={row.entry.session.lastActivityMs > (seen[row.entry.key] ?? 0)}
+                    onSelect={(entry) => {
+                      onSelectSession(entry)
+                      afterPick()
+                    }}
+                  />
+                ),
+              )
+            )}
+            {noReadyProvider && botEntries.length === 0 && rows.length === 0 ? (
+              <NoReadyProvider className="px-2.5 py-1.5" />
+            ) : null}
+            {remotes.flatMap((snapshot) => {
+              const error = botsByPlace.get(snapshot.place)?.error
+              return error == null
+                ? []
+                : [
+                    <p key={snapshot.place} className="px-2.5 py-1 text-caption-1-regular break-words text-text-destructive" role="alert">
+                      {snapshot.label}: {error}
+                    </p>,
+                  ]
+            })}
+          </div>
+        </div>
+      )}
+
+      <nav aria-label="Primary sections" className="shrink-0 border-t border-separator-border px-2 pt-2 pb-1">
+        <SidebarFooterNav
+          machines={<Machines mango={MOBILE_MODS} places={remotes} />}
+          places={remotes}
+          touch
+          onSelect={(id) => {
+            if (id === "vault") toggleView(id)
+            else viewStore.set(id)
+            afterPick()
+          }}
+        />
+      </nav>
+    </>
+  )
+
+  if (rail) {
+    return (
+      <aside
+        className="mobile-safe-top mobile-safe-bottom flex h-full w-[288px] shrink-0 flex-col border-r border-separator-border bg-background-secondary-default text-text-primary"
+        data-mobile-sidebar-rail=""
+      >
+        {content}
+      </aside>
+    )
+  }
 
   return (
     <div className="absolute inset-0 z-40 flex" data-slot="mobile-drawer">
@@ -452,180 +650,7 @@ function MobileDrawerContent({
             initial={{ x: -DRAWER_WIDTH }}
             transition={dragState.dragging ? { duration: 0 } : DRAWER_SPRING}
           >
-            <div className="flex min-h-13 shrink-0 items-center justify-between gap-2 px-4 py-2">
-              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
-                <MangoLogo className="size-6 shrink-0" />
-                <span className="text-title-3-semibold text-text-primary">Mango</span>
-                {remotes.map((snapshot) => (
-                  <span
-                    key={snapshot.place}
-                    className="flex items-center gap-1.5 rounded-full border border-separator-border bg-background-tertiary-default px-2 py-0.5 text-caption-2-regular text-text-secondary"
-                    data-mobile-place={snapshot.place}
-                  >
-                    <span className={cx("size-1.5 rounded-full", placeDot(snapshot))} />
-                    {snapshot.label}
-                  </span>
-                ))}
-              </div>
-              <button
-                aria-label="Close drawer"
-                className="flex size-8 items-center justify-center rounded-lg text-text-secondary transition-colors active:bg-background-tertiary-default active:text-text-primary"
-                type="button"
-                onClick={onClose}
-              >
-                <RiCloseLine size={16} />
-              </button>
-            </div>
-
-            <div className="shrink-0 px-2 pb-2">
-              <SidebarTabs />
-            </div>
-
-            <MobileOfflineBanner message={offlineMessage} reconnect={reconnect} />
-
-            {view === "tasks" ? (
-              <div aria-labelledby={sidebarTabId("tasks")} className="flex min-h-0 flex-1 flex-col pt-1" id={sidebarPanelId("tasks")} role="tabpanel">
-                <DrawerTasks places={remotes} onClose={onClose} />
-              </div>
-            ) : view === "apps" ? (
-              <div aria-labelledby={sidebarTabId("apps")} className="flex min-h-0 flex-1 flex-col pt-1" id={sidebarPanelId("apps")} role="tabpanel">
-                <Suspense fallback={null}>
-                  <DrawerApps places={remotes} onClose={onClose} />
-                </Suspense>
-              </div>
-            ) : view === "design" ? (
-              <div aria-labelledby={sidebarTabId("design")} className="flex min-h-0 flex-1 flex-col pt-1" id={sidebarPanelId("design")} role="tabpanel">
-                <Suspense fallback={null}>
-                  <DrawerDesigns mobile onOpen={onClose} />
-                </Suspense>
-              </div>
-            ) : (
-              <div
-                aria-labelledby={sidebarTabId("agents")}
-                className="mobile-scroll min-h-0 flex-1 touch-pan-y overflow-y-auto px-2 pb-3"
-                id={sidebarPanelId("agents")}
-                role="tabpanel"
-              >
-                <div className="flex h-10 items-center justify-between px-2">
-                  <span className="text-body-medium text-text-primary">Agents</span>
-                  <div className="flex items-center gap-0.5">
-                    <NewSessionMenu
-                      disabled={!anyOnline}
-                      trigger={
-                        <button
-                          aria-label="New session"
-                          className="flex size-8 items-center justify-center rounded-lg text-text-secondary transition-colors active:bg-background-tertiary-default active:text-text-primary disabled:opacity-35"
-                          data-mobile-new-session
-                          type="button"
-                        />
-                      }
-                      triggerContent={<RiTerminalBoxLine size={15} />}
-                      onSelect={onClose}
-                    />
-                    <button
-                      aria-label="New persistent agent"
-                      className="flex size-8 items-center justify-center rounded-lg text-text-secondary transition-colors active:bg-background-tertiary-default active:text-text-primary disabled:opacity-35"
-                      data-mobile-new-bot
-                      disabled={!anyOnline}
-                      type="button"
-                      onClick={() => {
-                        botEditorStore.set({
-                          place: connected.length === 1 ? (connected[0]?.place ?? null) : null,
-                          bot: null,
-                        })
-                        onClose()
-                      }}
-                    >
-                      <RiAddLine size={16} />
-                    </button>
-                  </div>
-                </div>
-
-                <div className="flex flex-col gap-0.5" data-section="mobile-agents">
-                  {rows.length === 0 ? (
-                    <p className="px-2.5 py-2 text-body-2-regular text-text-tertiary">
-                      {remotes.length === 0
-                        ? "Configure a machine to see agents."
-                        : anyOnline
-                          ? "No active agents."
-                          : primary
-                            ? `${primary.label} is ${placeText(primary)}.`
-                            : "No machines configured."}
-                    </p>
-                  ) : (
-                    rows.map((row) =>
-                      row.kind === "section" ? (
-                        <div
-                          key={`section:${row.section}`}
-                          className="mt-2.5 mb-1 flex items-center gap-2 px-2.5 text-body-2-regular text-text-tertiary first:mt-0.5"
-                        >
-                          <span>{row.title}</span>
-                          <span className="tabular-nums text-text-tertiary">{row.count}</span>
-                        </div>
-                      ) : row.kind === "bot" ? (
-                        <DrawerBotRow
-                          key={row.rowKey}
-                          collapsed={row.collapsed}
-                          entry={row.entry}
-                          hasWorkers={row.hasChildren}
-                          pinned={pinnedBots.includes(row.entry.key)}
-                          selected={selectedRow === row.rowKey}
-                          workers={row.workerKeys.flatMap((workerKey) => {
-                            const worker = filteredSessions.get(workerKey)
-                            return worker ? [worker.session] : []
-                          })}
-                          onClose={onClose}
-                          onToggleCollapse={() => {
-                            toggleCollapsed(row.rowKey)
-                          }}
-                        />
-                      ) : (
-                        <DrawerSessionRow
-                          key={row.entry.key}
-                          collapsed={row.collapsed}
-                          entry={row.entry}
-                          guides={row.guides}
-                          hasChildren={row.hasChildren}
-                          now={now}
-                          selected={selectedRow === row.entry.key}
-                          unseen={row.entry.session.lastActivityMs > (seen[row.entry.key] ?? 0)}
-                          onSelect={(entry) => {
-                            onSelectSession(entry)
-                            onClose()
-                          }}
-                        />
-                      ),
-                    )
-                  )}
-                  {noReadyProvider && botEntries.length === 0 && rows.length === 0 ? (
-                    <NoReadyProvider className="px-2.5 py-1.5" />
-                  ) : null}
-                  {remotes.flatMap((snapshot) => {
-                    const error = botsByPlace.get(snapshot.place)?.error
-                    return error == null
-                      ? []
-                      : [
-                          <p key={snapshot.place} className="px-2.5 py-1 text-caption-1-regular break-words text-text-destructive" role="alert">
-                            {snapshot.label}: {error}
-                          </p>,
-                        ]
-                  })}
-                </div>
-              </div>
-            )}
-
-            <nav aria-label="Primary sections" className="shrink-0 border-t border-separator-border px-2 pt-2 pb-1">
-              <SidebarFooterNav
-                machines={<Machines mango={MOBILE_MODS} places={remotes} />}
-                places={remotes}
-                touch
-                onSelect={(id) => {
-                  if (id === "vault") toggleView(id)
-                  else viewStore.set(id)
-                  onClose()
-                }}
-              />
-            </nav>
+            {content}
           </motion.aside>
         </div>
   )
@@ -633,6 +658,7 @@ function MobileDrawerContent({
 
 export function MobileDrawer({
   open,
+  rail = false,
   activeSessionKey,
   hostConfigured = true,
   places,
@@ -641,6 +667,7 @@ export function MobileDrawer({
   onSelectSession,
 }: {
   open: boolean
+  rail?: boolean
   activeSessionKey: SessionKey | null
   hostConfigured?: boolean
   places?: readonly PlaceSnapshot[]
@@ -655,6 +682,21 @@ export function MobileDrawer({
   const anyWorking = replyingBots(byPlace).some((target) => remotes.some((snapshot) => snapshot.place === target.place))
 
   useRemoteBotsRefresh(remotes, hostConfigured, open || view === "bots" || view === "tasks" || anyWorking)
+  useBackLayer(open && !rail, onClose)
+
+  if (rail) {
+    return open ? (
+      <MobileDrawerContent
+        rail
+        activeSessionKey={activeSessionKey}
+        hostConfigured={hostConfigured}
+        places={remotes}
+        sessions={sessions}
+        onClose={onClose}
+        onSelectSession={onSelectSession}
+      />
+    ) : null
+  }
 
   return (
     <AnimatePresence initial={false}>

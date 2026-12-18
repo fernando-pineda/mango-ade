@@ -2,8 +2,8 @@ import { useCallback, useState } from "react"
 import { MotionConfig } from "motion/react"
 import { CtaSection } from "@/components/sections/cta-section"
 import { FaqSection } from "@/components/sections/faq-section"
-import { FeatureAgents, FeatureBrowser, FeatureTasks } from "@/components/sections/feature-sections"
-import { FeatureSecurity } from "@/components/sections/feature-security"
+import { FeatureCompanion } from "@/components/sections/feature-companion"
+import { FeatureAgents, FeatureApps, FeatureBrowser, FeatureDesign, FeatureGenerativeUi, FeatureTasks } from "@/components/sections/feature-sections"
 import { HeroSection } from "@/components/sections/hero-section"
 import { LogoStrip } from "@/components/sections/logo-strip"
 import { MeetMangoSection } from "@/components/sections/meet-mango-section"
@@ -82,6 +82,18 @@ export function App() {
               onInspectTab={handleInspectTab}
               onInspect={handleInspectScreenshots}
             />
+            <FeatureGenerativeUi
+              onInspectTab={handleInspectTab}
+              onInspect={handleInspectScreenshots}
+            />
+            <FeatureApps
+              onInspectTab={handleInspectTab}
+              onInspect={handleInspectScreenshots}
+            />
+            <FeatureDesign
+              onInspectTab={handleInspectTab}
+              onInspect={handleInspectScreenshots}
+            />
             <FeatureTasks
               onInspectTab={handleInspectTab}
               onInspect={handleInspectScreenshots}
@@ -90,7 +102,7 @@ export function App() {
               onInspectTab={handleInspectTab}
               onInspect={handleInspectScreenshots}
             />
-            <FeatureSecurity
+            <FeatureCompanion
               onInspectTab={handleInspectTab}
               onInspect={handleInspectScreenshots}
             />

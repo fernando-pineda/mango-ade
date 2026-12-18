@@ -3,12 +3,18 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use clap::Args;
+use mango_host::tools_update::{
+    MAX_TOOLS_BYTES, ScratchDir, TOOLS_ASSET, ToolsEnv, ToolsUpdate, install_tools_tarball,
+};
 use tokio::process::Command;
 
 use crate::command::{CommandError, capture};
+use crate::updater::{find_checksum, sha256_hex};
 
 const RELEASES: &str = "https://github.com/fernando-pineda/mango-ade/releases/latest/download";
 const STAGED: &str = ".mango-update";
+const CHECKSUMS: &str = "SHA256SUMS.txt";
+const DOWNLOAD_SECONDS: u64 = 120;
 
 #[derive(Args)]
 pub struct UpdateArgs {
@@ -43,6 +49,7 @@ pub async fn run(args: UpdateArgs) -> Result<(), CommandError> {
     if version == current {
         discard(&staged)?;
         println!("{current} is up to date");
+        update_tools(&args.from, &installed).await;
         return Ok(());
     }
     #[cfg(target_os = "linux")]
@@ -59,7 +66,72 @@ pub async fn run(args: UpdateArgs) -> Result<(), CommandError> {
     }
     #[cfg(target_os = "macos")]
     println!("the Local daemon runs the Mango app's own mango; update the app to update it");
+    update_tools(&args.from, &installed).await;
     Ok(())
+}
+
+async fn update_tools(from: &str, installed: &Path) {
+    match install_tools(from, installed).await {
+        Ok(update) if !update.is_empty() => println!("updated {update}"),
+        Ok(_) => {}
+        Err(error) => {
+            eprintln!("mango: mango-tools and the mango skill stay as they were: {error}")
+        }
+    }
+}
+
+async fn install_tools(from: &str, installed: &Path) -> Result<ToolsUpdate, String> {
+    let env = ToolsEnv::from_process(installed.parent()).map_err(|error| error.to_string())?;
+    if !env.wants_update() {
+        return Ok(ToolsUpdate::default());
+    }
+    let scratch = ScratchDir::create().map_err(|error| error.to_string())?;
+    let base = from.trim_end_matches('/');
+    let tgz = scratch.path().join(TOOLS_ASSET);
+    download(&format!("{base}/{TOOLS_ASSET}"), &tgz, MAX_TOOLS_BYTES)
+        .await
+        .map_err(|error| format!("this release has no usable {TOOLS_ASSET}: {error}"))?;
+    let sums = scratch.path().join(CHECKSUMS);
+    if download(&format!("{base}/{CHECKSUMS}"), &sums, MAX_TOOLS_BYTES)
+        .await
+        .is_ok()
+    {
+        verify(&tgz, &sums)?;
+    }
+    install_tools_tarball(&tgz, &env)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+async fn download(url: &str, into: &Path, max_bytes: u64) -> Result<(), CommandError> {
+    capture(
+        Command::new("curl")
+            .args(["-fsSL", "--max-time"])
+            .arg(DOWNLOAD_SECONDS.to_string())
+            .arg("--max-filesize")
+            .arg(max_bytes.to_string())
+            .arg("-o")
+            .arg(into)
+            .arg(url),
+    )
+    .await
+    .map(drop)
+}
+
+fn verify(tgz: &Path, sums: &Path) -> Result<(), String> {
+    let listed = std::fs::read_to_string(sums)
+        .map_err(|error| format!("cannot read {CHECKSUMS}: {error}"))?;
+    let expected = find_checksum(Some(&listed), None, TOOLS_ASSET)
+        .ok_or_else(|| format!("{CHECKSUMS} has no checksum for {TOOLS_ASSET}"))?;
+    let archive =
+        std::fs::read(tgz).map_err(|error| format!("cannot read {TOOLS_ASSET}: {error}"))?;
+    let actual = sha256_hex(&archive);
+    if actual == expected {
+        return Ok(());
+    }
+    Err(format!(
+        "SHA-256 mismatch for {TOOLS_ASSET}: expected {expected}, got {actual}"
+    ))
 }
 
 async fn stage(url: &str, staged: &Path) -> Result<String, CommandError> {

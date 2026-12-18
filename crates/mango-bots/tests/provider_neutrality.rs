@@ -8,6 +8,12 @@ const BOT_SOURCES: &[&str] = &[
     "apps/desktop/src-tauri/src/bots.rs",
 ];
 
+const NAMED_IN: &[(&str, &str)] = &[
+    ("crates/mango-bots/src/tui_model.rs", "opencode"),
+    ("crates/mango-bots/src/context.rs", "opencode"),
+    ("crates/mango/src/mcp/bot_tools.rs", "opencode"),
+];
+
 fn provider_words() -> Vec<String> {
     let bundled: toml::Table = include_str!("../providers.toml").parse().unwrap();
     let mut words = Vec::new();
@@ -72,7 +78,10 @@ fn no_provider_is_named_in_bot_code() {
         let text = std::fs::read_to_string(source).unwrap();
         let code = text.split("#[cfg(test)]").next().unwrap();
         for word in &words {
-            if mentions(code, word) {
+            let allowed = NAMED_IN
+                .iter()
+                .any(|(path, named)| source.ends_with(path) && named == word);
+            if !allowed && mentions(code, word) {
                 found.push(format!("{} names {word}", source.display()));
             }
         }

@@ -34,7 +34,7 @@ export function HeroSection({
             transition={{ duration: 0.5, delay: 0.08, ease: [0.22, 1, 0.36, 1] }}
             className="mt-6 max-w-md text-lg text-muted-foreground text-pretty"
           >
-            Mango 2.0 brings persistent coding agents, live terminals, a Tasks Kanban, and agent browsers to your Mac, VPS, and iPhone.
+            Mango 2.7 brings persistent agent chats with Generative UI, Mango Apps and widgets, a UI review canvas, one Tasks board for every machine, and a native agent browser to your Mac, VPS, and iPhone.
           </motion.p>
 
           <motion.div

@@ -616,6 +616,7 @@ describe("MobileBotView header actions menu", () => {
       ],
       replying: null,
       queue: [],
+      side: [],
     })
     vi.mocked(clearBot).mockResolvedValue(undefined)
     vi.mocked(botProviders).mockResolvedValue([
@@ -699,6 +700,7 @@ describe("MobileBotView header actions menu", () => {
       ],
       replying: null,
       queue: [],
+      side: [],
     })
     vi.mocked(editBotMessage).mockResolvedValue(undefined)
     const root = createRoot(harness.container as unknown as HTMLElement)
@@ -733,6 +735,53 @@ describe("MobileBotView header actions menu", () => {
     }
   })
 
+  it("shows side replies and the answering state while the agent works, and never offers to edit a side question", async () => {
+    botsStore.set(
+      new Map([
+        [
+          "host",
+          {
+            bots: [{ bot: TEST_BOT, replying: true }],
+            providers: [{ id: "anthropic", label: "Claude", status: { state: "ready" }, imageGeneration: false }],
+            error: null,
+            providersError: null,
+          },
+        ],
+      ]),
+    )
+    vi.mocked(subscribeBot).mockResolvedValue(true)
+    vi.mocked(botHistory).mockResolvedValue({
+      messages: [
+        { id: 11, role: "user", parts: [{ type: "text", text: "Ship the release notes" }], sentAtMs: 1 },
+        { id: 12, role: "user", parts: [{ type: "text", text: "Is the changelog in?" }], sentAtMs: 2, side: true },
+        { id: 13, role: "assistant", parts: [{ type: "text", text: "Yes, it is drafted." }], sentAtMs: 3, side: true },
+      ],
+      replying: [{ type: "text", text: "Posting the notes" }],
+      queue: [{ id: 5, text: "Then tag the release", attachments: [], queuedAtMs: 4 }],
+      side: [{ id: 6, text: "Who reviews it?", attachments: [], queuedAtMs: 5 }],
+    })
+    const root = createRoot(harness.container as unknown as HTMLElement)
+    try {
+      await act(async () => {
+        root.render(<MobileBotView onOpenDrawer={() => {}} />)
+        await flush()
+      })
+
+      expect(harness.container.textContent).toContain("Replied while working")
+      expect(harness.container.textContent).toContain("Yes, it is drafted.")
+      expect(harness.container.querySelector("[data-side-replying]")?.textContent).toContain("Who reviews it?")
+      expect(harness.container.querySelector("[data-chat-queue]")?.textContent).toContain("Then tag the release")
+      const edits = [...harness.container.querySelectorAll('[aria-label="Edit message"]')]
+      expect(edits).toHaveLength(2)
+      expect(edits.filter((button) => button.disabled)).toHaveLength(1)
+    } finally {
+      await act(async () => {
+        root.unmount()
+        await flush()
+      })
+    }
+  })
+
   it("renders only a bounded window of a long conversation", async () => {
     vi.mocked(botHistory).mockResolvedValue({
       messages: Array.from({ length: 200 }, (_, index) => ({
@@ -742,6 +791,7 @@ describe("MobileBotView header actions menu", () => {
       })),
       replying: null,
       queue: [],
+      side: [],
     })
     const root = createRoot(harness.container as unknown as HTMLElement)
     try {
@@ -786,6 +836,7 @@ describe("MobileBotView header actions menu", () => {
       ],
       replying: null,
       queue: [],
+      side: [],
     })
     const render = async (root: ReturnType<typeof createRoot>) => {
       await act(async () => {
@@ -854,7 +905,7 @@ describe("MobileBotView header actions menu", () => {
         {
           role: "assistant",
           parts: [
-            { type: "reasoning", text: "Plan the check" },
+            { type: "reasoning", text: "Plan the check\nthen run it" },
             {
               type: "tool",
               call: 11,
@@ -869,6 +920,7 @@ describe("MobileBotView header actions menu", () => {
       ],
       replying: null,
       queue: [],
+      side: [],
     })
     const render = async (root: ReturnType<typeof createRoot>) => {
       await act(async () => {
@@ -898,7 +950,8 @@ describe("MobileBotView header actions menu", () => {
       expect(harness.container.querySelector("[data-tool-stack-list]")).not.toBeNull()
       expect(harness.container.querySelectorAll("[data-tool]")).toHaveLength(2)
       expect(harness.container.querySelector("[data-tool-details]")).toBeNull()
-      expect(harness.container.textContent).not.toContain("Plan the check")
+      expect(harness.container.textContent).toContain("Plan the check")
+      expect(harness.container.textContent).not.toContain("then run it")
 
       await act(async () => {
         rowButton("[data-tool]", 0)?.click()
@@ -908,7 +961,7 @@ describe("MobileBotView header actions menu", () => {
 
       expect(harness.container.querySelectorAll("[data-tool-details]")).toHaveLength(1)
       expect(harness.container.querySelector("[data-tool-details]")?.textContent).toContain("run the unit tests")
-      expect(harness.container.textContent).toContain("Plan the check")
+      expect(harness.container.textContent).toContain("then run it")
 
       await act(async () => {
         first.unmount()
@@ -920,7 +973,7 @@ describe("MobileBotView header actions menu", () => {
       expect(trigger()?.getAttribute("aria-expanded")).toBe("true")
       expect(harness.container.querySelectorAll("[data-tool]")).toHaveLength(2)
       expect(harness.container.querySelectorAll("[data-tool-details]")).toHaveLength(1)
-      expect(harness.container.textContent).toContain("Plan the check")
+      expect(harness.container.textContent).toContain("then run it")
 
       await act(async () => {
         rowButton("[data-tool]", 0)?.click()
@@ -945,6 +998,7 @@ describe("MobileBotView header actions menu", () => {
       messages: [{ role: "user", parts: [{ type: "text", text: "Ship the release notes" }], sentAtMs: 1 }],
       replying: [],
       queue: [{ id: 9, text: "Then tag the release", attachments: [], queuedAtMs: 2 }],
+      side: [],
     })
     vi.mocked(subscribeBot).mockResolvedValue(true)
     vi.mocked(queueBotMessage).mockResolvedValue(undefined)

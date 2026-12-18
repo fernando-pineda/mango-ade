@@ -3,6 +3,7 @@ import type { ReactNode } from "react"
 
 import type { PlaceId } from "@/lib/ipc"
 
+import { useIsTabletLayout } from "./mobile-layout"
 import { reconnectPlaces } from "./mobile-reconnect"
 
 export function MobileHeader({
@@ -18,6 +19,7 @@ export function MobileHeader({
   trailing?: ReactNode
   onOpenDrawer: () => void
 }) {
+  const tablet = useIsTabletLayout()
   return (
     <header
       className="mobile-safe-top shrink-0 border-b border-separator-border bg-background-full"
@@ -25,7 +27,7 @@ export function MobileHeader({
     >
       <div className="flex h-13 items-center gap-2.5 px-3">
         <button
-          aria-label="Open navigation drawer"
+          aria-label={tablet ? "Toggle sidebar" : "Open navigation drawer"}
           className="flex size-9 shrink-0 items-center justify-center rounded-xl text-text-primary transition-colors active:bg-background-tertiary-default active:text-text-primary"
           data-mobile-drawer-toggle
           type="button"

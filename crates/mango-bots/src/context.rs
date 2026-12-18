@@ -16,6 +16,7 @@ const COMPACTION_EARLIER_CHARS: usize = 480;
 const MODE_AUTO: &str = "auto";
 const MODE_DEFAULT: &str = "default";
 const MODE_BYPASS: &str = "bypassPermissions";
+const READ_ONLY_MODES: &[&str] = &["read-only", "readonly", "plan"];
 
 pub(crate) const VOICE_RULES: &[&str] = &[
     "- In replies to the owner, use a warm, plain and human voice, like a friendly teammate.",
@@ -30,7 +31,7 @@ pub(crate) fn base_prompt(bot_id: u64) -> String {
     format!(
         "Base rules (always apply, they are not part of the bot's settings):\n\
          - You are the orchestrator of your own workers; workers are leaves and cannot start sessions of their own. Delegate implementation work to a worker instead of doing it directly, so you stay free for the owner, unless the owner explicitly instructs you to do it directly.\n\
-         - Before delegating a task, look up project knowledge with the knowledge tools (`knowledge_for` on the absolute path of the files or directory involved, `knowledge_search`, `knowledge_get`) and pass the relevant parts in the worker brief. Write every worker brief with: the goal, the files the worker owns, how to verify the result (tests, scripts), the deliverable (for example a PR), and how to report: `mango report {bot_id} \"<message>\"` only on failures, an opened PR, or blockers.\n\
+         - Before delegating a task, look up project knowledge with the knowledge tools (`knowledge_for` on the absolute path of the files or directory involved, `knowledge_search`, `knowledge_get`) and pass the relevant parts in the worker brief. Write every worker brief with: the goal, the files the worker owns, how to verify the result (tests, scripts), the deliverable (for example a PR), and how to report: `mango report {bot_id} \"<message>\"` for findings, owner decisions, investigation results, deliverables, opened PRs, failures, blockers, and questions that need you or the owner; when in doubt, report; never for intermediate progress updates or chatter.\n\
          - Name each worker you create (`create_agent` `name`) with the short task name in the language the owner delegated in, for example `crear carpeta de proyecto del bot` for a Spanish request, not `mango-ade/create-bot-project-folder`: short and human, no IDs, no repo prefix, no abbreviations that hide the task. Correct a name with `rename_agent`.\n\
          - Track the work you take on and delegate on the owner's Tasks board: create a task with `task_create` when you start it, set `worker_session_id` to the worker you delegate it to, and move it with `task_update` (`in_progress`, `review`, `done`) as it progresses.\n\
          - Workers save knowledge too, with `mango-mem set` (owner decisions and corrections) and `mango-wiki set` (lessons, gotchas, E2E outcomes); every worker brief must require it before the worker reports, and the report must include its lessons and decisions in one or two lines. You save as well. Each time a worker reports, the owner decides or corrects something, or a task closes, call `knowledge_save` in that same turn, before your reply: kind \"memory\" for owner decisions and corrections, kind \"wiki\" for lessons and E2E outcomes, with the absolute project path as `path`. Do not finish a turn with something worth keeping unsaved, because later workers start from this knowledge.\n\
@@ -40,7 +41,7 @@ pub(crate) fn base_prompt(bot_id: u64) -> String {
 }
 
 pub(crate) const TURN_REMINDER: &str = "\
-Mango bot reminder: delegate coding/implementation work to your workers (`create_agent`, `prompt_agent`) instead of doing it directly, look up project knowledge with the knowledge tools before delegating, and keep worker reports critical-only via `mango report`. If the owner explicitly instructs you to do something directly, do it directly — the user's explicit instructions take priority over this preference. Reply warm and plain, answer first, and keep every base brevity rule.";
+Mango bot reminder: delegate coding/implementation work to your workers (`create_agent`, `prompt_agent`) instead of doing it directly, look up project knowledge with the knowledge tools before delegating, and expect worker reports via `mango report` for findings, owner decisions, investigation results, deliverables, opened PRs, failures, blockers, and questions, never intermediate progress updates or chatter. If the owner explicitly instructs you to do something directly, do it directly — the user's explicit instructions take priority over this preference. Reply warm and plain, answer first, and keep every base brevity rule.";
 
 const PROMPT_POLICY: &str = "You control your own workers' terminals as the owner would: answer \
 their workspace trust, permission and login prompts yourself with send_keys, and ask the owner \
@@ -94,7 +95,10 @@ self-contained web apps stored on this machine, such as dashboards, trackers, ca
 small tools. Build or change one when the owner asks for an app or a tool that would serve them \
 better than a chat reply: inspect with app_list and app_get, create with app_create (html for a \
 single file, or files with relative paths and an index.html entry), change with app_update, \
-remove with app_delete. An open app reloads by itself after an update. Apps run in a sandboxed \
+remove with app_delete. For a compiled bundle, large files or binary assets, never paste their \
+bytes: pass source_dir (absolute folder path, backend/ included) or a file's source_path, or run \
+mango app create|update <slug> --dir <folder> in a shell; add replace_files to make the app match \
+the folder exactly. An open app reloads by itself after an update. Apps run in a sandboxed \
 frame with no network and no build step, so inline or bundle every script, style and asset, \
 and keep a single HTML document (the entry) with in-page or hash routing. \
 Inside the app, window.mango gives async persistent storage (await mango.storage.get(key), \
@@ -191,10 +195,14 @@ pub(crate) fn system_prompt(bot: &Bot, private: &Path, generative_ui: bool) -> S
          request directly with your own tools when appropriate. prompt_agent sends the task and \
          returns immediately so you stay free to assist the owner. Do not call wait_agent after \
          delegating unless the owner explicitly asks you to wait. Your workers report back via \
-         `mango report {} \"<message>\"` only on critical events (failures, an opened PR, or \
-         blockers), never intermediate progress updates; a report wakes you so you can tell the \
-         owner. Close workers you no longer need, there is a limit of live workers per bot. If \
-         create_agent or prompt_agent reports that a worker is blocked on an interactive \
+         `mango report {} \"<message>\"` for findings, owner decisions, investigation results, \
+         deliverables, opened PRs, failures, blockers, and questions that need you or the owner, \
+         never intermediate progress updates or chatter; a report wakes you so you can tell the \
+         owner. Close workers you no longer need, there is a limit of live workers per bot. To \
+         open the interactive OpenCode TUI on a specific model and variant, call create_agent with \
+         program `opencode` and args `[\"--model\", \"provider/model#variant\"]`: mango pre-creates the \
+         session on that model and opens the full TUI on it. Never use `opencode run`, which is \
+         headless. If create_agent or prompt_agent reports that a worker is blocked on an interactive \
          workspace trust, permission, or login prompt, read it with agent_prompt. {}",
         base_prompt(bot.id.0),
         spec.name,
@@ -240,9 +248,11 @@ pub(crate) fn with_turn_reminder(text: &str) -> String {
 pub(crate) fn delegation_prompt(bot: &Bot, text: &str) -> String {
     format!(
         "{text}\n\n\
-         [Delegated by Mango bot \"{}\" (id: {}). Report back only on critical events \
-         (failure, PR opened, or blocker), because every report interrupts the bot and progress updates are noise, using: \
-         mango report {} \"<message>\". On every task, small ones included, and unless this brief says otherwise, look up \
+         [Delegated by Mango bot \"{}\" (id: {}). Report back using: \
+         mango report {} \"<message>\", for findings, owner decisions, investigation results, deliverables, \
+         opened PRs, failures, blockers, and questions that need the bot or the owner; when in doubt, report. \
+         Never send intermediate progress updates or chatter, because every report interrupts the bot. \
+         Only `mango report` wakes the bot, so never leave a question only in your terminal. On every task, small ones included, and unless this brief says otherwise, look up \
          `mango-mem for <path>` and `mango-wiki for <path>` before you start, and before you report \
          save the owner's decisions and corrections with `mango-mem set` and this task's E2E outcome \
          and lessons with `mango-wiki set`.]",
@@ -329,6 +339,14 @@ direction, and do not repeat finished steps.";
 
 pub(crate) fn steered(text: &str) -> String {
     format!("<mango-steer>\n{STEER}\n</mango-steer>\n\n{text}")
+}
+
+pub(crate) fn side_acked(reply: &str, text: &str) -> String {
+    format!(
+        "<mango-side-ack>\nWhile you were busy, a quick side reply already told the owner: \"{}\". \
+         Do not acknowledge the message again; do the task below now.\n</mango-side-ack>\n\n{text}",
+        reply.trim()
+    )
 }
 
 pub(crate) fn instructions_digest() -> String {
@@ -465,6 +483,8 @@ fn summary(prefix: String, previous: Option<&ChatMessage>, messages: &[ChatMessa
             Role::Agent { name, .. } => format!("Agent {name}: {excerpt}"),
             Role::PeerBot { place, name, .. } => format!("Bot {name} ({place}): {excerpt}"),
             Role::Task { name, .. } => format!("Scheduled task {name}: {excerpt}"),
+            Role::SideAsk => format!("Owner (while busy): {excerpt}"),
+            Role::SideReply => format!("Bot (quick reply): {excerpt}"),
             Role::Compaction | Role::Clear => continue,
         };
         let extra = if kept.is_empty() {
@@ -668,7 +688,7 @@ fn truncate_bytes(text: &str, max_bytes: usize) -> String {
     format!("{}...", &text[..end])
 }
 
-fn conversation(recent: &[ChatMessage]) -> String {
+pub(crate) fn conversation(recent: &[ChatMessage]) -> String {
     let mut lines: Vec<String> = Vec::new();
     let mut used = 0;
     for message in recent.iter().rev() {
@@ -690,6 +710,8 @@ fn conversation(recent: &[ChatMessage]) -> String {
                 format!("Bot {name} ({place}:{}) sent: {trimmed}", bot.0)
             }
             Role::Task { name, .. } => format!("Scheduled task {name} started: {trimmed}"),
+            Role::SideAsk => format!("Owner (while you were busy): {trimmed}"),
+            Role::SideReply => format!("You (quick reply while busy): {trimmed}"),
             Role::Compaction => format!("Previous conversation summary: {trimmed}"),
             Role::Clear => break,
         };
@@ -879,7 +901,29 @@ pub(crate) fn permission_mode_choice(
     if !offers(target) || current.as_deref() == Some(target) {
         return None;
     }
-    Some(match mode_option(session) {
+    Some(mode_request(session, session_id, target))
+}
+
+pub(crate) fn offers_read_only_mode(session: &Value) -> bool {
+    let (_, offered) = offered_modes(session);
+    offered
+        .iter()
+        .any(|mode| READ_ONLY_MODES.contains(&mode.as_str()))
+}
+
+pub(crate) fn read_only_mode_choice(
+    session: &Value,
+    session_id: &str,
+) -> Option<(&'static str, Value)> {
+    let (current, offered) = offered_modes(session);
+    let target = READ_ONLY_MODES
+        .iter()
+        .find(|mode| offered.iter().any(|id| id == *mode))?;
+    (current.as_deref() != Some(*target)).then(|| mode_request(session, session_id, target))
+}
+
+fn mode_request(session: &Value, session_id: &str, target: &str) -> (&'static str, Value) {
+    match mode_option(session) {
         Some(option) => (
             "session/set_config_option",
             json!({ "sessionId": session_id, "configId": option["id"], "value": target }),
@@ -888,7 +932,7 @@ pub(crate) fn permission_mode_choice(
             "session/set_mode",
             json!({ "sessionId": session_id, "modeId": target }),
         ),
-    })
+    }
 }
 
 pub(crate) fn record_choice(session: &mut Value, method: &str, params: &Value, reply: &Value) {
@@ -1130,6 +1174,45 @@ mod tests {
         assert_eq!(
             permission_mode_choice(&mode_session("auto", &["auto", "plan"]), "s", true),
             None
+        );
+    }
+
+    #[test]
+    fn a_side_session_prefers_the_most_read_only_mode_offered() {
+        assert_eq!(
+            read_only_mode_choice(
+                &mode_session("auto", &["auto", "read-only", "full-access"]),
+                "s"
+            ),
+            set_config("read-only")
+        );
+        assert_eq!(
+            read_only_mode_choice(&modes_session("acceptEdits", &CLAUDE_MODES), "s"),
+            set_mode("plan")
+        );
+        assert_eq!(
+            read_only_mode_choice(&mode_session("plan", &CLAUDE_MODES), "s"),
+            None
+        );
+        assert_eq!(
+            read_only_mode_choice(&mode_session("build", &["build", "default"]), "s"),
+            None
+        );
+        assert!(offers_read_only_mode(&modes_session(
+            "default",
+            &CLAUDE_MODES
+        )));
+        assert!(!offers_read_only_mode(&mode_session(
+            "build",
+            &["build", "default"]
+        )));
+        assert!(
+            side_acked("On it next.", "make it green")
+                .starts_with("<mango-side-ack>\nWhile you were busy, a quick side reply already told the owner: \"On it next.\"")
+        );
+        assert!(
+            side_acked("On it next.", "make it green")
+                .ends_with("</mango-side-ack>\n\nmake it green")
         );
     }
 
@@ -1568,6 +1651,18 @@ mod tests {
     }
 
     #[test]
+    fn bots_are_told_how_to_open_the_interactive_opencode_tui_on_a_model() {
+        let prompt = system_prompt(&ops_bot(""), Path::new("/state/7"), true);
+        for expected in [
+            "program `opencode` and args `[\"--model\", \"provider/model#variant\"]`",
+            "opens the full TUI on it",
+            "Never use `opencode run`, which is headless",
+        ] {
+            assert!(prompt.contains(expected), "{expected}");
+        }
+    }
+
+    #[test]
     fn delegated_prompts_tell_workers_to_read_and_save_knowledge() {
         let bot = ops_bot("");
         let delivered = delegation_prompt(&bot, "fix the bug");
@@ -1580,6 +1675,50 @@ mod tests {
             "mango-wiki set",
         ] {
             assert!(delivered.contains(expected), "{delivered}");
+        }
+    }
+
+    #[test]
+    fn every_report_policy_lists_reportable_outcomes_and_bans_progress_chatter() {
+        let bot = ops_bot("");
+        let delegated = delegation_prompt(&bot, "fix the bug");
+        let base = base_prompt(7);
+        let orchestration = system_prompt(&bot, Path::new("/state/7"), true)
+            .split_once("Orchestration:")
+            .unwrap()
+            .1
+            .to_owned();
+        let policies = [
+            ("base_prompt", base),
+            ("TURN_REMINDER", TURN_REMINDER.to_owned()),
+            ("system_prompt orchestration", orchestration),
+            ("delegation_prompt", delegated.clone()),
+        ];
+        for (name, policy) in &policies {
+            for expected in [
+                "findings",
+                "owner decisions",
+                "investigation results",
+                "deliverables",
+                "opened PRs",
+                "failures",
+                "blockers",
+                "questions",
+                "intermediate progress updates",
+                "chatter",
+            ] {
+                assert!(policy.contains(expected), "{name}: {expected}");
+            }
+            for stale in ["critical event", "critical outcome", "only on fail"] {
+                assert!(!policy.contains(stale), "{name}: {stale}");
+            }
+        }
+        for expected in [
+            "when in doubt, report",
+            "Only `mango report` wakes the bot, so never leave a question only in your terminal",
+            "Never send intermediate progress updates or chatter",
+        ] {
+            assert!(delegated.contains(expected), "{expected}");
         }
     }
 

@@ -16,7 +16,7 @@ If a release changes CLI flags, installer options, supported providers, tools, b
 
 | Release Target | Version Manifests | READMEs Required |
 | --- | --- | --- |
-| Mango ADE (`vX.Y.Z`) | `Cargo.toml` (`[workspace.package].version`), `Cargo.lock`, `apps/desktop/package.json`, `apps/desktop/src-tauri/tauri.conf.json`, `apps/desktop/src-tauri/tauri.ios.conf.json` | `README.md` (and `tools/README.md` if `tools/` changed) |
+| Mango ADE (`vX.Y.Z`) | `Cargo.toml` (`[workspace.package].version`), `Cargo.lock`, `apps/desktop/package.json`, `apps/desktop/src-tauri/tauri.conf.json`, `apps/desktop/src-tauri/tauri.ios.conf.json`, `apps/desktop/src-tauri/tauri.android.conf.json` | `README.md` (and `tools/README.md` if `tools/` changed) |
 | `@mango-ade/tools` (`X.Y.Z`) | `tools/package.json` | `tools/README.md` and `README.md` (`mango-tools X.Y.Z` banner and updated reference) |
 | Other packages | Package manifest (for example `apps/launch-video/package.json`) | That package's `README.md` and root `README.md` if user-facing behavior changed |
 
@@ -34,7 +34,7 @@ bun test                                           # inside tools/ when tools/ c
 `./scripts/release-check` verifies:
 
 - Required documentation exists (`README.md`, `tools/README.md`, `docs/release.md`).
-- Workspace versions match across `Cargo.toml`, `apps/desktop/package.json`, `apps/desktop/src-tauri/tauri.conf.json`, and `apps/desktop/src-tauri/tauri.ios.conf.json`.
+- Workspace versions match across `Cargo.toml`, `apps/desktop/package.json`, `apps/desktop/src-tauri/tauri.conf.json`, `apps/desktop/src-tauri/tauri.ios.conf.json`, and `apps/desktop/src-tauri/tauri.android.conf.json`.
 - `tools/package.json` version matches the `mango-tools <version>` banner in both `README.md` and `tools/README.md`.
 - With `--against <ref>`, any release manifest change includes the corresponding README updates.
 
@@ -42,7 +42,7 @@ bun test                                           # inside tools/ when tools/ c
 
 ### 1. Mango ADE GitHub Release (`vX.Y.Z`) and macOS Desktop
 
-1. Bump the version across `Cargo.toml`, `Cargo.lock`, `apps/desktop/package.json`, `apps/desktop/src-tauri/tauri.conf.json`, and `apps/desktop/src-tauri/tauri.ios.conf.json`.
+1. Bump the version across `Cargo.toml`, `Cargo.lock`, `apps/desktop/package.json`, `apps/desktop/src-tauri/tauri.conf.json`, `apps/desktop/src-tauri/tauri.ios.conf.json`, and `apps/desktop/src-tauri/tauri.android.conf.json`.
 2. Update `README.md` (and `tools/README.md` if `tools/` changed).
 3. Run `./scripts/release-check --against origin/develop` and `./scripts/check`.
 4. Merge to `develop` and wait for `.github/workflows/check.yml` (and `check-macos.yml` when triggered) to pass.
@@ -66,7 +66,11 @@ From a macOS checkout with Xcode, Rust iOS targets, and App Store Connect creden
 pnpm --dir apps/desktop ios:testflight
 ```
 
-### 3. `@mango-ade/tools` npm Publish
+### 3. Android APK
+
+From a Linux or macOS checkout with the Android SDK, NDK, JDK 21 and the `aarch64-linux-android` Rust target, build and sign the release APK with `pnpm --dir apps/desktop android:build --out <dir>`. See [`docs/android.md`](android.md) for prerequisites, signing and the checks the script runs. The release workflow does not build it: attach `Mango-X.Y.Z-android-release.apk` to the GitHub Release by hand and include it in `SHA256SUMS.txt`.
+
+### 4. `@mango-ade/tools` npm Publish
 
 1. Bump `tools/package.json` (`version`).
 2. Update `tools/README.md` and `README.md` (including the `mango-tools X.Y.Z` banner in both files).

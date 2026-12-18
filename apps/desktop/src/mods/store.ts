@@ -1,3 +1,4 @@
+import { convertFileSrc } from "@tauri-apps/api/core"
 import type { ComponentType } from "react"
 
 import { loadModsListing, onModsChanged, type ConfigTable, type ModsListing } from "@/lib/ipc"
@@ -71,7 +72,7 @@ function userSource(folder: string, entry: ModsListing["entries"][number], gener
     origin: "user",
     location: `${folder}/${entry.name}`,
     error: entry.error,
-    load: () => import(/* @vite-ignore */ `mod://localhost/${String(generation)}/${entry.name}/index.js`),
+    load: () => import(/* @vite-ignore */ `${convertFileSrc("", "mod")}${String(generation)}/${entry.name}/index.js`),
   }
 }
 

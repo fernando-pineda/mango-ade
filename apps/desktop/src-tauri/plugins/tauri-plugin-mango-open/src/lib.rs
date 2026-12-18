@@ -1,6 +1,6 @@
 use std::path::Path;
 
-#[cfg(target_os = "ios")]
+#[cfg(mobile)]
 use serde::Serialize;
 use tauri::{
     Manager, Runtime,
@@ -21,21 +21,27 @@ pub enum Error {
     Unsupported,
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(mobile)]
 #[derive(Serialize)]
 struct OpenFileArgs<'a> {
     path: &'a str,
 }
 
+#[cfg(target_os = "android")]
+#[derive(Serialize)]
+struct ShareFilesArgs {
+    paths: Vec<String>,
+}
+
 pub struct MangoOpen<R: Runtime> {
-    #[cfg(target_os = "ios")]
+    #[cfg(mobile)]
     handle: tauri::plugin::PluginHandle<R>,
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(desktop)]
     _runtime: std::marker::PhantomData<fn() -> R>,
 }
 
 impl<R: Runtime> MangoOpen<R> {
-    #[cfg(target_os = "ios")]
+    #[cfg(mobile)]
     pub fn open_file(&self, path: &Path) -> Result<()> {
         let path = path.to_string_lossy();
         self.handle
@@ -43,9 +49,20 @@ impl<R: Runtime> MangoOpen<R> {
             .map_err(Into::into)
     }
 
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(desktop)]
     pub fn open_file(&self, _path: &Path) -> Result<()> {
         Err(Error::Unsupported)
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn share_files(&self, paths: &[std::path::PathBuf]) -> Result<()> {
+        let paths = paths
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        self.handle
+            .run_mobile_plugin::<()>("shareFiles", ShareFilesArgs { paths })
+            .map_err(Into::into)
     }
 }
 
@@ -64,7 +81,11 @@ fn register<R: Runtime>(api: PluginApi<R, ()>) -> Result<MangoOpen<R>> {
     return Ok(MangoOpen {
         handle: api.register_ios_plugin(init_plugin_mango_open)?,
     });
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(target_os = "android")]
+    return Ok(MangoOpen {
+        handle: api.register_android_plugin("app.mango.open", "MangoOpenPlugin")?,
+    });
+    #[cfg(desktop)]
     {
         let _ = api;
         Ok(MangoOpen {

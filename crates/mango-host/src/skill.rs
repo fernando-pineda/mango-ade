@@ -29,35 +29,38 @@ pub(crate) fn status(home: &Path, folder: &str) -> Result<SkillCopy, HostError> 
 }
 
 pub(crate) fn install(home: &Path, folder: &str) -> Result<SkillCopy, HostError> {
-    let dir = resolve(home, folder)?;
+    write(&resolve(home, folder)?, BUNDLED.as_bytes())?;
+    status(home, folder)
+}
+
+pub(crate) fn write(dir: &Path, contents: &[u8]) -> Result<(), HostError> {
     let target = dir.join(FILE);
     match fs::symlink_metadata(&target) {
         Ok(metadata) if !metadata.is_file() => return Err(HostError::NotAFile(target)),
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
         _ => {}
     }
-    fs::create_dir_all(&dir)?;
+    fs::create_dir_all(dir)?;
     let staged = dir.join(STAGED);
     if let Err(error) = fs::remove_file(&staged)
         && error.kind() != io::ErrorKind::NotFound
     {
         return Err(error.into());
     }
-    let written = write_staged(&staged).and_then(|()| fs::rename(&staged, &target));
+    let written = write_staged(&staged, contents).and_then(|()| fs::rename(&staged, &target));
     if written.is_err() {
         let _ = fs::remove_file(&staged);
     }
-    written?;
-    status(home, folder)
+    Ok(written?)
 }
 
-fn write_staged(staged: &Path) -> io::Result<()> {
+fn write_staged(staged: &Path, contents: &[u8]) -> io::Result<()> {
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o644)
         .open(staged)?;
-    file.write_all(BUNDLED.as_bytes())?;
+    file.write_all(contents)?;
     file.sync_all()
 }
 

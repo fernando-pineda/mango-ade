@@ -2,6 +2,33 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## v2.8.1 (2026-12-17)
+
+### Features
+
+- **bots**: owner messages sent while a persistent agent is mid-turn get a reply in the same thread without interrupting the turn: the first one starts a read-only ACP side session on the agent's own provider (no MCP servers, an empty private directory, every permission request cancelled, Claude's `tools = []` or the provider's `read-only`/`plan` mode, a fast model and `low`/`minimal` effort when offered) that answers messages one at a time on one warm session; status and clarification questions get an answer labeled "Replied while working", new work gets a short acknowledgement and stays queued (the main turn is told it was acknowledged), and messages with attachments always queue; a side reply that errors, tries a tool, runs on a provider with no read-only lockdown or exceeds `[bots] side_reply_timeout_seconds` (default 15, `0` turns side replies off) falls back to the plain queue; Stop, Steer, Clear and the end of a turn move pending side messages into the queue in order, and side questions are not editable (Bots protocol 24, so desktop, mobile and daemons update together) (#288)
+
+### Fixes
+
+- **bots**: the `mango report` policy now covers findings, owner decisions, investigation results, deliverables, opened PRs, failures, blockers and questions that need the bot or the owner, the same in every bot prompt, tool description and the mango skill; workers are told to report when in doubt and never leave a question only in their terminal, and progress chatter stays banned (#287)
+- **session**: each line of a worker's permission prompt excerpt is capped at 200 characters, so one long line below the prompt no longer pushes the `Allow ... (y/n)` line out of the excerpt a bot sees (#287)
+
+## v2.8.0 (2026-12-16)
+
+### Features
+
+- **android**: Mango runs on Android phones and tablets (`app.mango.android`, Android 8.0 or newer, target API 37) as the same remote-only client as iOS: an edge-to-edge activity padded by system bar, cutout and keyboard insets, live rotation, split screen and dark mode switches without a restart, Back closing the topmost dialog, menu or drawer before leaving, files opened and Design PNGs shared through a narrowed `FileProvider`, and attachments under the limit uploaded as they are (larger videos are refused, compression stays iOS-only); tablets (768 x 480 px or more, also on iPad) get a persistent sidebar rail and the multi-column Tasks board; `pnpm --dir apps/desktop android:build` builds, signs and checks the arm64 release APK on Linux or macOS (see `docs/android.md`); push, widgets and `mango://` links stay iOS-only (#284)
+- **update**: every Mango update (the macOS app's Install and relaunch, the daemon's in-client update and `mango update`) also updates the installed `~/.local/bin/mango`, reinstalls an installed mango-tools from the release's `mango-tools.tgz` with `bun` (checked against `SHA256SUMS.txt` or the release body; `mango update` checks it when the release publishes `SHA256SUMS.txt`) and refreshes `~/.claude/skills/mango/SKILL.md` when it exists; a missing `bun` or archive or a checksum mismatch is logged and never blocks the update (#282)
+- **apps**: Mango Apps take real compiled bundles (up to 10,000 files and 2 GiB per app, no per-file cap) through 4 MiB chunked uploads and ranged reads, unchanged files are hard-linked into the next generation, `app_create` and `app_update` take `source_dir` and `files[].source_path`, `app_get` caps inline contents at 512 KiB, and the new `mango app list | get | create | update | delete | backend-call | backend-restart` CLI publishes from disk (dot entries, `node_modules` and `target` are skipped, symbolic links and special files refused) (Apps protocol 3, so desktop, mobile and daemons update together) (#277)
+- **bots**: `create_agent` with `program: "opencode"` and `args: ["--model", "provider/model#variant"]` opens the interactive OpenCode TUI on that model: Mango pre-creates the session with `opencode api session.create` and launches `opencode --session <id>`; conflicting or malformed model flags are refused, and the launch alias adds `--auto` only to the root TUI (#278)
+- **bots**: expanded tool stacks and tool details are a cardless list on a subtle left rail, each row a muted verb and a one-line detail, expanding into a flat block with the full command, input, output, error, image or web sources (#281)
+- **web**: the landing page is refreshed for Mango 2.7 with real MacBook Pro and iPhone device frames and fresh Light and Dark screenshots (#283)
+
+### Fixes
+
+- **desktop**: the macOS traffic lights sit on the brand row of the floating sidebar card at a fixed inset that no longer moves with app zoom (#279)
+- **design**: deleting the open journey, by an agent or from another device, clears the canvas and returns to the journey list instead of leaving a ghost canvas and a `no journey <id>` error (#280)
+
 ## v2.7.0 (2026-12-14)
 
 ### Features

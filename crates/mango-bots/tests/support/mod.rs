@@ -449,6 +449,38 @@ impl FakeAgent {
         std::fs::write(self.dir.join("release"), "").unwrap();
     }
 
+    pub fn release_side(&self) {
+        std::fs::write(self.dir.join("side-release"), "").unwrap();
+    }
+
+    pub fn side_prompts(&self) -> Vec<Value> {
+        self.logged("side.jsonl")
+    }
+
+    pub fn choices(&self) -> Vec<Value> {
+        self.logged("choices.jsonl")
+    }
+
+    pub fn drop_modes(&self) {
+        std::fs::write(self.dir.join("no-modes"), "").unwrap();
+    }
+
+    pub async fn wait_side(&self, count: usize) -> Vec<Value> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let prompts = self.side_prompts();
+            if prompts.len() >= count {
+                return prompts;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "only {} side prompts reached the agent",
+                prompts.len()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     pub fn prompts(&self) -> Vec<String> {
         self.logged("prompts.jsonl")
             .into_iter()
@@ -617,14 +649,39 @@ for line in sys.stdin:
                 if item.get("name") == "MANGO_BOT_KEY":
                     key = item.get("value", "")
         session = f"s-{os.getpid()}"
-        log("sessions.jsonl", {"session": session, "cwd": params.get("cwd", ""), "key": key, "argv": sys.argv[1:], "meta": params.get("_meta")})
+        log("sessions.jsonl", {"session": session, "cwd": params.get("cwd", ""), "key": key, "argv": sys.argv[1:], "meta": params.get("_meta"), "servers": len(params.get("mcpServers", [])), "pid": os.getpid()})
         result = {"sessionId": session}
+        if not os.path.exists(os.path.join(DIR, "no-modes")):
+            result["modes"] = {"currentModeId": "default", "availableModes": [{"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}]}
         if os.environ.get("FAKE_MODELS"):
             result["configOptions"] = [{"id": "model", "category": "model", "type": "select", "currentValue": "m1", "options": [{"value": "m1", "name": "M1"}, {"value": "m2", "name": "M2"}]}]
         send({"jsonrpc": "2.0", "id": req_id, "result": result})
     elif method == "session/prompt":
         session = msg["params"]["sessionId"]
         text = "".join(block.get("text", "") for block in msg["params"]["prompt"])
+        if "<mango-side>" in text:
+            asked = text.split("<owner-message>\n", 1)[1].rsplit("\n</owner-message>", 1)[0]
+            command = asked.splitlines()[0] if asked else ""
+            log("side.jsonl", {"session": session, "text": text, "command": command, "pid": os.getpid()})
+            if command == "side-hold":
+                release = os.path.join(DIR, "side-release")
+                deadline = time.time() + 20
+                while not os.path.exists(release) and time.time() < deadline:
+                    time.sleep(0.02)
+                if os.path.exists(release):
+                    os.remove(release)
+            if command == "side-fail":
+                send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "side exploded"}})
+                continue
+            if command == "side-tool":
+                update(session, {"sessionUpdate": "tool_call", "toolCallId": "side_1", "title": "Read", "kind": "read", "status": "in_progress"})
+            if command.startswith("side-answer "):
+                said = "answer\n\n" + command[len("side-answer "):]
+            else:
+                said = "queue\n\nOn it after this: " + command
+            update(session, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": said}})
+            send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+            continue
         lines = [item.strip() for item in text.splitlines() if item.strip()]
         command = lines[-1] if lines else ""
         log("prompts.jsonl", {"session": session, "text": text, "command": command})
@@ -653,6 +710,9 @@ for line in sys.stdin:
         draw(session, command)
         send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": f"ok: {command}"}}}})
         send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+    elif method == "session/set_mode":
+        log("choices.jsonl", dict(msg.get("params") or {}, pid=os.getpid()))
+        send({"jsonrpc": "2.0", "id": req_id, "result": {}})
     elif req_id is not None:
         send({"jsonrpc": "2.0", "id": req_id, "result": {}})
 "#;

@@ -5,15 +5,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use mango_apps::AppsService;
-use mango_client::{Client, ClientError, Events};
+use mango_client::{Client, ClientError, Events, apps};
 use mango_daemon::{Callers, DaemonConfig, Evidence, Services, serve_until};
-use mango_protocol::RequestError;
 use mango_protocol::apps::{
     AppDraft, AppFile, AppPatch, Apps, AppsError, AppsEvent, AppsRequest, AppsResponse,
     BackendState, BackendStatus,
 };
 use mango_protocol::bots::BotId;
 use mango_protocol::session::{SessionId, SessionKey};
+use mango_protocol::{MAX_FRAME_LENGTH, RequestError};
 use mango_transport::{IdentityError, IdentitySource, LocalNode, UserId};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -82,6 +82,7 @@ fn draft(slug: &str) -> AppDraft {
             path: "index.html".to_owned(),
             content: b"<p>notes</p>".to_vec(),
         }],
+        uploads: Vec::new(),
         background: false,
     }
 }
@@ -220,6 +221,196 @@ async fn apps_flow_over_the_daemon_with_live_events_and_creator_checks() {
     drop(watcher);
     drop(owner);
     drop(session);
+    shutdown.send(()).unwrap();
+    daemon.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn bundles_larger_than_a_frame_upload_and_read_back_byte_for_byte() {
+    let dir = TempDir::new();
+    let (socket, shutdown, daemon) = serve(&dir).await;
+    let mut client = Client::connect_unix(&socket).await.unwrap();
+    let video: Vec<u8> = (0..MAX_FRAME_LENGTH + 1024 * 1024 + 3)
+        .map(|index| (index * 7 % 256) as u8)
+        .collect();
+    let script = "const big = 1;\n".repeat(6 * 1024 * 1024 / 15);
+    let mut files = vec![
+        AppFile {
+            path: "index.html".to_owned(),
+            content: b"<script src=app.js></script>".to_vec(),
+        },
+        AppFile {
+            path: "app.js".to_owned(),
+            content: script.clone().into_bytes(),
+        },
+        AppFile {
+            path: "media/intro.mp4".to_owned(),
+            content: video.clone(),
+        },
+    ];
+    files.extend((0..400).map(|index| AppFile {
+        path: format!("icons/i{index}.svg"),
+        content: format!("<svg id='{index}'/>").into_bytes(),
+    }));
+    let created = apps::send(
+        &mut client,
+        AppsRequest::Create {
+            draft: AppDraft {
+                files,
+                ..draft("cinema")
+            },
+            created_by_bot: None,
+        },
+    )
+    .await
+    .unwrap();
+    let AppsResponse::Manifest(manifest) = created else {
+        panic!("expected a manifest, got {created:?}");
+    };
+    assert_eq!(manifest.file_count, 403);
+    assert!(manifest.total_bytes > (MAX_FRAME_LENGTH + 6 * 1024 * 1024) as u64);
+    let chunk = Duration::from_secs(10);
+    assert_eq!(
+        apps::read_file(&mut client, "cinema", "media/intro.mp4", chunk)
+            .await
+            .unwrap(),
+        AppsResponse::File(AppFile {
+            path: "media/intro.mp4".to_owned(),
+            content: video.clone(),
+        })
+    );
+    let bigger: Vec<u8> = video.iter().rev().copied().chain([1, 2, 3]).collect();
+    let updated = apps::send(
+        &mut client,
+        AppsRequest::Update {
+            slug: "cinema".to_owned(),
+            patch: AppPatch {
+                files: vec![AppFile {
+                    path: "media/outro.webm".to_owned(),
+                    content: bigger.clone(),
+                }],
+                ..AppPatch::default()
+            },
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(updated, AppsResponse::Manifest(ref manifest) if manifest.file_count == 404));
+    let AppsResponse::File(outro) =
+        apps::read_file(&mut client, "cinema", "media/outro.webm", chunk)
+            .await
+            .unwrap()
+    else {
+        panic!("expected the outro");
+    };
+    assert_eq!(outro.content, bigger);
+    match client
+        .request::<Apps>(AppsRequest::File {
+            slug: "cinema".to_owned(),
+            path: "media/intro.mp4".to_owned(),
+        })
+        .await
+        .unwrap()
+    {
+        AppsResponse::Error(AppsError::TooLarge(_)) => {}
+        other => panic!("expected a ranged read hint, got {other:?}"),
+    }
+    let AppsResponse::App {
+        files, contents, ..
+    } = client
+        .request::<Apps>(AppsRequest::Get {
+            slug: "cinema".to_owned(),
+            contents: true,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected the app");
+    };
+    assert_eq!(files.len(), 404);
+    assert_eq!(contents.len(), 402);
+    assert!(
+        contents
+            .iter()
+            .any(|file| file.path == "app.js" && file.content == script.as_bytes())
+    );
+    let refused = apps::send(
+        &mut client,
+        AppsRequest::Update {
+            slug: "missing".to_owned(),
+            patch: AppPatch {
+                files: vec![AppFile {
+                    path: "media/x.bin".to_owned(),
+                    content: vec![0; 9 * 1024 * 1024],
+                }],
+                ..AppPatch::default()
+            },
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        refused,
+        AppsResponse::Error(AppsError::UnknownApp(_))
+    ));
+    assert_eq!(
+        std::fs::read_dir(dir.0.join("apps/.uploads"))
+            .unwrap()
+            .count(),
+        0
+    );
+    drop(client);
+    shutdown.send(()).unwrap();
+    daemon.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn uploads_of_a_closed_connection_are_discarded() {
+    let dir = TempDir::new();
+    let (socket, shutdown, daemon) = serve(&dir).await;
+    let mut client = Client::connect_unix(&socket).await.unwrap();
+    let AppsResponse::Upload(upload) = client
+        .request::<Apps>(AppsRequest::BeginUpload { size: 10 })
+        .await
+        .unwrap()
+    else {
+        panic!("expected an upload");
+    };
+    assert_eq!(
+        client
+            .request::<Apps>(AppsRequest::UploadChunk {
+                upload: upload.clone(),
+                offset: 0,
+                data: b"half".to_vec(),
+            })
+            .await
+            .unwrap(),
+        AppsResponse::Accepted
+    );
+    let staged = dir.0.join("apps/.uploads").join(&upload);
+    assert!(staged.exists());
+    drop(client);
+    for _ in 0..500 {
+        if !staged.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(!staged.exists());
+    let mut other = Client::connect_unix(&socket).await.unwrap();
+    let refused = other
+        .request::<Apps>(AppsRequest::UploadChunk {
+            upload,
+            offset: 4,
+            data: b"rest!!".to_vec(),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        refused,
+        AppsResponse::Error(AppsError::Invalid(_))
+    ));
+    drop(other);
     shutdown.send(()).unwrap();
     daemon.await.unwrap().unwrap();
 }

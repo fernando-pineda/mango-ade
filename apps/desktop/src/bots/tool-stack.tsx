@@ -3,13 +3,25 @@ import { RiArrowDownSLine, RiToolsLine } from "@remixicon/react"
 import { ShimmerText } from "@/components/application/agent-log/agent-log"
 import { cx } from "@/utils/cx"
 
-import { ReasoningBlock } from "./reasoning-block"
-import { ToolRow, useDisclosure, type Owner } from "./tool-row"
-import { stackSummary, type StackPart } from "./tool-parts"
+import { InlineRow } from "./inline-row"
+import { InlineToolRow, useDisclosure, type Owner } from "./tool-row"
+import { firstLine, stackSummary, type StackPart } from "./tool-parts"
 
 function ThoughtRow({ part, live, disclosureKey }: { part: Extract<StackPart, { type: "reasoning" }>; live: boolean; disclosureKey: string }) {
   const { open, onOpenChange } = useDisclosure(disclosureKey)
-  return <ReasoningBlock live={live} open={open} text={part.text} onOpenChange={onOpenChange} />
+  return (
+    <InlineRow
+      attrs={{ "data-part": "reasoning" }}
+      detail={firstLine(part.text)}
+      href={null}
+      open={open}
+      state={live ? "running" : "done"}
+      verb={live ? "Thinking" : "Thought"}
+      onOpenChange={onOpenChange}
+    >
+      <p className="text-body-2-regular whitespace-pre-wrap text-text-secondary [overflow-wrap:anywhere]">{part.text}</p>
+    </InlineRow>
+  )
 }
 
 export function ToolStack({ owner, stackKey, parts, live }: { owner: Owner; stackKey: string; parts: readonly StackPart[]; live: boolean }) {
@@ -38,13 +50,13 @@ export function ToolStack({ owner, stackKey, parts, live }: { owner: Owner; stac
         />
       </button>
       {open ? (
-        <ul className="flex max-h-80 min-w-0 flex-col divide-y divide-separator-border overflow-y-auto rounded-xl border border-separator-border bg-background-primary-default" data-tool-stack-list="">
+        <ul className="ms-2 mt-1 flex min-w-0 flex-col gap-2.5 border-s border-separator-border py-0.5 ps-3.5" data-tool-stack-list="">
           {parts.map((part, index) => {
             const active = live && index === parts.length - 1
             return (
-              <li key={part.type === "tool" ? `tool-${String(part.call)}` : `reasoning-${String(index)}`} className="min-w-0 px-3 py-1.5">
+              <li key={part.type === "tool" ? `tool-${String(part.call)}` : `reasoning-${String(index)}`} className="min-w-0">
                 {part.type === "tool" ? (
-                  <ToolRow animate={false} live={active} owner={owner} part={part} />
+                  <InlineToolRow live={active} owner={owner} part={part} />
                 ) : (
                   <ThoughtRow disclosureKey={`${stackKey}:${String(index)}`} live={active} part={part} />
                 )}
