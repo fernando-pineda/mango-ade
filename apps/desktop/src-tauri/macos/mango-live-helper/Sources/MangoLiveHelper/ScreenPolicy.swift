@@ -86,13 +86,40 @@ enum ScreenText {
     }
 }
 
+struct ScreenFrame {
+    let bounds: [Int]?
+
+    init(_ rect: [Int]?) {
+        bounds = rect.flatMap { $0.count == 4 ? $0 : nil }
+    }
+
+    private static func sized(_ rect: [Int]?) -> [Int]? {
+        guard let rect, rect.count == 4, rect[2] > 1, rect[3] > 1 else { return nil }
+        return rect
+    }
+
+    private func touches(_ rect: [Int]) -> Bool {
+        guard let bounds else { return true }
+        return rect[0] < bounds[0] + bounds[2] && rect[0] + rect[2] > bounds[0]
+            && rect[1] < bounds[1] + bounds[3] && rect[1] + rect[3] > bounds[1]
+    }
+
+    func shows(_ rect: [Int]?) -> Bool {
+        Self.sized(rect).map(touches) ?? false
+    }
+
+    func hides(_ rect: [Int]?) -> Bool {
+        Self.sized(rect).map { !touches($0) } ?? false
+    }
+}
+
 private struct ScreenTree {
     let nodes: [RawNode]
     let children: [[Int]]
     let kinds: [String?]
     let labels: [String]
     let words: [String]
-    let frame: [Int]?
+    let frame: ScreenFrame
 
     init(_ nodes: [RawNode]) {
         self.nodes = nodes
@@ -104,7 +131,7 @@ private struct ScreenTree {
         kinds = nodes.map(ScreenPolicy.kind)
         labels = nodes.map { ScreenText.tidy(ScreenPolicy.first($0.title, $0.desc, $0.placeholder), 80) }
         words = nodes.map { ScreenText.tidy(ScreenPolicy.first($0.value, $0.title, $0.desc), 120) }
-        frame = nodes.first?.rect.flatMap { $0.isEmpty ? nil : $0 }
+        frame = ScreenFrame(nodes.first?.rect)
     }
 
     func below(_ index: Int) -> [Int] {
@@ -117,12 +144,7 @@ private struct ScreenTree {
         return out
     }
 
-    func visible(_ index: Int) -> Bool {
-        guard let rect = nodes[index].rect, rect.count == 4, rect[2] > 1, rect[3] > 1 else { return false }
-        guard let frame, frame.count == 4 else { return true }
-        return rect[0] < frame[0] + frame[2] && rect[0] + rect[2] > frame[0]
-            && rect[1] < frame[1] + frame[3] && rect[1] + rect[3] > frame[1]
-    }
+    func visible(_ index: Int) -> Bool { frame.shows(nodes[index].rect) }
 
     func isText(_ index: Int) -> Bool { ScreenPolicy.texts.contains(nodes[index].role) }
 

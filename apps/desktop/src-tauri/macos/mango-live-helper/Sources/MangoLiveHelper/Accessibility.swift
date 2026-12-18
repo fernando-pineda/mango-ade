@@ -20,14 +20,6 @@ private let notifications: [String] = [
     kAXTitleChangedNotification, kAXMainWindowChangedNotification,
 ]
 
-struct ElementKey: Hashable {
-    let element: AXUIElement
-
-    static func == (lhs: ElementKey, rhs: ElementKey) -> Bool { CFEqual(lhs.element, rhs.element) }
-
-    func hash(into hasher: inout Hasher) { hasher.combine(CFHash(element)) }
-}
-
 struct Node: Equatable {
     let id: Int
     let role: String

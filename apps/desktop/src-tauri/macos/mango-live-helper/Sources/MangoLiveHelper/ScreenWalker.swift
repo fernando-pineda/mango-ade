@@ -17,12 +17,21 @@ struct Walk {
     let truncated: Bool
 }
 
+struct ElementKey: Hashable {
+    let element: AXUIElement
+
+    static func == (lhs: ElementKey, rhs: ElementKey) -> Bool { CFEqual(lhs.element, rhs.element) }
+
+    func hash(into hasher: inout Hasher) { hasher.combine(CFHash(element)) }
+}
+
 final class ScreenWalker {
     private static let names: [String] = [
         kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute,
         kAXValueAttribute, "AXPlaceholderValue", kAXPositionAttribute, kAXSizeAttribute,
         kAXEnabledAttribute, kAXFocusedAttribute, kAXSelectedAttribute, kAXChildrenAttribute,
         kAXURLAttribute, kAXMinValueAttribute, kAXMaxValueAttribute,
+        kAXRowsAttribute, kAXVisibleRowsAttribute,
     ]
 
     private let limits: WalkLimits
@@ -32,6 +41,7 @@ final class ScreenWalker {
     private var rects: [CGRect?] = []
     private var secure: [Bool] = []
     private var truncated = false
+    private var frame = ScreenFrame(nil)
 
     private init(limits: WalkLimits) {
         self.limits = limits
@@ -97,6 +107,16 @@ final class ScreenWalker {
         return AXValueGetValue(value as! AXValue, .cgSize, &size) ? size : nil
     }
 
+    private static func shown(_ children: AnyObject?, rows: AnyObject?, visible: AnyObject?) -> [AXUIElement] {
+        guard let children = children as? [AXUIElement] else { return [] }
+        guard let rows = rows as? [AXUIElement], let visible = visible as? [AXUIElement],
+              !visible.isEmpty, visible.count < rows.count
+        else { return children }
+        let kept = Set(visible.map { ElementKey(element: $0) })
+        let hidden = Set(rows.map { ElementKey(element: $0) }).subtracting(kept)
+        return children.filter { !hidden.contains(ElementKey(element: $0)) }
+    }
+
     private static func whole(_ rect: CGRect) -> [Int]? {
         let parts = [rect.origin.x, rect.origin.y, rect.width, rect.height]
         guard parts.allSatisfy({ $0.isFinite && abs($0) < 1e9 }) else { return nil }
@@ -139,13 +159,17 @@ final class ScreenWalker {
             node.low = (item(13) as? NSNumber)?.doubleValue ?? 0
             node.high = (item(14) as? NSNumber)?.doubleValue ?? 0
         }
+        if parent < 0 {
+            frame = ScreenFrame(node.rect)
+        } else if frame.hides(node.rect) {
+            return
+        }
         let index = nodes.count
         nodes.append(node)
         elements.append(element)
         rects.append(rect)
         secure.append(hidden)
-        guard let children = item(11) as? [AXUIElement] else { return }
-        for child in children {
+        for child in Self.shown(item(11), rows: item(15), visible: item(16)) {
             visit(child, parent: index, depth: depth + 1)
         }
     }
