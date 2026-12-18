@@ -9,7 +9,12 @@ CONFIG_CHANGES = (
     "orientation|keyboardHidden|keyboard|navigation|touchscreen|screenSize"
     "|smallestScreenSize|screenLayout|density|fontScale|locale|uiMode"
 )
-PERMISSIONS = ("android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE")
+PERMISSIONS = (
+    "android.permission.INTERNET",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.RECORD_AUDIO",
+    "android.permission.MODIFY_AUDIO_SETTINGS",
+)
 SCREENS = ("smallScreens", "normalScreens", "largeScreens", "xlargeScreens", "resizeable", "anyDensity")
 
 ET.register_namespace("android", ANDROID)

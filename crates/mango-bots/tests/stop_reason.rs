@@ -51,6 +51,7 @@ async fn turn(daemon: &Daemon, bot: BotId, text: &str) -> BotEvent {
             images: Vec::new(),
             videos: Vec::new(),
             files: Vec::new(),
+            reply_to: None,
         })
         .await
         .unwrap();

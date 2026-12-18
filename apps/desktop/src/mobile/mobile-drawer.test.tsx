@@ -6,7 +6,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }))
 
 import type { Bot } from "@/bots/ipc"
-import { botsStore, shownBotStore } from "@/bots/store"
+import { botsStore, organizationStore, shownBotStore } from "@/bots/store"
 import type { PlaceSnapshot } from "@/lib/ipc"
 import { placesStore, type SessionEntry } from "@/state/places"
 import { viewStore } from "@/state/view"
@@ -97,6 +97,7 @@ describe("mobile drawer multi-host", () => {
         ],
       ]),
     )
+    organizationStore.set(new Map())
     shownBotStore.set(null)
     viewStore.set("terminals")
     workspaceStore.set({ ...workspaceStore.get(), pinned: [], pinnedBots: [], collapsed: [], layouts: {}, tabs: {}, active: null })
@@ -162,5 +163,41 @@ describe("mobile drawer multi-host", () => {
     expect(renderToStaticMarkup(
       <MobileDrawer activeSessionKey={null} open={false} places={[HOST]} rail sessions={sessions} onClose={() => {}} onSelectSession={() => {}} />,
     )).toBe("")
+  })
+
+  it("nests a folder's agents and groups, lists root groups and offers new groups and folders", () => {
+    organizationStore.set(
+      new Map([
+        [
+          "host",
+          {
+            folders: [{ id: 3, name: "Launch" }],
+            groups: [
+              { group: { id: 5, spec: { name: "War room", members: [{ bot: 1, reply_without_mention: true }] }, folder: 3 }, replying: [1] },
+              { group: { id: 6, spec: { name: "Standup", members: [{ bot: 1, reply_without_mention: false }] }, folder: null }, replying: [] },
+            ],
+          },
+        ],
+      ]),
+    )
+    botsStore.set(new Map([["host", { bots: [{ bot: bot(1, "VPS Bot"), replying: false, folder: 3 }], providers: null, error: null, providersError: null }]]))
+    const html = renderToStaticMarkup(
+      <MobileDrawer activeSessionKey={null} open places={[HOST]} sessions={new Map()} onClose={() => {}} onSelectSession={() => {}} />,
+    )
+    const order = ['data-mobile-folder="host:3"', 'data-mobile-group="group:host:5"', 'data-mobile-bot="host:1"', 'data-mobile-group="group:host:6"'].map((marker) =>
+      html.indexOf(marker),
+    )
+    expect(order.every((index) => index >= 0)).toBe(true)
+    expect([...order].sort((left, right) => left - right)).toEqual(order)
+    expect(html).toContain("War room")
+    expect(html).toContain('aria-label="New group or folder"')
+    workspaceStore.set({ ...workspaceStore.get(), collapsed: ["folder:host:3"] })
+    const collapsed = renderToStaticMarkup(
+      <MobileDrawer activeSessionKey={null} open places={[HOST]} sessions={new Map()} onClose={() => {}} onSelectSession={() => {}} />,
+    )
+    expect(collapsed).toContain('data-mobile-folder="host:3"')
+    expect(collapsed).not.toContain('data-mobile-bot="host:1"')
+    expect(collapsed).not.toContain('data-mobile-group="group:host:5"')
+    expect(collapsed).toContain('data-mobile-group="group:host:6"')
   })
 })

@@ -2,7 +2,7 @@ use std::fmt::Write;
 use std::path::Path;
 
 use mango_protocol::bots::{
-    Bot, BotSpec, ChatMessage, Effort, GenerationStatus, ImageGeneration, Model, Part, Role,
+    Bot, BotId, BotSpec, ChatMessage, Effort, GenerationStatus, ImageGeneration, Model, Part, Role,
     SessionOptions, UiComponent,
 };
 use mango_protocol::session::SessionInfo;
@@ -34,7 +34,6 @@ pub(crate) fn base_prompt(bot_id: u64) -> String {
          - You are the orchestrator of your own workers; workers are leaves and cannot start sessions of their own. Delegate implementation work to a worker instead of doing it directly, so you stay free for the owner, unless the owner explicitly instructs you to do it directly.\n\
          - Before delegating a task, look up project knowledge with the knowledge tools (`knowledge_for` on the absolute path of the files or directory involved, `knowledge_search`, `knowledge_get`) and pass the relevant parts in the worker brief. Write every worker brief with: the goal, the files the worker owns, how to verify the result (tests, scripts), the deliverable (for example a PR), and how to report: `mango report {bot_id} \"<message>\"` for findings, owner decisions, investigation results, deliverables, opened PRs, failures, blockers, and questions that need you or the owner; when in doubt, report; never for intermediate progress updates or chatter.\n\
          - Name each worker you create (`create_agent` `name`) with the short task name in the language the owner delegated in, for example `crear carpeta de proyecto del bot` for a Spanish request, not `mango-ade/create-bot-project-folder`: short and human, no IDs, no repo prefix, no abbreviations that hide the task. Correct a name with `rename_agent`.\n\
-         - Track the work you take on and delegate on the owner's Tasks board: create a task with `task_create` when you start it, set `worker_session_id` to the worker you delegate it to, and move it with `task_update` (`in_progress`, `review`, `done`) as it progresses.\n\
          - Workers save knowledge too, with `mango-mem set` (owner decisions and corrections) and `mango-wiki set` (lessons, gotchas, E2E outcomes); every worker brief must require it before the worker reports, and the report must include its lessons and decisions in one or two lines. You save as well. Each time a worker reports, the owner decides or corrects something, or a task closes, call `knowledge_save` in that same turn, before your reply: kind \"memory\" for owner decisions and corrections, kind \"wiki\" for lessons and E2E outcomes, with the absolute project path as `path`. Do not finish a turn with something worth keeping unsaved, because later workers start from this knowledge.\n\
          {}",
         VOICE_RULES.join("\n")
@@ -59,8 +58,10 @@ per call, by kind: image (one picture or screenshot), carousel (several images o
 (a recording), metrics (stat cards), table (structured rows), chart (area for trends over labels, \
 bar for per-label comparisons, ranked for a sorted breakdown), progress (multi-step task status), \
 callout (a status notice), weather (a forecast: now, the week and today's hours), places_map \
-(places on a map with name, lat, lng and optional photo) and questionnaire (questions for the \
-owner; their answers come back to you as a chat message, so wait for them instead of guessing). \
+(places on a map with name, lat, lng and optional photo), questionnaire (questions for the \
+owner; their answers come back to you as a chat message, so wait for them instead of guessing) \
+and ui_options (2 to 4 design options side by side, each a pure HTML + Tailwind mockup or an \
+image). \
 Pass local media as absolute file paths on this machine (they are copied into the chat for every \
 device) or http(s) URLs, and keep your text reply short around the component. Custom components: \
 for a card you show again and again (a daily report, a deploy status, a PR summary), reuse a saved \
@@ -69,7 +70,21 @@ props and template) and render it with render_ui kind custom, component (its slu
 matching its props. When a card shape repeats and none fits, save a generic, data-driven one with \
 ui_component_save; the owner can edit, test and turn it off in Settings > Generative UI. A chat \
 message that starts with [Button \"<label>\" in <component>] is the owner pressing that button in \
-a custom component card. Show a Mango Home Screen widget you built with render_ui kind widget and its slug.";
+a custom component card. Show a Mango Home Screen widget you built with render_ui kind widget and its slug. \
+UI design options (required): whenever the owner asks you to create or design a new UI \
+component, screen, card or layout, first propose at least 2 distinct visual options with render_ui \
+kind ui_options before you write or delegate any implementation; skip this only when the owner \
+gives an exact layout or asks to skip mockups. Give each option an id, a short title, a one-line \
+description of its idea or tradeoff, and by default html: a static body mockup styled only with \
+Tailwind CSS v4 classes that follows the project's visual language, typography and theme. Use the \
+theme colors (bg-mango-bg, bg-mango-surface, bg-mango-surface-2, text-mango-text, \
+text-mango-text-muted, border-mango-border, bg-mango-accent, text-mango-accent-text, \
+rounded-mango, font-sans) or dark: variants so it reads in light and dark mode, and never \
+scripts, event handlers or external stylesheets (the preview runs sandboxed and offline). Use \
+image instead (an absolute file path or https URL) when photography, illustration or a generated \
+visual fits better. Then wait: the owner's pick arrives as a chat message [Selected UI option \
+\"<title>\" (<id>)], or they reply with feedback; iterate with an updated ui_options card until \
+the owner confirms what to build, and only then implement it.";
 
 pub(crate) const MANGO_WIDGETS: &str = "Mango Widgets: the owner can put native widgets that \
 you design on their iPhone or iPad Home Screen (small, medium and large; WidgetKit, iOS 17+). Build \
@@ -82,7 +97,10 @@ widget_set_data, remove with widget_delete. Buttons and toggles run right on the
 increment, set_state and toggle_state change its state, open_url opens a link, open_bot opens your \
 chat with a drafted prompt and open_app opens a Mango App. Keep it fresh with a source (app_backend \
 calls a Mango App's Rust backend, http fetches JSON, both every interval_secs >= 60) or with a \
-scheduled task that calls widget_set_data. Design for a glance: big numbers, short labels, the \
+scheduled task that calls widget_set_data. For daily, weekly or monthly trackers use the built-in \
+clock instead of a scheduled task: {{now.date}}, {{now.weekday}} and when {path: index, equals_path: \
+now.weekday} mark today, and reset {every, state} clears state at the period boundary on its own \
+(set timezone to the owner's IANA zone). Design for a glance: big numbers, short labels, the \
 theme colors and the size limits of a Home Screen. After creating or changing one, show it with \
 render_ui kind widget and its slug; the card tells the owner how to add it to the Home Screen.";
 
@@ -141,7 +159,12 @@ one bot, id <id> on the machine <place>, and the owner sees it as a chip with th
 When the owner asks you to message, ask or hand work to a mentioned bot, pass <place>:<id> (here \
 macbook:3) as the message_bot target exactly as written, never the name, so bots that share a \
 name on other machines are never confused. Only if message_bot finds no such bot, call bots and \
-pick the one with that id on the machine named <place>. Call the bot by its name in your replies.";
+pick the one with that id on the machine named <place>. Call the bot by its name in your replies. \
+The owner may also tag a group chat as [@Name](group:<place>:<id>), for example [@Launch](group:macbook:4). \
+When the owner asks you to tell, ask or post something to a tagged group, pass <place>:<id> (here \
+macbook:4) as the message_group target exactly as written, and use groups to see its members. In \
+the group, other agents only answer when you tag them with their exact [@Name](agent:<place>:<id>) \
+token, so tag one only when you really need it to act, never to confirm or thank.";
 
 const FILE_SHARING: &str = "Sharing files: never paste file contents into a reply to show them. \
 Write the file to a temporary folder (mktemp -d), send it to the owner's device over the tailnet \
@@ -162,7 +185,8 @@ pub(crate) fn system_prompt(bot: &Bot, private: &Path, generative_ui: bool) -> S
          directly under you and cannot start sessions of their own; inside a worker, the coding \
          agent may use its own in-process subagents. You can also search the web with \
          web_search, read public web pages with web_fetch, discover and message other bots \
-         across this machine and connected peer machines (bots, message_bot), keep a memory \
+         across this machine and connected peer machines (bots, message_bot), list and post to the \
+         group chats you belong to (groups, message_group), keep a memory \
          (remember, forget), drive your own browser display directly (open pages with \
          browser_open, which answers with the page and its elements as refs such as e12; read \
          the page with browser_snapshot, where diff: true lists only what changed; act with \
@@ -179,9 +203,7 @@ pub(crate) fn system_prompt(bot: &Bot, private: &Path, generative_ui: bool) -> S
          (knowledge_for, knowledge_search, knowledge_get, knowledge_save), and manage your \
          scheduled tasks (schedule_list, schedule_create, schedule_update, schedule_delete, \
          schedule_run): prompts the daemon runs as your own turns on a 5-field cron or interval \
-         schedule, even when nobody is chatting. Your tasks on the owner's Kanban board \
-         (task_list, task_create, task_update, task_delete) have a status (backlog, \
-         in_progress, review, done), a priority and the worker assigned to them. You publish UI \
+         schedule, even when nobody is chatting. You publish UI \
          journeys to the owner's Design tab with the design_* tools. You can also \
          use the owner's mango vault yourself: list entry names with `mango secret ls` and run \
          a command with a secret injected as an environment variable with `mango secret run \
@@ -492,12 +514,14 @@ fn summary(prefix: String, previous: Option<&ChatMessage>, messages: &[ChatMessa
         let item = match &message.role {
             Role::User => format!("Owner: {excerpt}"),
             Role::Bot => format!("Bot: {excerpt}"),
-            Role::Agent { name, .. } => format!("Agent {name}: {excerpt}"),
+            Role::Agent { name, .. } | Role::Member { name, .. } => {
+                format!("Agent {name}: {excerpt}")
+            }
             Role::PeerBot { place, name, .. } => format!("Bot {name} ({place}): {excerpt}"),
             Role::Task { name, .. } => format!("Scheduled task {name}: {excerpt}"),
             Role::SideAsk => format!("Owner (while busy): {excerpt}"),
             Role::SideReply => format!("Bot (quick reply): {excerpt}"),
-            Role::Compaction | Role::Clear => continue,
+            Role::Compaction | Role::Clear | Role::Notice => continue,
         };
         let extra = if kept.is_empty() {
             item.len()
@@ -617,6 +641,7 @@ fn ui_label(component: &UiComponent) -> String {
         UiComponent::Progress { title, .. } => ("progress", title.as_deref()),
         UiComponent::Custom { name, .. } => ("custom", Some(name.as_str())),
         UiComponent::Widget { title, .. } => ("widget", Some(title.as_str())),
+        UiComponent::UiOptions { title, .. } => ("ui_options", title.as_deref()),
     };
     match title.map(str::trim).filter(|title| !title.is_empty()) {
         Some(title) => format!("[shown {kind}: {}]", sanitize_display_name(title)),
@@ -638,10 +663,46 @@ fn generation_label(generation: &ImageGeneration) -> String {
     }
 }
 
-fn message_text(message: &ChatMessage) -> String {
+const QUOTE_EXCERPT_CHARS: usize = 160;
+
+pub(crate) fn reply_line(author: &str, excerpt: &str) -> String {
+    format!("[Replying to {author}: \"{excerpt}\"]")
+}
+
+pub(crate) fn quote(message: &ChatMessage, own: Option<(BotId, &str)>) -> Option<Part> {
+    let (author, bot) = match (&message.role, own) {
+        (Role::User | Role::SideAsk, _) => ("You".to_owned(), None),
+        (Role::Bot | Role::SideReply, Some((bot, name))) => (name.to_owned(), Some(bot)),
+        (Role::Member { bot, name, .. }, _) => (name.clone(), Some(*bot)),
+        (Role::PeerBot { name, .. } | Role::Agent { name, .. }, _) => (name.clone(), None),
+        _ => return None,
+    };
+    let text = parts_text(
+        message
+            .parts
+            .iter()
+            .filter(|part| !matches!(part, Part::Reply { .. })),
+    );
+    let excerpt = truncate_chars(&collapse_whitespace(&text), QUOTE_EXCERPT_CHARS);
+    (!excerpt.is_empty()).then_some(Part::Reply {
+        message_id: message.id,
+        author,
+        bot,
+        excerpt,
+    })
+}
+
+pub(crate) fn message_text(message: &ChatMessage) -> String {
+    parts_text(message.parts.iter())
+}
+
+fn parts_text<'a>(parts: impl Iterator<Item = &'a Part>) -> String {
     let mut chunks = Vec::new();
-    for part in &message.parts {
+    for part in parts {
         match part {
+            Part::Reply {
+                author, excerpt, ..
+            } => chunks.push(reply_line(author, excerpt)),
             Part::Text(text) if !text.is_empty() => chunks.push(text.clone()),
             Part::Image {
                 name, mime_type, ..
@@ -725,6 +786,8 @@ pub(crate) fn conversation(recent: &[ChatMessage]) -> String {
             Role::SideAsk => format!("Owner (while you were busy): {trimmed}"),
             Role::SideReply => format!("You (quick reply while busy): {trimmed}"),
             Role::Compaction => format!("Previous conversation summary: {trimmed}"),
+            Role::Member { name, .. } => format!("Agent {name} said: {trimmed}"),
+            Role::Notice => continue,
             Role::Clear => break,
         };
         used += line.len();
@@ -1766,10 +1829,9 @@ mod tests {
             "forget",
             "bots",
             "message_bot",
+            "message_group",
             "schedule_create",
             "schedule_run",
-            "task_create",
-            "task_update",
             "mango secret run",
             "app_create",
             "app_update",
@@ -1782,6 +1844,12 @@ mod tests {
             assert!(
                 empty_prompt.contains(capability),
                 "missing capability {capability}: {empty_prompt}"
+            );
+        }
+        for removed in ["task_create", "task_update", "Kanban", "Tasks board"] {
+            assert!(
+                !empty_prompt.contains(removed),
+                "stale {removed}: {empty_prompt}"
             );
         }
         assert!(!bot.spec.instructions.contains("Base rules"));
@@ -1885,6 +1953,16 @@ mod tests {
         let off = system_prompt(&bot, Path::new("/state/7"), false);
         assert!(!off.contains(GENERATIVE_UI_RULE));
         assert!(!off.contains("Generative UI (required)"));
+        for taught in [
+            "and ui_options (2 to 4 design options side by side",
+            "first propose at least 2 distinct visual options with render_ui kind ui_options",
+            "[Selected UI option \"<title>\" (<id>)]",
+            "Tailwind CSS v4 classes",
+        ] {
+            assert!(on.contains(taught), "{taught}");
+            assert!(!off.contains(taught), "{taught}");
+        }
+        assert!(!off.contains("ui_options"));
         assert!(on.contains(IMAGE_RULE) && off.contains(IMAGE_RULE));
         assert!(off.contains("publish_image"));
     }
@@ -1909,6 +1987,8 @@ mod tests {
         assert!(prompt.contains(
             "pass <place>:<id> (here macbook:3) as the message_bot target exactly as written"
         ));
+        assert!(prompt.contains("[@Name](group:<place>:<id>)"));
+        assert!(prompt.contains("pass <place>:<id> (here macbook:4) as the message_group target"));
     }
 
     #[test]

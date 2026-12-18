@@ -29,6 +29,7 @@ mango-push.workspace = true
 mango-session.workspace = true
 mango-transport.workspace = true
 mango-vault.workspace = true
+mango-voice.workspace = true
 mango-widgets.workspace = true
 reqwest.workspace = true
 ring.workspace = true

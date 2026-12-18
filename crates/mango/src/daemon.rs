@@ -20,13 +20,14 @@ use mango_host::{HostService, RunPath};
 use mango_protocol::apps::{Apps, AppsRequest, AppsResponse};
 use mango_protocol::session::{AgentState, SessionId, SessionKey, TimelineEvent};
 use mango_protocol::widgets::WidgetsEvent;
-use mango_push::{AgentNotification, PushService};
+use mango_push::PushService;
 use mango_session::{HolderCommand, Lifecycle, SessionConfig, SessionService, SessionServiceError};
 use mango_transport::{
     ConfigPathError, HostCredentialPaths, QUIC_PORT, SocketPathError, StateRootError, TailscaleCli,
     UnixError, default_config_path, default_socket_path, default_state_root, prepare_private_dir,
 };
 use mango_vault::VaultService;
+use mango_voice::{DEFAULT_ENDPOINT, DaemonAgents, IDLE_TIMEOUT, VoiceConfig, VoiceService};
 use mango_widgets::{Fetched, Resolver, WidgetsService};
 use tokio::sync::{broadcast, mpsc};
 
@@ -149,7 +150,16 @@ pub async fn run(args: DaemonArgs) -> Result<DaemonOutcome, DaemonCommandError> 
             LoginEnv(sessions.clone()),
         )?)?
         .with(DesignService::open(&root.join("design")))?
-        .with(widgets)?;
+        .with(widgets)?
+        .with(VoiceService::new(
+            VoiceConfig {
+                state_dir: root.join("voice"),
+                vault_dir: vault_dir.clone(),
+                endpoint: DEFAULT_ENDPOINT.to_owned(),
+                idle_timeout: IDLE_TIMEOUT,
+            },
+            Arc::new(DaemonAgents::new(socket.clone())),
+        ))?;
     let (services, displays) = if args.local && !cfg!(target_os = "macos") {
         let services = services.with(VaultService::new(vault_dir.clone(), NoDisplay, timeline))?;
         (services, Displays::none())
@@ -214,7 +224,6 @@ pub async fn run(args: DaemonArgs) -> Result<DaemonOutcome, DaemonCommandError> 
     tokio::spawn(follow_sessions(
         files,
         displays,
-        push,
         bots_for_sessions,
         lifecycle_events,
     ));
@@ -347,7 +356,6 @@ impl Callers for Identities {
 async fn follow_sessions(
     files: FilesService,
     displays: Displays,
-    push: PushService,
     bots: BotsService<BotHost>,
     mut lifecycle: mpsc::UnboundedReceiver<Lifecycle>,
 ) {
@@ -366,14 +374,6 @@ async fn follow_sessions(
                             .await;
                     });
                 }
-                push.notify_agent(AgentNotification {
-                    session: change.session,
-                    parent: change.parent,
-                    name: change.name,
-                    cwd: change.cwd,
-                    status: change.status,
-                    mobile_viewing: change.mobile_viewing,
-                });
             }
             Lifecycle::Ended(session) => {
                 if let Err(error) = files.remove_pastes(session).await {

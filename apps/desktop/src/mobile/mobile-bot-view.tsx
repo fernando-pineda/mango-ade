@@ -8,15 +8,19 @@ import { useAgentSuggestions } from "@/bots/agent-mention-input"
 import { chatAvatarState, ChatTranscript, QueuedMessages, useBotChat, useChatActions } from "@/bots/chat"
 import { isChatBusy } from "@/bots/chat-store"
 import { useBotDraft, useBotDraftFiles } from "@/bots/drafts"
+import { ReplyPreview } from "@/bots/chat-bubble"
+import { VoiceModeBar, VoiceModeButton } from "@/bots/voice-mode"
 import { BotModelMenu } from "@/bots/model-menu"
+import { setReplyTarget, useReplyTarget } from "@/bots/reply"
 import { BotSidebarPanel, BotSidebarSheet, BotSidebarToggle } from "@/bots/bot-sidebar"
 import type { ListedBot, Provider } from "@/bots/ipc"
-import { botGalleryStore, botSidebarStore, botsStore, loadProviders, shownBotStore } from "@/bots/store"
+import { botGalleryStore, botKey, botSidebarStore, botsStore, loadProviders, organizationStore, shownBotStore, shownGroupStore } from "@/bots/store"
 import type { PlaceId } from "@/lib/ipc"
 import { useNetworkOnline } from "@/lib/network"
 import { placesStore } from "@/state/places"
 
 import { MobileComposer } from "./mobile-composer"
+import { MobileGroupPane } from "./mobile-group-view"
 import { MobileHeader, MobileOfflineBanner } from "./mobile-header"
 import { offlineBannerMessage, remotePlaces } from "./mobile-places"
 import { useReconnectablePlaces } from "./mobile-reconnect"
@@ -58,6 +62,7 @@ function LoadedBotPane({
   }, [offline])
   const state = chatAvatarState(chat)
   const busy = isChatBusy(chat)
+  const reply = useReplyTarget(botKey(place, bot.id))
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background-full" data-bot-state={state} data-screen="mobile-bot">
       <MobileHeader
@@ -93,7 +98,23 @@ function LoadedBotPane({
       <MobileComposer
         attachmentTiles
         allowSubmitWhileBusy
-        above={<QueuedMessages className="mb-2" queue={chat.queue} replying={busy} onRemove={unqueue} onSteer={steerQueued} />}
+        above={
+          <>
+            <VoiceModeBar agent={bot.spec.name} bot={bot.id} className="mb-2" place={place} />
+            {reply === undefined ? null : (
+              <ReplyPreview
+                className="mb-2"
+                place={place}
+                target={reply}
+                onCancel={() => {
+                  setReplyTarget(botKey(place, bot.id), undefined)
+                }}
+              />
+            )}
+            <QueuedMessages className="mb-2" queue={chat.queue} replying={busy} onRemove={unqueue} onSteer={steerQueued} />
+          </>
+        }
+        beforeSubmit={<VoiceModeButton agent={bot.spec.name} bot={bot.id} className="size-9" disabled={offline} place={place} />}
         busy={busy}
         disabled={offline}
         files={draftFiles}
@@ -161,9 +182,13 @@ export function MobileBotView({
   const online = useNetworkOnline()
   const places = placesStore.use((state) => state.places)
   const shown = shownBotStore.use((current) => current)
+  const shownGroup = shownGroupStore.use((current) => current)
+  const listedGroup = organizationStore.use((current) =>
+    shownGroup === null ? undefined : current.get(shownGroup.place)?.groups.find((listed) => listed.group.id === shownGroup.group),
+  )
   const byPlace = botsStore.use((current) => current)
   const remotes = remotePlaces(places)
-  const shownPlace = shown?.place
+  const shownPlace = listedGroup === undefined ? shown?.place : shownGroup?.place
   const placeSnapshot = places.find((snapshot) => snapshot.place === shownPlace)
   const bannerTarget = shownPlace === undefined ? remotes : placeSnapshot
   const offlineMessage = offlineBannerMessage(online, bannerTarget)
@@ -179,6 +204,20 @@ export function MobileBotView({
       void loadProviders(shownPlace)
     }
   }, [offline, activeListedBot, providers, shownPlace])
+
+  if (shownGroup !== null && listedGroup !== undefined) {
+    return (
+      <MobileGroupPane
+        key={`${shownGroup.place}-group-${String(shownGroup.group)}`}
+        listed={listedGroup}
+        offline={offline}
+        offlineMessage={offlineMessage}
+        place={shownGroup.place}
+        reconnect={reconnect}
+        onOpenDrawer={onOpenDrawer}
+      />
+    )
+  }
 
   if (shown === null || activeListedBot === null) {
     return (

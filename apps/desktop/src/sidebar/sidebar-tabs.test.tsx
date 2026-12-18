@@ -13,9 +13,9 @@ beforeEach(() => {
 })
 
 describe("sidebar tabs", () => {
-  it("renders Agents, Tasks, Apps, Design and Live Control in that order", () => {
+  it("renders Agents, Scheduled, Apps, Design and Live Control in that order", () => {
     const html = renderToStaticMarkup(<SidebarTabs />)
-    const order = ["agents", "tasks", "apps", "design", "live"].map((tab) => html.indexOf(`data-sidebar-tab="${tab}"`))
+    const order = ["agents", "scheduled", "apps", "design", "live"].map((tab) => html.indexOf(`data-sidebar-tab="${tab}"`))
     expect(order.every((index) => index >= 0)).toBe(true)
     expect(order).toEqual([...order].sort((left, right) => left - right))
   })
@@ -24,7 +24,7 @@ describe("sidebar tabs", () => {
     const html = renderToStaticMarkup(<SidebarTabs />)
     for (const [tab, label] of [
       ["agents", "Agents"],
-      ["tasks", "Tasks"],
+      ["scheduled", "Scheduled"],
       ["apps", "Apps"],
       ["design", "Design"],
       ["live", "Live Control"],
@@ -38,7 +38,7 @@ describe("sidebar tabs", () => {
     expect(sidebarTab("terminals")).toBe("agents")
     expect(sidebarTab("bots")).toBe("agents")
     expect(sidebarTab("vault")).toBe("agents")
-    expect(sidebarTab("tasks")).toBe("tasks")
+    expect(sidebarTab("scheduled")).toBe("scheduled")
     expect(sidebarTab("apps")).toBe("apps")
     expect(sidebarTab("design")).toBe("design")
     expect(sidebarTab("live-control")).toBe("live")
@@ -51,14 +51,14 @@ describe("sidebar tabs", () => {
     expect(viewStore.get()).toBe("design")
     const design = renderToStaticMarkup(<SidebarTabs />)
     expect(design).toMatch(/<button(?=[^>]*aria-controls="sidebar-panel-design")(?=[^>]*aria-selected="true")[^>]*>/)
-    selectSidebarTab("tasks")
-    expect(viewStore.get()).toBe("tasks")
+    selectSidebarTab("scheduled")
+    expect(viewStore.get()).toBe("scheduled")
     viewStore.set("bots")
     selectSidebarTab("agents")
     expect(viewStore.get()).toBe("bots")
   })
 
-  it.each(["tasks", "apps", "design"] as const)("restores the persistent agent chat after a round trip through %s", (tab) => {
+  it.each(["scheduled", "apps", "design"] as const)("restores the persistent agent chat after a round trip through %s", (tab) => {
     viewStore.set("bots")
     selectSidebarTab(tab)
     expect(viewStore.get()).not.toBe("bots")
@@ -66,7 +66,7 @@ describe("sidebar tabs", () => {
     expect(viewStore.get()).toBe("bots")
   })
 
-  it.each(["tasks", "apps", "design"] as const)("restores the terminals workspace after a round trip through %s", (tab) => {
+  it.each(["scheduled", "apps", "design"] as const)("restores the terminals workspace after a round trip through %s", (tab) => {
     viewStore.set("bots")
     viewStore.set("terminals")
     selectSidebarTab(tab)
@@ -77,7 +77,7 @@ describe("sidebar tabs", () => {
   it("restores the last Agents view after a round trip through Vault and another tab", () => {
     viewStore.set("bots")
     toggleView("vault")
-    selectSidebarTab("tasks")
+    selectSidebarTab("scheduled")
     selectSidebarTab("agents")
     expect(viewStore.get()).toBe("bots")
   })

@@ -37,9 +37,9 @@ export function BotAvatar({
   const workingKey = useWorkingKey(state === "working")
 
   return (
-    <div aria-hidden className={cx("shrink-0", className)} style={{ width: size, height: size }}>
+    <span aria-hidden className={cx("block shrink-0", className)} style={{ width: size, height: size }}>
       <AgentAvatar config={config} label="" paused={still || !visible} size={size} workingCycles={WORKING_CYCLES} workingKey={workingKey} />
-    </div>
+    </span>
   )
 }
 

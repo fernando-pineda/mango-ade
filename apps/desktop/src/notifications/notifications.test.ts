@@ -1,19 +1,19 @@
 import type { ActionPerformed } from "@tauri-apps/plugin-notification"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+import { receiveReport } from "@/bots/chat-store"
+import { botsStore, shownBotStore } from "@/bots/store"
 import type { NotificationAction, OsNotification } from "@/lib/ipc"
 
 import type { Session } from "@/lib/ipc"
-import { placesStore, type SessionEntry, type SessionKey } from "@/state/places"
+import { placesStore, type SessionEntry } from "@/state/places"
 import { viewStore } from "@/state/view"
-import { openSession, workspaceStore } from "@/state/workspace"
 
 const mocks = vi.hoisted(() => ({
   isPermissionGranted: vi.fn<() => Promise<boolean | null>>(),
   requestPermission: vi.fn<() => Promise<string>>(),
   showOsNotification: vi.fn<(notification: OsNotification) => Promise<void>>(),
   onNotificationAction: vi.fn<(handler: (action: NotificationAction) => void) => Promise<() => void>>(),
-  registerActionTypes: vi.fn<(types: unknown) => Promise<void>>(),
   onAction: vi.fn<(cb: (performed: ActionPerformed) => void) => Promise<{ unregister: () => Promise<void> }>>(),
   getCurrentWindow: vi.fn(),
   notificationPermissionStatus: vi.fn<() => Promise<"granted" | "denied" | "default">>(),
@@ -23,7 +23,6 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@tauri-apps/plugin-notification", () => ({
   isPermissionGranted: mocks.isPermissionGranted,
   requestPermission: mocks.requestPermission,
-  registerActionTypes: mocks.registerActionTypes,
   onAction: mocks.onAction,
 }))
 
@@ -42,22 +41,17 @@ vi.mock("@/lib/ipc", async (importOriginal) => {
   }
 })
 
-import { AGENT_ACTIONS } from "./agent-changes"
+vi.mock("./avatar-image", () => ({ avatarPng: () => null }))
+
+import { botToastsStore, clearBotToasts } from "./bot-notifications"
 import {
   normalizeNotificationPermission,
   notificationPermissionStore,
   notificationsEnabledStore,
 } from "./notification-setting"
 import { refreshNotificationPermission, requestNotificationPermission, startNotifications } from "./notifications"
-import { quickReplyStore } from "./targets"
 
-function makeEntry(
-  id: number,
-  state: Session["state"],
-  parent: number | null = null,
-  statusText: string | null = null,
-  running = true,
-): SessionEntry {
+function makeEntry(id: number, state: Session["state"], parent: number | null = null): SessionEntry {
   return {
     key: `host:${String(id)}`,
     place: "host",
@@ -70,10 +64,10 @@ function makeEntry(
       name: `agent-${String(id)}`,
       cwd: `/srv/agent-${String(id)}`,
       state,
-      statusText,
+      statusText: null,
       lastActivityMs: 0,
       program: null,
-      running,
+      running: true,
       mobileViewing: false,
       ownerBot: null,
     },
@@ -82,10 +76,38 @@ function makeEntry(
 
 function setSessions(...entries: SessionEntry[]) {
   placesStore.set({
-    places: [],
+    places: [{ place: "host", label: "vps", status: { kind: "connected", daemonVersion: "1.2.0", display: false }, sessions: [] }],
     sessions: new Map(entries.map((entry) => [entry.key, entry])),
     displays: new Set(),
   })
+}
+
+function setBot(id: number, name: string) {
+  botsStore.set(
+    new Map([
+      [
+        "host",
+        {
+          bots: [
+            {
+              bot: {
+                id,
+                spec: { name, avatar: { shape: "circle", color: "#ff6a1a" }, provider: "demo", model: null, effort: null, soul: "", instructions: "", extra_args: "" },
+              },
+              replying: false,
+            },
+          ],
+          providers: null,
+          error: null,
+          providersError: null,
+        },
+      ],
+    ]),
+  )
+}
+
+function notice(bot: number, detail: string | null = null) {
+  receiveReport({ type: "notified", place: "host", bot, outcome: "finished", detail })
 }
 
 function installVisibilityEnvironment(initial: "visible" | "hidden" = "visible") {
@@ -113,6 +135,22 @@ function installVisibilityEnvironment(initial: "visible" | "hidden" = "visible")
   }
 }
 
+function desktopWindow() {
+  const focusRef: { handler: ((event: { payload: boolean }) => void) | null } = { handler: null }
+  const windowMock = {
+    isFocused: vi.fn<() => Promise<boolean>>().mockResolvedValue(true),
+    onFocusChanged: vi.fn<(cb: (event: { payload: boolean }) => void) => Promise<() => void>>().mockImplementation((cb) => {
+      focusRef.handler = cb
+      return Promise.resolve(() => undefined)
+    }),
+    show: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+    unminimize: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+    setFocus: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+  }
+  mocks.getCurrentWindow.mockReturnValue(windowMock)
+  return { focusRef, windowMock }
+}
+
 describe("notifications runtime", () => {
   let stop: (() => void) | null = null
   let actionCallback: ((performed: ActionPerformed) => void) | null = null
@@ -129,7 +167,6 @@ describe("notifications runtime", () => {
     mocks.requestPermission.mockResolvedValue("granted")
     mocks.notificationPermissionStatus.mockResolvedValue("granted")
     mocks.requestNativeNotificationPermission.mockResolvedValue("granted")
-    mocks.registerActionTypes.mockResolvedValue(undefined)
     mocks.showOsNotification.mockResolvedValue(undefined)
     nativeAction = null
     mocks.onNotificationAction.mockImplementation((handler) => {
@@ -143,14 +180,16 @@ describe("notifications runtime", () => {
 
     notificationsEnabledStore.set(true)
     notificationPermissionStore.set("unknown")
-    quickReplyStore.set(null)
     viewStore.set("terminals")
-    workspaceStore.set({ pinned: [], pinnedBots: [], collapsed: [], seen: {}, layouts: {}, tabs: {}, active: null })
+    shownBotStore.set(null)
+    clearBotToasts()
+    setBot(1, "Ops")
     setSessions()
   })
 
   afterEach(() => {
     stop?.()
+    clearBotToasts()
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
   })
@@ -163,11 +202,10 @@ describe("notifications runtime", () => {
     expect(normalizeNotificationPermission("default")).toBe("default")
   })
 
-  it("requests permission on iOS when undetermined and enabled, and delivers notifications once granted", async () => {
+  it("requests permission on iOS when undetermined and enabled, and delivers an agent reply once granted", async () => {
     installVisibilityEnvironment("hidden")
     mocks.isPermissionGranted.mockResolvedValue(null)
     mocks.requestPermission.mockResolvedValue("granted")
-    setSessions(makeEntry(1, "working"))
 
     stop = await startNotifications(true)
 
@@ -175,32 +213,29 @@ describe("notifications runtime", () => {
     expect(notificationPermissionStore.get()).toBe("granted")
     expect(mocks.getCurrentWindow).not.toHaveBeenCalled()
 
-    setSessions(makeEntry(1, "waiting", null, "review PR"))
+    notice(1, "review PR")
     expect(mocks.showOsNotification).toHaveBeenCalledTimes(1)
-    expect(mocks.showOsNotification).toHaveBeenCalledWith(
-      {
-        id: expect.any(Number) as number,
-        title: "agent-1",
-        body: "Waiting for you · vps\nreview PR",
-        thread: "session:host:1",
-        actionTypeId: AGENT_ACTIONS,
-        extra: { key: "host:1" },
-        avatarPng: null,
-      },
-    )
+    expect(mocks.showOsNotification).toHaveBeenCalledWith({
+      id: expect.any(Number) as number,
+      title: "Ops",
+      body: "Finished · vps\nreview PR",
+      thread: "bot:host:1",
+      actionTypeId: null,
+      extra: { kind: "bot", place: "host", bot: 1 },
+      avatarPng: null,
+    })
   })
 
   it("suppresses notifications when permission is denied and refreshes when returning to foreground", async () => {
     const env = installVisibilityEnvironment("visible")
     mocks.isPermissionGranted.mockResolvedValue(null)
     mocks.requestPermission.mockResolvedValueOnce("denied").mockResolvedValueOnce("granted")
-    setSessions(makeEntry(1, "working"))
 
     stop = await startNotifications(true)
     expect(notificationPermissionStore.get()).toBe("denied")
 
     env.setVisibility("hidden")
-    setSessions(makeEntry(1, "waiting"))
+    notice(1)
     expect(mocks.showOsNotification).not.toHaveBeenCalled()
 
     env.setVisibility("visible")
@@ -209,7 +244,7 @@ describe("notifications runtime", () => {
     })
 
     env.setVisibility("hidden")
-    setSessions(makeEntry(1, "done"))
+    notice(1)
     expect(mocks.showOsNotification).toHaveBeenCalledTimes(1)
   })
 
@@ -229,128 +264,66 @@ describe("notifications runtime", () => {
     expect(notificationPermissionStore.get()).toBe("granted")
   })
 
-  it("tracks mobile visibility and suppresses active session while notifying other main sessions and never workers", async () => {
+  it("never notifies for terminal sessions or workers changing state", async () => {
     const env = installVisibilityEnvironment("visible")
-    openSession("host:1", "host:1")
     setSessions(makeEntry(1, "working"), makeEntry(2, "working"), makeEntry(3, "working", 2))
 
     stop = await startNotifications(true)
-
-    setSessions(makeEntry(1, "waiting"), makeEntry(2, "waiting"), makeEntry(3, "waiting", 2))
-    expect(mocks.showOsNotification).toHaveBeenCalledTimes(1)
-    expect(mocks.showOsNotification).toHaveBeenCalledWith(
-      expect.objectContaining({ extra: { key: "host:2" } }),
-    )
-
-    mocks.showOsNotification.mockClear()
     env.blur()
-    setSessions(makeEntry(1, "done"), makeEntry(2, "waiting"), makeEntry(3, "done", 2))
-    expect(mocks.showOsNotification).toHaveBeenCalledTimes(1)
-    expect(mocks.showOsNotification).toHaveBeenCalledWith(
-      expect.objectContaining({ extra: { key: "host:1" } }),
-    )
 
-    mocks.showOsNotification.mockClear()
-    env.focus()
-    viewStore.set("bots")
-    setSessions(makeEntry(1, "working"), makeEntry(2, "done"), makeEntry(3, "done", 2))
-    expect(mocks.showOsNotification).toHaveBeenCalledTimes(1)
-    expect(mocks.showOsNotification).toHaveBeenCalledWith(
-      expect.objectContaining({ extra: { key: "host:2" } }),
-    )
+    setSessions(makeEntry(1, "waiting"), makeEntry(2, "done"), makeEntry(3, "waiting", 2))
+    setSessions(makeEntry(1, "done"), makeEntry(2, "waiting"), makeEntry(3, "done", 2))
+
+    expect(mocks.showOsNotification).not.toHaveBeenCalled()
+    expect(botToastsStore.get()).toHaveLength(0)
   })
 
-  it("opens session and quick reply on iOS notification tap and Reply action using notification id", async () => {
+  it("opens the agent on iOS notification tap using the notification id and ignores dismiss", async () => {
     const env = installVisibilityEnvironment("hidden")
-    setSessions(makeEntry(1, "working"), makeEntry(2, "working"))
 
     stop = await startNotifications(true)
 
-    expect(mocks.registerActionTypes).toHaveBeenCalledWith([
-      { id: AGENT_ACTIONS, actions: [{ id: "reply", title: "Reply", foreground: true }] },
-    ])
-
-    setSessions(makeEntry(1, "waiting"), makeEntry(2, "done", null, null, false))
-    const sent = mocks.showOsNotification.mock.calls.map(([arg]) => ({ ...arg, extra: arg.extra as { key: SessionKey } }))
-    const sentOne = sent.find((item) => item.extra.key === "host:1")
-    const sentTwo = sent.find((item) => item.extra.key === "host:2")
-    if (!sentOne || !sentTwo || !actionCallback) throw new Error("expected sent notifications and action listener")
-    expect(sentTwo).toMatchObject({ title: "agent-2", body: "Done · vps", actionTypeId: null })
+    notice(1, "ready")
+    const sent = mocks.showOsNotification.mock.calls[0]?.[0]
+    if (!sent || !actionCallback) throw new Error("expected a sent notification and the action listener")
 
     viewStore.set("settings")
     actionCallback({
       actionId: "dismiss",
       inputValue: null,
-      notification: { id: sentOne.id } as ActionPerformed["notification"],
+      notification: { id: sent.id } as ActionPerformed["notification"],
     })
     expect(viewStore.get()).toBe("settings")
-    expect(quickReplyStore.get()).toBeNull()
 
     actionCallback({
       actionId: "tap",
       inputValue: null,
-      notification: { id: sentOne.id } as ActionPerformed["notification"],
+      notification: { id: sent.id } as ActionPerformed["notification"],
     })
     await vi.waitFor(() => {
-      expect(workspaceStore.get().active).toBe("host:1")
+      expect(shownBotStore.get()).toEqual({ place: "host", bot: 1 })
     })
-    expect(viewStore.get()).toBe("terminals")
-    expect(quickReplyStore.get()).toBeNull()
+    expect(viewStore.get()).toBe("bots")
     expect(mocks.getCurrentWindow).not.toHaveBeenCalled()
-
-    viewStore.set("bots")
-    actionCallback({
-      actionId: "reply",
-      inputValue: null,
-      notification: { id: sentOne.id } as ActionPerformed["notification"],
-    })
-    await vi.waitFor(() => {
-      expect(quickReplyStore.get()).toBe("host:1")
-    })
-    expect(viewStore.get()).toBe("terminals")
-
-    quickReplyStore.set(null)
-    actionCallback({
-      actionId: "reply",
-      inputValue: null,
-      notification: { id: sentTwo.id } as ActionPerformed["notification"],
-    })
-    await vi.waitFor(() => {
-      expect(workspaceStore.get().active).toBe("host:2")
-    })
-    expect(quickReplyStore.get()).toBeNull()
     env.setVisibility("visible")
   })
 
   it("uses desktop window focus and show APIs when not mobile", async () => {
-    const focusRef: { handler: ((event: { payload: boolean }) => void) | null } = { handler: null }
-    const windowMock = {
-      isFocused: vi.fn<() => Promise<boolean>>().mockResolvedValue(true),
-      onFocusChanged: vi.fn<(cb: (event: { payload: boolean }) => void) => Promise<() => void>>().mockImplementation((cb) => {
-        focusRef.handler = cb
-        return Promise.resolve(() => undefined)
-      }),
-      show: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
-      unminimize: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
-      setFocus: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
-    }
-    mocks.getCurrentWindow.mockReturnValue(windowMock)
-    openSession("host:1", "host:1")
-    setSessions(makeEntry(1, "working"))
+    const { focusRef, windowMock } = desktopWindow()
 
     stop = await startNotifications(false, false)
 
-    setSessions(makeEntry(1, "waiting"))
+    notice(1)
     expect(mocks.showOsNotification).not.toHaveBeenCalled()
 
     focusRef.handler?.({ payload: false })
-    setSessions(makeEntry(1, "done"))
+    notice(1)
     expect(mocks.showOsNotification).toHaveBeenCalledTimes(1)
 
     actionCallback?.({
       actionId: "tap",
       inputValue: null,
-      notification: { id: 999, extra: { key: "host:1" } } as unknown as ActionPerformed["notification"],
+      notification: { id: 999, extra: { kind: "bot", place: "host", bot: 1 } } as unknown as ActionPerformed["notification"],
     })
     await vi.waitFor(() => {
       expect(windowMock.setFocus).toHaveBeenCalledTimes(1)
@@ -359,38 +332,25 @@ describe("notifications runtime", () => {
     expect(windowMock.unminimize).toHaveBeenCalledTimes(1)
   })
 
-  it("reports errors when action registration is unsupported and still delivers notifications", async () => {
+  it("reports errors when the action listener is unsupported and still delivers notifications", async () => {
     installVisibilityEnvironment("hidden")
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined)
-    mocks.registerActionTypes.mockRejectedValue(new Error("unsupported"))
     mocks.onAction.mockRejectedValue(new Error("unsupported"))
-    setSessions(makeEntry(1, "working"))
 
     stop = await startNotifications(true)
 
-    expect(errorSpy).toHaveBeenCalledTimes(2)
-    setSessions(makeEntry(1, "waiting"))
+    expect(errorSpy).toHaveBeenCalledTimes(1)
+    notice(1)
     expect(mocks.showOsNotification).toHaveBeenCalledTimes(1)
   })
 
   it("uses native macOS commands at startup and re-syncs permission on window focus regain", async () => {
-    const focusRef: { handler: ((event: { payload: boolean }) => void) | null } = { handler: null }
-    mocks.getCurrentWindow.mockReturnValue({
-      isFocused: vi.fn<() => Promise<boolean>>().mockResolvedValue(true),
-      onFocusChanged: vi.fn<(cb: (event: { payload: boolean }) => void) => Promise<() => void>>().mockImplementation((cb) => {
-        focusRef.handler = cb
-        return Promise.resolve(() => undefined)
-      }),
-      show: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
-      unminimize: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
-      setFocus: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
-    })
+    const { focusRef } = desktopWindow()
     mocks.notificationPermissionStatus
       .mockResolvedValueOnce("default")
       .mockResolvedValueOnce("granted")
       .mockResolvedValueOnce("denied")
     mocks.requestNativeNotificationPermission.mockResolvedValueOnce("denied")
-    setSessions(makeEntry(1, "working"))
 
     stop = await startNotifications(false, true)
 
@@ -401,7 +361,7 @@ describe("notifications runtime", () => {
     expect(notificationPermissionStore.get()).toBe("denied")
 
     focusRef.handler?.({ payload: false })
-    setSessions(makeEntry(1, "waiting"))
+    notice(1)
     expect(mocks.showOsNotification).not.toHaveBeenCalled()
 
     focusRef.handler?.({ payload: true })
@@ -410,17 +370,17 @@ describe("notifications runtime", () => {
     })
 
     focusRef.handler?.({ payload: false })
-    setSessions(makeEntry(1, "done"))
+    notice(1)
     expect(mocks.showOsNotification).toHaveBeenCalledTimes(1)
 
     const sent = mocks.showOsNotification.mock.calls[0]?.[0]
     if (!sent || !nativeAction) throw new Error("expected a native notification and its action listener")
     viewStore.set("settings")
-    nativeAction({ actionId: "reply", extra: sent.extra })
+    nativeAction({ actionId: "tap", extra: sent.extra })
     await vi.waitFor(() => {
-      expect(quickReplyStore.get()).toBe("host:1")
+      expect(shownBotStore.get()).toEqual({ place: "host", bot: 1 })
     })
-    expect(viewStore.get()).toBe("terminals")
+    expect(viewStore.get()).toBe("bots")
 
     focusRef.handler?.({ payload: true })
     await vi.waitFor(() => {

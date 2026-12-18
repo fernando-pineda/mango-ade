@@ -20,5 +20,5 @@ export default defineConfig({
       },
     },
   },
-  test: { setupFiles: ["src/test-setup.ts"] },
+  test: { setupFiles: ["src/test-setup.ts"], css: { include: [/tailwindcss\/index\.css/] } },
 })

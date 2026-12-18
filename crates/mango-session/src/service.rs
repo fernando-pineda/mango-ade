@@ -90,7 +90,6 @@ pub struct SessionStatusChange {
     pub name: String,
     pub cwd: String,
     pub status: ReportedStatus,
-    pub mobile_viewing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -898,7 +897,7 @@ impl Shared {
     async fn restore(self: &Arc<Self>, session: &StoredSession) {
         let dir = self.session_dir(session.id);
         if self.exit_recorded(session.id) {
-            self.exited(session.id, &dir, false, false);
+            self.exited(session.id, &dir, false);
             return;
         }
         let connection = match connect(&dir).await {
@@ -909,7 +908,7 @@ impl Shared {
             }
             Err(ConnectError::Holder(_)) => {
                 if self.exit_recorded(session.id) {
-                    self.exited(session.id, &dir, false, false);
+                    self.exited(session.id, &dir, false);
                     return;
                 }
                 match self.start_holder(session).await {
@@ -948,7 +947,7 @@ impl Shared {
         if live.is_closing() || !live.dir.exit_marker().exists() {
             self.forget(live.id, &live.dir);
         } else {
-            self.exited(live.id, &live.dir, true, live.is_mobile_viewing());
+            self.exited(live.id, &live.dir, true);
         }
         live.mark_ended();
     }
@@ -1040,12 +1039,11 @@ impl Shared {
                         state: AgentState::Waiting,
                         text,
                     },
-                    live.is_mobile_viewing(),
                 );
             });
             return;
         }
-        self.send_status_change(&stored, status, live.is_mobile_viewing());
+        self.send_status_change(&stored, status);
     }
 
     fn emit_status_change(
@@ -1053,22 +1051,16 @@ impl Shared {
         stored: &StoredSession,
         prev: Option<AgentState>,
         status: ReportedStatus,
-        mobile_viewing: bool,
     ) {
         if prev == Some(status.state)
             || !matches!(status.state, AgentState::Waiting | AgentState::Done)
         {
             return;
         }
-        self.send_status_change(stored, status, mobile_viewing);
+        self.send_status_change(stored, status);
     }
 
-    fn send_status_change(
-        &self,
-        stored: &StoredSession,
-        status: ReportedStatus,
-        mobile_viewing: bool,
-    ) {
+    fn send_status_change(&self, stored: &StoredSession, status: ReportedStatus) {
         let _ = self
             .config
             .lifecycle
@@ -1078,11 +1070,10 @@ impl Shared {
                 name: stored.name.clone(),
                 cwd: stored.cwd.to_string_lossy().into_owned(),
                 status,
-                mobile_viewing,
             }));
     }
 
-    fn exited(&self, id: SessionId, dir: &SessionDir, notify: bool, mobile_viewing: bool) {
+    fn exited(&self, id: SessionId, dir: &SessionDir, notify: bool) {
         let stored = match self.store.get(id) {
             Ok(Some(stored)) if stored.status.is_some() => stored,
             Ok(_) => return self.forget(id, dir),
@@ -1122,12 +1113,7 @@ impl Shared {
             eprintln!("cannot mark session {} done: {error}", id.0);
         }
         if notify {
-            self.emit_status_change(
-                &stored,
-                shown.map(|shown| shown.state),
-                final_status,
-                mobile_viewing,
-            );
+            self.emit_status_change(&stored, shown.map(|shown| shown.state), final_status);
         }
         let _ = self.config.lifecycle.send(Lifecycle::Ended(id));
     }
@@ -1422,18 +1408,15 @@ impl Shared {
         let changed = shown.as_ref() != Some(&status);
         self.store.set_status(session, &status, now_ms(), changed)?;
         let live = self.sessions().get(&session).cloned();
-        let (prev_state, mobile_viewing) = match live {
+        let prev_state = match live {
             Some(live) => {
                 live.set_waiting_text(None);
-                (
-                    live.swap_state(Some(status.state))
-                        .or_else(|| shown.as_ref().map(|shown| shown.state)),
-                    live.is_mobile_viewing(),
-                )
+                live.swap_state(Some(status.state))
+                    .or_else(|| shown.as_ref().map(|shown| shown.state))
             }
-            None => (shown.as_ref().map(|shown| shown.state), false),
+            None => shown.as_ref().map(|shown| shown.state),
         };
-        self.emit_status_change(&stored, prev_state, status, mobile_viewing);
+        self.emit_status_change(&stored, prev_state, status);
         Ok(SessionResponse::Accepted)
     }
 

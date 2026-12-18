@@ -84,6 +84,24 @@ describe("startHomeScreenWidgets", () => {
     expect(mocks.syncHomeScreen).toHaveBeenLastCalledWith(expect.stringContaining('"slug":"score"'), ["studio"], ["studio"])
   })
 
+  it("drops Home Screen taps on reset state made before the widget's last reset, even on a cold start", async () => {
+    const boundary = Date.now()
+    const resetting = widget(2, 0)
+    resetting.spec = { ...resetting.spec, reset: { every: "day", state: { home: 0 }, upcoming: [boundary + 86_400_000], last_at: boundary } }
+    mocks.listWidgets.mockResolvedValue({ widgets: [resetting], unsupported: false })
+    file = [
+      { id: "stale", place: "studio", slug: "score", action: { type: "increment", path: "state.home" }, atMs: boundary - 1000 },
+      { id: "kept", place: "studio", slug: "score", action: { type: "increment", path: "away" }, atMs: boundary - 1000 },
+      { id: "fresh", place: "studio", slug: "score", action: { type: "increment", path: "home" }, atMs: boundary + 1000 },
+    ]
+    stop = startHomeScreenWidgets()
+    placesStore.set({ places: [STUDIO] as never, sessions: new Map(), displays: new Set() })
+    await vi.waitFor(() => {
+      expect(file).toEqual([])
+    })
+    expect(mocks.applyWidgetAction.mock.calls.map((call) => (call[2] as { path: string }).path)).toEqual(["away", "home"])
+  })
+
   it("drains and retries once when the Home Screen still holds taps for a machine", async () => {
     mocks.syncHomeScreen.mockResolvedValueOnce("deferred").mockResolvedValue("written")
     file = []

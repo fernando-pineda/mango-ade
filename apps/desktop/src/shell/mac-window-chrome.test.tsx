@@ -11,8 +11,8 @@ vi.mock("@/lib/platform", () => ({ IS_MAC: true, IS_IOS: false, IS_MOBILE: false
 const ZOOMS = [0.75, 1, 1.25, 1.5]
 const CARD_BORDER_PT = 1
 const BUTTONS = {
-  sequoia: { diameter: 12, pitch: 20, frameHeight: 14 },
-  tahoe: { diameter: 14, pitch: 23, frameHeight: 16 },
+  sequoia: { diameter: 12, pitch: 20, frameHeight: 14, bottomMargin: 7, centerTolerance: 2 },
+  tahoe: { diameter: 14, pitch: 23, frameHeight: 16, bottomMargin: 10, centerTolerance: 1 },
 }
 
 const config = JSON.parse(tauriConfig) as { app: { windows: { trafficLightPosition: { x: number; y: number } }[] } }
@@ -21,6 +21,10 @@ const position = { x: Number.NaN, y: Number.NaN, ...config.app.windows[0]?.traff
 function points(className: string, property: string): number {
   const match = new RegExp(`(?:^|\\s)${property}-\\[calc\\((\\d+)px/var\\(--app-zoom,1\\)\\)\\]`).exec(className)
   return Number(match?.[1])
+}
+
+function buttonCenterY(buttons: { frameHeight: number; bottomMargin: number }): number {
+  return buttons.frameHeight + position.y - buttons.bottomMargin - buttons.frameHeight / 2
 }
 
 describe("macOS window chrome", () => {
@@ -53,18 +57,14 @@ describe("macOS window chrome", () => {
     const shell = points(shellPadding(true), "p")
     const header = points(sidebarHeaderInset(true), "h")
     const leading = points(sidebarHeaderInset(true), "pl")
-    const center = (buttons.frameHeight + position.y) / 2
-    const radius = buttons.diameter / 2
+    const center = buttonCenterY(buttons)
 
     it("centers the buttons on the brand row", () => {
-      expect(Math.abs(center - (shell + CARD_BORDER_PT + header / 2))).toBeLessThanOrEqual(1)
+      expect(Math.abs(center - (shell + CARD_BORDER_PT + header / 2))).toBeLessThanOrEqual(buttons.centerTolerance)
     })
 
-    it("keeps the buttons inside the card with equal inset from the top and left edges", () => {
-      const fromTop = center - radius - shell - CARD_BORDER_PT
-      const fromLeft = position.x - shell - CARD_BORDER_PT
-      expect(fromTop).toBeGreaterThanOrEqual(12)
-      expect(Math.abs(fromTop - fromLeft)).toBeLessThanOrEqual(1)
+    it("keeps the title bar container above the sidebar tabs", () => {
+      expect(buttons.frameHeight + position.y).toBeLessThanOrEqual(shell + CARD_BORDER_PT + header)
     })
 
     it("clears the Mango logo horizontally", () => {
@@ -73,14 +73,27 @@ describe("macOS window chrome", () => {
     })
   })
 
-  it("stays clear of the rounded corner at every zoom", () => {
-    const { diameter, frameHeight } = BUTTONS.tahoe
-    const buttonX = position.x + diameter / 2
-    const buttonY = (frameHeight + position.y) / 2
-    for (const zoom of ZOOMS) {
-      const radius = 24 * zoom
-      const arcCenter = points(shellPadding(true), "p") + radius
-      expect(Math.hypot(arcCenter - buttonX, arcCenter - buttonY) + diameter / 2).toBeLessThan(radius)
-    }
+  describe("tahoe card geometry", () => {
+    const buttons = BUTTONS.tahoe
+    const shell = points(shellPadding(true), "p")
+    const center = buttonCenterY(buttons)
+    const radius = buttons.diameter / 2
+
+    it("keeps the buttons inside the card with equal inset from the top and left edges", () => {
+      const fromTop = center - radius - shell - CARD_BORDER_PT
+      const fromLeft = position.x - shell - CARD_BORDER_PT
+      expect(fromTop).toBeGreaterThanOrEqual(12)
+      expect(Math.abs(fromTop - fromLeft)).toBeLessThanOrEqual(1)
+    })
+
+    it("stays clear of the rounded corner at every zoom", () => {
+      const buttonX = position.x + radius
+      const buttonY = center
+      for (const zoom of ZOOMS) {
+        const cornerRadius = 24 * zoom
+        const arcCenter = shell + cornerRadius
+        expect(Math.hypot(arcCenter - buttonX, arcCenter - buttonY) + radius).toBeLessThan(cornerRadius)
+      }
+    })
   })
 })

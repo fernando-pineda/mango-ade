@@ -5,16 +5,16 @@ use base64::engine::general_purpose::STANDARD;
 use mango_client::ClientError;
 use mango_protocol::RequestError;
 use mango_protocol::bots::{
-    Action, AttachmentKind, Avatar, Bot, BotEvent, BotFile, BotId, BotImage, BotSettings, BotSpec,
-    BotVideo, Bots, BotsError, BotsRequest, BotsResponse, BrowserStep, ChatMessage, ComponentProp,
-    Computer, CustomComponent, CustomComponentSpec, Feedback, GenerationStatus, ImageGeneration,
-    ListedBot, MediaKind, MediaSource, Metric, Outcome, Part, PeerBot, PropKind, Provider,
-    ProviderStatus, QueuedMessage, Role, Schedule, ScheduledTask, ScheduledTaskSpec,
-    SessionOptions, TaskRunStatus, Tone, UiChartKind, UiComponent, UiMedia, UiPlace, UiQuestion,
-    UiSelect, UiSky, UiWeather, UiWeatherCondition, WorkTask, WorkTaskPatch, WorkTaskPriority,
-    WorkTaskSpec, WorkTaskStatus, present,
+    Action, AttachmentKind, Avatar, Bot, BotEvent, BotFile, BotId, BotImage, BotNotificationKind,
+    BotSettings, BotSpec, BotVideo, Bots, BotsError, BotsRequest, BotsResponse, BrowserStep,
+    ChatMessage, ComponentProp, Computer, CustomComponent, CustomComponentSpec, Feedback, Folder,
+    GenerationStatus, Group, GroupId, GroupSpec, ImageGeneration, ListedBot, ListedGroup,
+    MediaKind, MediaSource, Metric, Outcome, Part, PeerBot, PropKind, Provider, ProviderStatus,
+    QueuedMessage, Role, Schedule, ScheduledTask, ScheduledTaskSpec, SessionOptions, TaskRunStatus,
+    Tone, UiChartKind, UiComponent, UiDesignOption, UiMedia, UiOptionPreview, UiPlace, UiQuestion,
+    UiSelect, UiSky, UiWeather, UiWeatherCondition,
 };
-use mango_protocol::session::{SessionId, SessionInfo};
+use mango_protocol::session::SessionInfo;
 use mango_protocol::widgets::WidgetSize;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
@@ -416,6 +416,52 @@ pub enum UiComponentDto {
         #[serde(skip_serializing_if = "Option::is_none")]
         size: Option<&'static str>,
     },
+    #[serde(rename = "ui_options")]
+    UiOptions {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        prompt: Option<String>,
+        options: Vec<DesignOptionDto>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DesignOptionDto {
+    id: String,
+    title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    preview: OptionPreviewDto,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum OptionPreviewDto {
+    Html {
+        html: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        height: Option<u32>,
+    },
+    Image {
+        media: UiMediaDto,
+    },
+}
+
+impl From<UiDesignOption> for DesignOptionDto {
+    fn from(option: UiDesignOption) -> Self {
+        Self {
+            id: option.id,
+            title: option.title,
+            description: option.description,
+            preview: match option.preview {
+                UiOptionPreview::Html { html, height } => OptionPreviewDto::Html { html, height },
+                UiOptionPreview::Image { media } => OptionPreviewDto::Image {
+                    media: media.into(),
+                },
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -466,6 +512,14 @@ pub enum PartDto {
     },
     Generation {
         generation: GenerationDto,
+    },
+    Reply {
+        #[serde(rename = "messageId")]
+        message_id: u64,
+        author: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        bot: Option<u64>,
+        excerpt: String,
     },
 }
 
@@ -628,158 +682,6 @@ impl From<ScheduledTask> for ScheduledTaskDto {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WorkTaskStatusDto {
-    Backlog,
-    InProgress,
-    Review,
-    Done,
-}
-
-impl From<WorkTaskStatusDto> for WorkTaskStatus {
-    fn from(status: WorkTaskStatusDto) -> Self {
-        match status {
-            WorkTaskStatusDto::Backlog => Self::Backlog,
-            WorkTaskStatusDto::InProgress => Self::InProgress,
-            WorkTaskStatusDto::Review => Self::Review,
-            WorkTaskStatusDto::Done => Self::Done,
-        }
-    }
-}
-
-impl From<WorkTaskStatus> for WorkTaskStatusDto {
-    fn from(status: WorkTaskStatus) -> Self {
-        match status {
-            WorkTaskStatus::Backlog => Self::Backlog,
-            WorkTaskStatus::InProgress => Self::InProgress,
-            WorkTaskStatus::Review => Self::Review,
-            WorkTaskStatus::Done => Self::Done,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum WorkTaskPriorityDto {
-    Low,
-    Medium,
-    High,
-}
-
-impl From<WorkTaskPriorityDto> for WorkTaskPriority {
-    fn from(priority: WorkTaskPriorityDto) -> Self {
-        match priority {
-            WorkTaskPriorityDto::Low => Self::Low,
-            WorkTaskPriorityDto::Medium => Self::Medium,
-            WorkTaskPriorityDto::High => Self::High,
-        }
-    }
-}
-
-impl From<WorkTaskPriority> for WorkTaskPriorityDto {
-    fn from(priority: WorkTaskPriority) -> Self {
-        match priority {
-            WorkTaskPriority::Low => Self::Low,
-            WorkTaskPriority::Medium => Self::Medium,
-            WorkTaskPriority::High => Self::High,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkTaskSpecInput {
-    title: String,
-    description: String,
-    status: WorkTaskStatusDto,
-    priority: WorkTaskPriorityDto,
-    bot_id: Option<u64>,
-    worker_session_id: Option<u64>,
-    worker_name: Option<String>,
-}
-
-impl From<WorkTaskSpecInput> for WorkTaskSpec {
-    fn from(input: WorkTaskSpecInput) -> Self {
-        Self {
-            title: input.title,
-            description: input.description,
-            status: input.status.into(),
-            priority: input.priority.into(),
-            bot: input.bot_id.map(BotId),
-            worker: input.worker_session_id.map(SessionId),
-            worker_name: input.worker_name,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WorkTaskPatchInput {
-    #[serde(default)]
-    title: Option<String>,
-    #[serde(default)]
-    description: Option<String>,
-    #[serde(default)]
-    status: Option<WorkTaskStatusDto>,
-    #[serde(default)]
-    priority: Option<WorkTaskPriorityDto>,
-    #[serde(default, deserialize_with = "present")]
-    bot_id: Option<Option<u64>>,
-    #[serde(default, deserialize_with = "present")]
-    worker_session_id: Option<Option<u64>>,
-    #[serde(default, deserialize_with = "present")]
-    worker_name: Option<Option<String>>,
-}
-
-impl From<WorkTaskPatchInput> for WorkTaskPatch {
-    fn from(input: WorkTaskPatchInput) -> Self {
-        Self {
-            title: input.title,
-            description: input.description,
-            status: input.status.map(Into::into),
-            priority: input.priority.map(Into::into),
-            bot: input.bot_id.map(|bot| bot.map(BotId)),
-            worker: input.worker_session_id.map(|worker| worker.map(SessionId)),
-            worker_name: input.worker_name,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkTaskDto {
-    id: u64,
-    title: String,
-    description: String,
-    status: WorkTaskStatusDto,
-    priority: WorkTaskPriorityDto,
-    bot_id: Option<u64>,
-    worker_session_id: Option<u64>,
-    worker_name: Option<String>,
-    position: i64,
-    created_at_ms: u64,
-    updated_at_ms: u64,
-}
-
-impl From<WorkTask> for WorkTaskDto {
-    fn from(task: WorkTask) -> Self {
-        Self {
-            id: task.id,
-            title: task.spec.title,
-            description: task.spec.description,
-            status: task.spec.status.into(),
-            priority: task.spec.priority.into(),
-            bot_id: task.spec.bot.map(|bot| bot.0),
-            worker_session_id: task.spec.worker.map(|worker| worker.0),
-            worker_name: task.spec.worker_name,
-            position: task.position,
-            created_at_ms: task.created_at_ms,
-            updated_at_ms: task.updated_at_ms,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentOriginDto {
@@ -797,6 +699,14 @@ pub struct PeerOriginDto {
     avatar: Option<Avatar>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemberOriginDto {
+    bot_id: u64,
+    name: String,
+    avatar: Option<Avatar>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageDto {
@@ -808,6 +718,8 @@ pub struct MessageDto {
     agent: Option<AgentOriginDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     peer: Option<PeerOriginDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    member: Option<MemberOriginDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     kind: Option<&'static str>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -881,6 +793,37 @@ pub enum BotReportDto {
         bot: u64,
         pending: Vec<QueuedMessageDto>,
     },
+    Notified {
+        place: PlaceId,
+        bot: u64,
+        outcome: NotifiedOutcomeDto,
+        detail: Option<String>,
+    },
+    Organization {
+        place: PlaceId,
+    },
+    GroupMessage {
+        place: PlaceId,
+        group: u64,
+        message: MessageDto,
+    },
+    GroupTurn {
+        place: PlaceId,
+        group: u64,
+        bot: u64,
+        replying: bool,
+    },
+    GroupCleared {
+        place: PlaceId,
+        group: u64,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NotifiedOutcomeDto {
+    Finished,
+    Failed,
 }
 
 impl BotReportDto {
@@ -926,6 +869,42 @@ impl BotReportDto {
                 place,
                 bot: bot.0,
                 pending: pending.into_iter().map(QueuedMessageDto::from).collect(),
+            },
+            BotEvent::Notified { bot, kind } => {
+                let (outcome, detail) = match kind {
+                    BotNotificationKind::Finished { snippet } => {
+                        (NotifiedOutcomeDto::Finished, snippet)
+                    }
+                    BotNotificationKind::Failed { error } => {
+                        (NotifiedOutcomeDto::Failed, Some(error))
+                    }
+                };
+                Self::Notified {
+                    place,
+                    bot: bot.0,
+                    outcome,
+                    detail,
+                }
+            }
+            BotEvent::OrganizationChanged => Self::Organization { place },
+            BotEvent::GroupMessage { group, message } => Self::GroupMessage {
+                place,
+                group: group.0,
+                message: message.into(),
+            },
+            BotEvent::GroupTurn {
+                group,
+                bot,
+                replying,
+            } => Self::GroupTurn {
+                place,
+                group: group.0,
+                bot: bot.0,
+                replying,
+            },
+            BotEvent::GroupCleared(group) => Self::GroupCleared {
+                place,
+                group: group.0,
             },
             _ => return None,
         })
@@ -1490,6 +1469,15 @@ impl From<UiComponent> for UiComponentDto {
                 title,
                 size: size.map(WidgetSize::as_str),
             },
+            UiComponent::UiOptions {
+                title,
+                prompt,
+                options,
+            } => Self::UiOptions {
+                title,
+                prompt,
+                options: options.into_iter().map(Into::into).collect(),
+            },
         }
     }
 }
@@ -1522,7 +1510,12 @@ fn event_chunk(event: BotEvent) -> Option<ChunkDto> {
         | BotEvent::CustomComponentsChanged
         | BotEvent::Generated { .. }
         | BotEvent::GenerationRemoved { .. }
-        | BotEvent::Side { .. } => return None,
+        | BotEvent::Side { .. }
+        | BotEvent::Notified { .. }
+        | BotEvent::OrganizationChanged
+        | BotEvent::GroupMessage { .. }
+        | BotEvent::GroupTurn { .. }
+        | BotEvent::GroupCleared(_) => return None,
     })
 }
 
@@ -1591,6 +1584,17 @@ impl From<Part> for PartDto {
             Part::Generation(generation) => Self::Generation {
                 generation: generation.into(),
             },
+            Part::Reply {
+                message_id,
+                author,
+                bot,
+                excerpt,
+            } => Self::Reply {
+                message_id,
+                author,
+                bot: bot.map(|bot| bot.0),
+                excerpt,
+            },
         }
     }
 }
@@ -1598,9 +1602,18 @@ impl From<Part> for PartDto {
 impl From<ChatMessage> for MessageDto {
     fn from(message: ChatMessage) -> Self {
         let side = matches!(message.role, Role::SideAsk | Role::SideReply);
+        let member = match &message.role {
+            Role::Member { bot, name, avatar } => Some(MemberOriginDto {
+                bot_id: bot.0,
+                name: name.clone(),
+                avatar: avatar.clone(),
+            }),
+            _ => None,
+        };
         let (role, agent, peer, kind) = match message.role {
             Role::User | Role::SideAsk => ("user", None, None, None),
-            Role::Bot | Role::SideReply => ("assistant", None, None, None),
+            Role::Bot | Role::SideReply | Role::Member { .. } => ("assistant", None, None, None),
+            Role::Notice => ("system", None, None, Some("notice")),
             Role::Agent {
                 session,
                 name,
@@ -1651,6 +1664,7 @@ impl From<ChatMessage> for MessageDto {
             sent_at_ms: message.sent_at_ms,
             agent,
             peer,
+            member,
             kind,
             side,
         }
@@ -1785,6 +1799,63 @@ pub async fn history(connector: &Connector, bot: u64) -> Result<HistoryDto, Comm
             replying: replying.map(|parts| parts.into_iter().map(PartDto::from).collect()),
             queue: queue.into_iter().map(QueuedMessageDto::from).collect(),
             side: side.into_iter().map(QueuedMessageDto::from).collect(),
+        }),
+        _ => Err(CommandError::Unexpected),
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OrganizationDto {
+    folders: Vec<Folder>,
+    groups: Vec<ListedGroup>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GroupHistoryDto {
+    messages: Vec<MessageDto>,
+    replying: Vec<u64>,
+}
+
+pub async fn organization(connector: &Connector) -> Result<OrganizationDto, CommandError> {
+    match request(connector, BotsRequest::Organization).await? {
+        BotsResponse::Organization { folders, groups } => Ok(OrganizationDto { folders, groups }),
+        _ => Err(CommandError::Unexpected),
+    }
+}
+
+pub async fn folder(connector: &Connector, body: BotsRequest) -> Result<Folder, CommandError> {
+    match request(connector, body).await? {
+        BotsResponse::Folder(folder) => Ok(folder),
+        _ => Err(CommandError::Unexpected),
+    }
+}
+
+pub async fn save_group(
+    connector: &Connector,
+    group: Option<u64>,
+    spec: GroupSpec,
+) -> Result<Group, CommandError> {
+    let body = match group {
+        Some(group) => BotsRequest::UpdateGroup {
+            group: GroupId(group),
+            spec,
+        },
+        None => BotsRequest::CreateGroup(spec),
+    };
+    match request(connector, body).await? {
+        BotsResponse::Group(group) => Ok(group),
+        _ => Err(CommandError::Unexpected),
+    }
+}
+
+pub async fn group_history(
+    connector: &Connector,
+    group: u64,
+) -> Result<GroupHistoryDto, CommandError> {
+    match request(connector, BotsRequest::GroupHistory(GroupId(group))).await? {
+        BotsResponse::GroupHistory { messages, replying } => Ok(GroupHistoryDto {
+            messages: messages.into_iter().map(MessageDto::from).collect(),
+            replying: replying.into_iter().map(|bot| bot.0).collect(),
         }),
         _ => Err(CommandError::Unexpected),
     }
@@ -1957,6 +2028,7 @@ pub struct Outgoing {
     pub images: Vec<MediaAttachmentInput>,
     pub videos: Vec<MediaAttachmentInput>,
     pub files: Vec<MediaAttachmentInput>,
+    pub reply_to: Option<u64>,
 }
 
 struct Decoded {
@@ -1964,12 +2036,14 @@ struct Decoded {
     images: Vec<BotImage>,
     videos: Vec<BotVideo>,
     files: Vec<BotFile>,
+    reply_to: Option<u64>,
 }
 
 impl Outgoing {
     fn decode(self) -> Result<Decoded, CommandError> {
         Ok(Decoded {
             text: self.text,
+            reply_to: self.reply_to,
             images: decode_attachments(self.images, "image", |mime_type, name, data, upload| {
                 BotImage {
                     mime_type,
@@ -2009,6 +2083,7 @@ pub async fn send(
         images,
         videos,
         files,
+        reply_to,
     } = outgoing.decode()?;
     let mut client = connector.connect().await?;
     let (response, events) = client
@@ -2018,6 +2093,7 @@ pub async fn send(
             images,
             videos,
             files,
+            reply_to,
         })
         .await?;
     refuse(response)?;
@@ -2054,6 +2130,7 @@ pub async fn enqueue(
         images,
         videos,
         files,
+        reply_to,
     } = outgoing.decode()?;
     let bot = BotId(bot);
     let body = if steer {
@@ -2063,6 +2140,7 @@ pub async fn enqueue(
             images,
             videos,
             files,
+            reply_to,
         }
     } else {
         BotsRequest::Queue {
@@ -2071,6 +2149,7 @@ pub async fn enqueue(
             images,
             videos,
             files,
+            reply_to,
         }
     };
     accepted(connector, body).await
@@ -2078,16 +2157,14 @@ pub async fn enqueue(
 
 pub async fn subscribe(
     connector: &Connector,
-    bot: u64,
+    body: BotsRequest,
     chunks: Channel<ChunkDto>,
     keep_alive: KeepAlive,
 ) -> Result<bool, CommandError> {
     let mut client = connector.connect().await?;
     let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
     tokio::spawn(async move {
-        let stream = client
-            .request_stream::<Bots>(BotsRequest::Subscribe(BotId(bot)))
-            .await;
+        let stream = client.request_stream::<Bots>(body).await;
         let (response, events) = match stream {
             Ok(pair) => pair,
             Err(error) => {
@@ -2291,33 +2368,6 @@ pub async fn run_task(
     .await?
     {
         BotsResponse::Task(task) => Ok(task.into()),
-        _ => Err(CommandError::Unexpected),
-    }
-}
-
-pub async fn work_tasks(
-    connector: &Connector,
-    place: &PlaceId,
-) -> Result<Vec<WorkTaskDto>, CommandError> {
-    match request(connector, BotsRequest::ListWorkTasks)
-        .await
-        .map_err(needs_update(place, "use the Tasks board"))?
-    {
-        BotsResponse::WorkTasks(tasks) => Ok(tasks.into_iter().map(Into::into).collect()),
-        _ => Err(CommandError::Unexpected),
-    }
-}
-
-pub async fn work_task(
-    connector: &Connector,
-    place: &PlaceId,
-    body: BotsRequest,
-) -> Result<WorkTaskDto, CommandError> {
-    match request(connector, body)
-        .await
-        .map_err(needs_update(place, "use the Tasks board"))?
-    {
-        BotsResponse::WorkTask(task) => Ok(task.into()),
         _ => Err(CommandError::Unexpected),
     }
 }
@@ -2597,54 +2647,6 @@ mod tests {
     }
 
     #[test]
-    fn work_task_inputs_and_dtos_use_the_frontend_names() {
-        let spec: WorkTaskSpecInput = serde_json::from_str(
-            r#"{"title":"Board","description":"","status":"in_progress","priority":"high","botId":2,"workerSessionId":null,"workerName":null}"#,
-        )
-        .unwrap();
-        let spec = WorkTaskSpec::from(spec);
-        assert_eq!(spec.status, WorkTaskStatus::InProgress);
-        assert_eq!(spec.priority, WorkTaskPriority::High);
-        assert_eq!(spec.bot, Some(BotId(2)));
-
-        let patch: WorkTaskPatchInput =
-            serde_json::from_str(r#"{"status":"review","workerSessionId":null}"#).unwrap();
-        let patch = WorkTaskPatch::from(patch);
-        assert_eq!(patch.status, Some(WorkTaskStatus::Review));
-        assert_eq!(patch.worker, Some(None));
-        assert_eq!(patch.bot, None);
-        assert!(serde_json::from_str::<WorkTaskPatchInput>(r#"{"spec":{}}"#).is_err());
-
-        let dto = WorkTaskDto::from(WorkTask {
-            id: 4,
-            spec: WorkTaskSpec {
-                worker: Some(SessionId(9)),
-                worker_name: Some("builder".to_owned()),
-                ..spec
-            },
-            position: 1,
-            created_at_ms: 5,
-            updated_at_ms: 6,
-        });
-        assert_eq!(
-            serde_json::to_value(dto).unwrap(),
-            serde_json::json!({
-                "id": 4,
-                "title": "Board",
-                "description": "",
-                "status": "in_progress",
-                "priority": "high",
-                "botId": 2,
-                "workerSessionId": 9,
-                "workerName": "builder",
-                "position": 1,
-                "createdAtMs": 5,
-                "updatedAtMs": 6,
-            })
-        );
-    }
-
-    #[test]
     fn live_chat_events_reach_the_frontend_tagged_by_type() {
         let place = PlaceId::local();
         let turn = BotReportDto::from_event(
@@ -2795,6 +2797,37 @@ mod tests {
     }
 
     #[test]
+    fn owner_notifications_reach_the_frontend_with_their_outcome() {
+        let place = PlaceId::local();
+        let finished = BotReportDto::from_event(
+            place.clone(),
+            BotEvent::Notified {
+                bot: BotId(2),
+                kind: BotNotificationKind::Finished {
+                    snippet: Some("PR opened".to_owned()),
+                },
+            },
+        );
+        assert_eq!(
+            serde_json::to_value(finished).unwrap(),
+            serde_json::json!({"type": "notified", "place": "local", "bot": 2, "outcome": "finished", "detail": "PR opened"})
+        );
+        let failed = BotReportDto::from_event(
+            place,
+            BotEvent::Notified {
+                bot: BotId(2),
+                kind: BotNotificationKind::Failed {
+                    error: "provider timeout".to_owned(),
+                },
+            },
+        );
+        assert_eq!(
+            serde_json::to_value(failed).unwrap(),
+            serde_json::json!({"type": "notified", "place": "local", "bot": 2, "outcome": "failed", "detail": "provider timeout"})
+        );
+    }
+
+    #[test]
     fn custom_components_and_cards_keep_their_json_shape() {
         let card = serde_json::to_value(UiComponentDto::from(UiComponent::Custom {
             slug: "deploy-status".to_owned(),
@@ -2817,6 +2850,43 @@ mod tests {
         assert_eq!(
             widget,
             serde_json::json!({"kind": "widget", "slug": "pickleball", "title": "Pickleball", "size": "small"})
+        );
+        let options = serde_json::to_value(UiComponentDto::from(UiComponent::UiOptions {
+            title: Some("Sidebar".to_owned()),
+            prompt: None,
+            options: vec![
+                UiDesignOption {
+                    id: "a".to_owned(),
+                    title: "Compact".to_owned(),
+                    description: Some("Dense".to_owned()),
+                    preview: UiOptionPreview::Html {
+                        html: "<p class=\"p-4\">A</p>".to_owned(),
+                        height: Some(240),
+                    },
+                },
+                UiDesignOption {
+                    id: "b".to_owned(),
+                    title: "Photo".to_owned(),
+                    description: None,
+                    preview: UiOptionPreview::Image {
+                        media: UiMedia {
+                            kind: MediaKind::Image,
+                            source: MediaSource::Url("https://example.com/b.png".to_owned()),
+                            alt: "B".to_owned(),
+                            title: None,
+                            caption: None,
+                        },
+                    },
+                },
+            ],
+        }))
+        .unwrap();
+        assert_eq!(
+            options,
+            serde_json::json!({"kind": "ui_options", "title": "Sidebar", "options": [
+                {"id": "a", "title": "Compact", "description": "Dense", "preview": {"type": "html", "html": "<p class=\"p-4\">A</p>", "height": 240}},
+                {"id": "b", "title": "Photo", "preview": {"type": "image", "media": {"kind": "image", "source": {"type": "url", "url": "https://example.com/b.png"}, "alt": "B"}}}
+            ]})
         );
         let spec = CustomComponentSpec {
             slug: "deploy-status".to_owned(),

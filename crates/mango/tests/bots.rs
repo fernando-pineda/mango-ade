@@ -13,7 +13,7 @@ use mango_protocol::apps::{Apps, AppsRequest, AppsResponse};
 use mango_protocol::bots::{
     Action, AttachmentKind, Avatar, BotEvent, BotId, BotSpec, Bots, BotsError, BotsRequest,
     BotsResponse, Login, MAX_TRANSFER_CHUNK_BYTES, Outcome, Part, Provider, ProviderStatus, Role,
-    Schedule, SessionOptions, Tone, UiComponent, WorkTaskPriority, WorkTaskStatus,
+    Schedule, SessionOptions, Tone, UiComponent,
 };
 use mango_protocol::session::{Session, SessionId, SessionKey, SessionRequest, SessionResponse};
 use mango_protocol::widgets::{WidgetSize, Widgets, WidgetsRequest, WidgetsResponse};
@@ -142,6 +142,7 @@ impl Host {
                 images: Vec::new(),
                 videos: Vec::new(),
                 files: Vec::new(),
+                reply_to: None,
             })
             .await
             .unwrap();
@@ -933,6 +934,66 @@ async fn stop_ends_a_reply_and_delete_removes_the_bot() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_voice_bridge_drives_a_real_agent_chat_through_the_bots_service() {
+    use mango_voice::{Agents, DaemonAgents, Line};
+
+    let host = Host::start();
+    let bot = create(&host).await;
+    let agents = DaemonAgents::new(host.dir.join("mango.sock"));
+
+    let profile = agents.profile(bot).await.unwrap();
+    assert_eq!(profile.name, "Pip");
+    assert_eq!(profile.soul, "cheerful");
+    assert!(profile.recent.is_empty());
+    assert!(agents.profile(BotId(bot.0 + 1000)).await.is_err());
+
+    let mut replies = agents.replies(bot).await.unwrap();
+    agents
+        .send(bot, "echo from voice".to_owned())
+        .await
+        .unwrap();
+    let reply = tokio::time::timeout(Duration::from_secs(10), replies.recv())
+        .await
+        .expect("the agent reply never reached the voice bridge")
+        .unwrap();
+    assert_eq!(reply, "echo: from voice");
+    assert_eq!(
+        agents.recent(bot, 5).await.unwrap(),
+        [
+            Line {
+                from: "owner".to_owned(),
+                text: "echo from voice".to_owned(),
+            },
+            Line {
+                from: "agent".to_owned(),
+                text: "echo: from voice".to_owned(),
+            },
+        ]
+    );
+    assert!(!agents.status(bot).await.unwrap().replying);
+
+    agents.send(bot, "hang".to_owned()).await.unwrap();
+    let mut replying = false;
+    for _ in 0..WAIT_STEPS {
+        replying = agents.status(bot).await.unwrap().replying;
+        if replying {
+            break;
+        }
+        tokio::time::sleep(WAIT_STEP).await;
+    }
+    assert!(replying);
+    agents.stop(bot).await.unwrap();
+    for _ in 0..WAIT_STEPS {
+        replying = agents.status(bot).await.unwrap().replying;
+        if !replying {
+            break;
+        }
+        tokio::time::sleep(WAIT_STEP).await;
+    }
+    assert!(!replying);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn bot_workers_get_their_bot_in_the_environment() {
     let host = Host::start();
     let bot = create(&host).await;
@@ -1158,7 +1219,7 @@ async fn bot_tools_are_a_closed_set_and_act_only_on_own_reporting_workers() {
     let bot = create(&host).await;
     assert_eq!(
         said(&host.turn(bot, "list-tools").await),
-        "agents,create_agent,prompt_agent,read_agent,wait_agent,close_agent,rename_agent,agent_prompt,send_keys,render_ui,ui_component_list,ui_component_get,ui_component_save,ui_component_delete,publish_image,remember,forget,browser_open,browser_snapshot,browser_act,browser_flow,browser_fetch,browser_network,browser_page_tools,screenshot,web_search,web_fetch,computer,bots,message_bot,knowledge_for,knowledge_search,knowledge_get,knowledge_save,schedule_list,schedule_create,schedule_update,schedule_delete,schedule_run,task_list,task_create,task_update,task_delete,app_list,app_get,app_create,app_update,app_backend_call,app_backend_restart,app_delete,widget_list,widget_get,widget_create,widget_update,widget_set_data,widget_delete,design_list_journeys,design_get_journey,design_create_journey,design_update_journey,design_delete_journey,design_list_comments,design_reply_comment,design_resolve_comment"
+        "agents,create_agent,prompt_agent,read_agent,wait_agent,close_agent,rename_agent,agent_prompt,send_keys,render_ui,ui_component_list,ui_component_get,ui_component_save,ui_component_delete,publish_image,remember,forget,browser_open,browser_snapshot,browser_act,browser_flow,browser_fetch,browser_network,browser_page_tools,screenshot,web_search,web_fetch,computer,bots,message_bot,groups,message_group,knowledge_for,knowledge_search,knowledge_get,knowledge_save,schedule_list,schedule_create,schedule_update,schedule_delete,schedule_run,app_list,app_get,app_create,app_update,app_backend_call,app_backend_restart,app_delete,widget_list,widget_get,widget_create,widget_update,widget_set_data,widget_delete,design_list_journeys,design_get_journey,design_create_journey,design_update_journey,design_delete_journey,design_list_comments,design_reply_comment,design_resolve_comment"
     );
 
     let agent = host.reporting_worker(bot).await;
@@ -1332,6 +1393,7 @@ async fn a_running_reply_is_exclusive_visible_and_its_key_ends_with_it() {
                     images: Vec::new(),
                     videos: Vec::new(),
                     files: Vec::new(),
+                    reply_to: None,
                 };
                 assert_eq!(
                     host.request(again).await,
@@ -1755,6 +1817,7 @@ async fn dropped_client_stream_does_not_stop_turn_and_persists_full_reply() {
                 images: Vec::new(),
                 videos: Vec::new(),
                 files: Vec::new(),
+                reply_to: None,
             })
             .await
             .unwrap();
@@ -1843,6 +1906,7 @@ async fn subscribe_mid_turn_replays_parts_and_streams_remaining_events() {
                 images: Vec::new(),
                 videos: Vec::new(),
                 files: Vec::new(),
+                reply_to: None,
             })
             .await
             .unwrap();
@@ -2660,6 +2724,7 @@ async fn report_while_turn_in_flight_is_queued_and_triggers_followup_reply() {
             images: Vec::new(),
             videos: Vec::new(),
             files: Vec::new(),
+            reply_to: None,
         })
         .await
         .unwrap();
@@ -2866,6 +2931,7 @@ async fn image_attachments_deliver_native_blocks_or_workspace_fallback_and_persi
             }],
             videos: Vec::new(),
             files: Vec::new(),
+            reply_to: None,
         })
         .await
         .unwrap();
@@ -2899,6 +2965,7 @@ async fn image_attachments_deliver_native_blocks_or_workspace_fallback_and_persi
             }],
             videos: Vec::new(),
             files: Vec::new(),
+            reply_to: None,
         })
         .await
         .unwrap();
@@ -2957,6 +3024,7 @@ async fn image_attachments_deliver_native_blocks_or_workspace_fallback_and_persi
             }],
             videos: Vec::new(),
             files: Vec::new(),
+            reply_to: None,
         })
         .await
         .unwrap();
@@ -3004,6 +3072,7 @@ async fn video_attachments_deliver_workspace_files_native_blocks_history_and_cle
                 upload: None,
             }],
             files: Vec::new(),
+            reply_to: None,
         })
         .await
         .unwrap();
@@ -3036,6 +3105,7 @@ async fn video_attachments_deliver_workspace_files_native_blocks_history_and_cle
                 upload: None,
             }],
             files: Vec::new(),
+            reply_to: None,
         })
         .await
         .unwrap();
@@ -3126,6 +3196,7 @@ async fn video_attachments_deliver_workspace_files_native_blocks_history_and_cle
                 upload: None,
             }],
             files: Vec::new(),
+            reply_to: None,
         })
         .await
         .unwrap();
@@ -3250,6 +3321,7 @@ async fn videos_larger_than_a_frame_upload_and_download_in_chunks_and_stay_off_t
             images: Vec::new(),
             videos: vec![staged(&upload_id)],
             files: Vec::new(),
+            reply_to: None,
         },
     )
     .await;
@@ -3268,6 +3340,7 @@ async fn videos_larger_than_a_frame_upload_and_download_in_chunks_and_stay_off_t
             images: Vec::new(),
             videos: vec![staged(&upload_id)],
             files: Vec::new(),
+            reply_to: None,
         })
         .await
         .unwrap();
@@ -3394,6 +3467,7 @@ async fn videos_larger_than_a_frame_upload_and_download_in_chunks_and_stay_off_t
             images: Vec::new(),
             videos: vec![staged(&image_upload)],
             files: Vec::new(),
+            reply_to: None,
         })
         .await
         .unwrap()
@@ -3415,6 +3489,7 @@ async fn videos_larger_than_a_frame_upload_and_download_in_chunks_and_stay_off_t
             }],
             videos: Vec::new(),
             files: Vec::new(),
+            reply_to: None,
         },
     )
     .await;
@@ -3501,6 +3576,7 @@ async fn file_attachments_reach_the_agent_as_resources_or_links_and_persist_in_h
                     upload: None,
                 },
             ],
+            reply_to: None,
         })
         .await
         .unwrap();
@@ -3641,6 +3717,7 @@ async fn file_attachments_reach_the_agent_as_resources_or_links_and_persist_in_h
                 data: md.clone(),
                 upload: None,
             }],
+            reply_to: None,
         })
         .await
         .unwrap();
@@ -3688,6 +3765,7 @@ async fn file_attachments_reach_the_agent_as_resources_or_links_and_persist_in_h
             images: Vec::new(),
             videos: Vec::new(),
             files: Vec::new(),
+            reply_to: None,
         })
         .await
         .unwrap();
@@ -5850,46 +5928,6 @@ async fn mid_run_question_menu_marks_session_waiting_wakes_the_bot_and_takes_key
     assert_eq!(report["answered"], "question", "{report}");
     assert_eq!(report["prompt"], serde_json::Value::Null, "{report}");
     host.wait_for_text(agent.id, "CHOSE_2");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_bot_tracks_its_work_on_the_tasks_board_through_mcp() {
-    let host = Host::start();
-    let bot = create(&host).await;
-    let created = host
-        .turn(
-            bot,
-            "tool task_create {\"title\":\"Ship the board\",\"priority\":\"high\"}",
-        )
-        .await;
-    assert!(said(&created).contains("Ship the board"), "{created:?}");
-    let BotsResponse::WorkTasks(tasks) = host.request(BotsRequest::ListWorkTasks).await else {
-        panic!("expected WorkTasks");
-    };
-    assert_eq!(tasks.len(), 1);
-    assert_eq!(tasks[0].spec.bot, Some(bot));
-    assert_eq!(tasks[0].spec.priority, WorkTaskPriority::High);
-
-    let moved = host.turn(
-            bot,
-            &format!(
-                "tool task_update {{\"id\":{},\"status\":\"in_progress\",\"worker_session_id\":null}}",
-                tasks[0].id
-            ),
-        )
-        .await;
-    assert!(said(&moved).contains("in_progress"), "{moved:?}");
-    let BotsResponse::WorkTasks(tasks) = host.request(BotsRequest::ListWorkTasks).await else {
-        panic!("expected WorkTasks");
-    };
-    assert_eq!(tasks[0].spec.status, WorkTaskStatus::InProgress);
-    let refused = host
-        .turn(
-            bot,
-            "tool task_update {\"id\":1,\"worker_session_id\":424242}",
-        )
-        .await;
-    assert!(failed_tool(&refused).is_some(), "{refused:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

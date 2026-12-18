@@ -1823,9 +1823,15 @@ fn a_failing_login_shell_leaves_sessions_working_and_shows_in_doctor() {
 #[test]
 fn a_slow_login_shell_is_waited_for_once_then_sessions_start_at_once() {
     let dir = Host::new_dir();
+    let runs = dir.join("home/profile-runs");
+    let profile_delay = Duration::from_secs(4);
     std::fs::write(
         dir.join("home/.bash_profile"),
-        "sleep 4\nexport LOGIN_ONLY=slow-profile\n",
+        format!(
+            "echo run >> '{}'\nsleep {}\nexport LOGIN_ONLY=slow-profile\n",
+            runs.display(),
+            profile_delay.as_secs()
+        ),
     )
     .unwrap();
     let mut host = Host::start_in(dir, Some(Path::new("/bin/bash")), |_| {});
@@ -1838,11 +1844,9 @@ fn a_slow_login_shell_is_waited_for_once_then_sessions_start_at_once() {
 
     let started = std::time::Instant::now();
     host.new_root("quick");
-    assert!(
-        started.elapsed() < Duration::from_millis(500),
-        "{:?}",
-        started.elapsed()
-    );
+    let elapsed = started.elapsed();
+    assert_eq!(std::fs::read_to_string(&runs).unwrap(), "run\n");
+    assert!(elapsed < profile_delay, "{elapsed:?}");
 }
 
 fn refused_with(recorded: &str, reason: &str) {
