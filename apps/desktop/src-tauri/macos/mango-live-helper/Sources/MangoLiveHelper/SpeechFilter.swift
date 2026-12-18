@@ -11,6 +11,8 @@ enum SpeechFilter {
 
     private static let fillers: Set<String> = ["eh", "em", "mm", "mmm", "hmm", "um", "uh", "ah", "oh", "ok", "okay", "este", "pues", "bueno", "so"]
 
+    private static let connectives: Set<String> = ["y", "e", "o", "u", "pero", "que", "luego", "entonces", "and", "or", "but", "then"]
+
     static func normalized(_ text: String) -> String {
         let folded = text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
         let kept = folded.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) || $0 == " " }
@@ -25,7 +27,7 @@ enum SpeechFilter {
         let words = normalized(stripped).split(separator: " ").map(String.init)
         guard !words.isEmpty,
               !hallucinations.contains(words.joined(separator: " ")),
-              !words.allSatisfy(fillers.contains)
+              !words.allSatisfy({ fillers.contains($0) || connectives.contains($0) })
         else { return "" }
         return deduplicated(stripped)
     }
