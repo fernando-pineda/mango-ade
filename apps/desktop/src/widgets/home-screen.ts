@@ -10,7 +10,9 @@ import { placesStore } from "@/state/places"
 
 import { ackPendingActions, applyWidgetAction, onHomeScreenReload, pendingActions, syncHomeScreen, takeLink, type PendingAction } from "./ipc"
 import { followLink, linkToken } from "./link"
-import { refreshWidgets, retainWidgets, upsertWidget, widgetsStore, type PlaceWidgets } from "./store"
+import { isObject } from "./schema"
+import { findWidget, refreshWidgets, retainWidgets, upsertWidget, widgetsStore, type PlaceWidgets } from "./store"
+import { statePath } from "./template"
 
 const LINK_EVENT = "mango-link"
 const SYNC_DELAY_MS = 400
@@ -37,13 +39,25 @@ function connectedRemotes(): PlaceId[] {
     .map((snapshot) => snapshot.place)
 }
 
+function resetSince(entry: PendingAction): boolean {
+  const reset = findWidget(widgetsStore.get(), entry)?.spec.reset
+  if (!isObject(reset) || !isObject(reset.state) || typeof reset.last_at !== "number" || entry.atMs >= reset.last_at) return false
+  const [key] = typeof entry.action.path === "string" ? statePath(entry.action.path) : []
+  return key !== undefined && Object.hasOwn(reset.state, key)
+}
+
 export async function replayPendingActions(
   pending: readonly PendingAction[],
   nowMs: number,
   reachable: (place: PlaceId) => boolean,
   ack: (id: string) => Promise<void>,
 ): Promise<void> {
+  await Promise.all([...new Set(pending.map((entry) => entry.place))].map(refreshWidgets))
   for (const entry of pending) {
+    if (resetSince(entry)) {
+      await ack(entry.id)
+      continue
+    }
     try {
       upsertWidget(entry.place, await applyWidgetAction(entry.place, entry.slug, entry.action))
     } catch (failure) {

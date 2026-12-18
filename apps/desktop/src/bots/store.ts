@@ -7,6 +7,7 @@ import { prunePinnedBots } from "@/state/workspace"
 
 import { discardBotDraftFiles, pruneBotDraftFiles } from "./drafts"
 import {
+  botOrganization,
   botProviders,
   checkBotProviders,
   deleteBot,
@@ -14,6 +15,7 @@ import {
   setBotProviderEnabled,
   type Bot,
   type ListedBot,
+  type Organization,
   type Provider,
 } from "./ipc"
 
@@ -33,6 +35,8 @@ export type PlaceBots = {
 
 export type ShownBot = { place: PlaceId; bot: number }
 
+export type ShownGroup = { place: PlaceId; group: number }
+
 export type AggregatedBotEntry = {
   place: PlaceId
   placeLabel: string
@@ -51,6 +55,26 @@ export function replyingBots(byPlace: ReadonlyMap<PlaceId, PlaceBots>): ShownBot
   return [...byPlace].flatMap(([place, state]) =>
     state.bots.filter((listed) => listed.replying).map((listed) => ({ place, bot: listed.bot.id })),
   )
+}
+
+export type BotNotice = {
+  place: PlaceId
+  bot: number
+  outcome: "finished" | "failed"
+  detail: string | null
+}
+
+const noticeListeners = new Set<(notice: BotNotice) => void>()
+
+export function subscribeBotNotices(listener: (notice: BotNotice) => void): () => void {
+  noticeListeners.add(listener)
+  return () => {
+    noticeListeners.delete(listener)
+  }
+}
+
+export function publishBotNotice(notice: BotNotice): void {
+  for (const listener of noticeListeners) listener(notice)
 }
 
 export const botsLoadedStore = createStore<ReadonlySet<PlaceId>>(new Set())
@@ -139,33 +163,73 @@ export const botActivityStore = createStore<Readonly<Record<string, number>>>(
   },
 )
 
+export const shownGroupStore = createStore<ShownGroup | null>(null)
+
 export function botKey(place: PlaceId, bot: number): string {
   return `${place}:${String(bot)}`
+}
+
+export function groupKey(place: PlaceId, group: number): string {
+  return `group:${place}:${String(group)}`
 }
 
 export function getBotLastActivityMs(place: PlaceId, bot: number): number {
   return botActivityStore.get()[botKey(place, bot)] ?? 0
 }
 
-export function recordBotActivity(place: PlaceId, bot: number, activityMs: number): void {
+function recordActivity(key: string, activityMs: number): void {
   if (!Number.isFinite(activityMs) || activityMs <= 0) return
-  const key = botKey(place, bot)
   const current = botActivityStore.get()
   if ((current[key] ?? 0) >= activityMs) return
-  if (!(key in current) && !(key in botSeenStore.get())) markBotSeen(place, bot, activityMs)
+  if (!(key in current) && !(key in botSeenStore.get())) markSeen(key, activityMs)
   botActivityStore.set({ ...current, [key]: activityMs })
 }
 
-export function markBotSeen(place: PlaceId, bot: number, lastActivityMs: number = getBotLastActivityMs(place, bot)): void {
+function markSeen(key: string, lastActivityMs: number): void {
   if (!Number.isFinite(lastActivityMs) || lastActivityMs <= 0) return
-  const key = botKey(place, bot)
   const current = botSeenStore.get()
   if ((current[key] ?? 0) >= lastActivityMs) return
   botSeenStore.set({ ...current, [key]: lastActivityMs })
 }
 
+export function recordBotActivity(place: PlaceId, bot: number, activityMs: number): void {
+  recordActivity(botKey(place, bot), activityMs)
+}
+
+export function recordGroupActivity(place: PlaceId, group: number, activityMs: number): void {
+  recordActivity(groupKey(place, group), activityMs)
+}
+
+export function markBotSeen(place: PlaceId, bot: number, lastActivityMs: number = getBotLastActivityMs(place, bot)): void {
+  markSeen(botKey(place, bot), lastActivityMs)
+}
+
+function baselineGroups(place: PlaceId, organization: Organization): void {
+  const activity = botActivityStore.get()
+  const seen = botSeenStore.get()
+  for (const listed of organization.groups) {
+    const key = groupKey(place, listed.group.id)
+    if (!(key in activity) && !(key in seen)) markSeen(key, Date.now())
+  }
+}
+
+export function markGroupSeen(place: PlaceId, group: number): void {
+  const key = groupKey(place, group)
+  markSeen(key, botActivityStore.get()[key] ?? 0)
+}
+
 export function markBotViewed(place: PlaceId, bot: number): void {
   markBotSeen(place, bot)
+}
+
+export function isUnseen(
+  key: string,
+  open: boolean,
+  activity: Readonly<Record<string, number>> = botActivityStore.get(),
+  seen: Readonly<Record<string, number>> = botSeenStore.get(),
+): boolean {
+  if (open) return false
+  return (activity[key] ?? 0) > (seen[key] ?? 0)
 }
 
 export function isBotUnseen(
@@ -175,9 +239,7 @@ export function isBotUnseen(
   activity: Readonly<Record<string, number>> = botActivityStore.get(),
   seen: Readonly<Record<string, number>> = botSeenStore.get(),
 ): boolean {
-  if (open) return false
-  const key = botKey(place, bot)
-  return (activity[key] ?? 0) > (seen[key] ?? 0)
+  return isUnseen(botKey(place, bot), open, activity, seen)
 }
 
 export function resetBotActivityAndSeen(): void {
@@ -185,7 +247,7 @@ export function resetBotActivityAndSeen(): void {
   botSeenStore.set({})
 }
 
-function deleteTimestampKey(store: typeof botActivityStore, key: string): void {
+export function deleteTimestampKey(store: typeof botActivityStore, key: string): void {
   const current = store.get()
   if (!(key in current)) return
   store.set(Object.fromEntries(Object.entries(current).filter(([entryKey]) => entryKey !== key)))
@@ -221,6 +283,21 @@ function prunePlaceBotTimestamps(place: PlaceId, liveIds: ReadonlySet<number>): 
 
 const EMPTY: PlaceBots = { bots: [], providers: null, error: null, providersError: null }
 
+const NO_ORGANIZATION: Organization = { folders: [], groups: [] }
+
+export const organizationStore = createStore<ReadonlyMap<PlaceId, Organization>>(new Map())
+
+export function organizationOf(place: PlaceId, byPlace: ReadonlyMap<PlaceId, Organization> = organizationStore.get()): Organization {
+  return byPlace.get(place) ?? NO_ORGANIZATION
+}
+
+function updateOrganization(place: PlaceId, change: (previous: Organization) => Organization) {
+  const previous = organizationOf(place)
+  const changed = change(previous)
+  if (JSON.stringify(changed) === JSON.stringify(previous)) return
+  organizationStore.set(new Map(organizationStore.get()).set(place, changed))
+}
+
 function update(place: PlaceId, change: (previous: PlaceBots) => PlaceBots) {
   const previous = botsStore.get().get(place) ?? EMPTY
   const changed = change(previous)
@@ -228,27 +305,28 @@ function update(place: PlaceId, change: (previous: PlaceBots) => PlaceBots) {
   botsStore.set(new Map(botsStore.get()).set(place, changed))
 }
 
-function sameListedBots(previous: readonly ListedBot[], next: readonly ListedBot[]): boolean {
-  if (previous.length !== next.length) return false
-  return JSON.stringify(previous) === JSON.stringify(next)
-}
-
 export async function refreshBots(place: PlaceId) {
   try {
     const previousState = botsStore.get().get(place)
     const previous = previousState?.bots ?? []
-    const bots = await listBots(place)
+    const [bots, organization] = await Promise.all([listBots(place), botOrganization(place)])
     for (const listed of bots) {
       const before = previous.find((candidate) => candidate.bot.id === listed.bot.id)
       if (before?.replying === true && !listed.replying) recordBotActivity(place, listed.bot.id, Date.now())
+    }
+    for (const listed of organization.groups) {
+      const before = organizationOf(place).groups.find((candidate) => candidate.group.id === listed.group.id)
+      if (before !== undefined && before.replying.length > 0 && listed.replying.length === 0) {
+        recordGroupActivity(place, listed.group.id, Date.now())
+      }
     }
     const liveIds = new Set(bots.map((listed) => listed.bot.id))
     prunePlaceBotTimestamps(place, liveIds)
     prunePinnedBots(place, liveIds)
     pruneBotDraftFiles(place, liveIds)
-    if (previousState === undefined || previousState.error !== null || !sameListedBots(previous, bots)) {
-      update(place, (state) => ({ ...state, bots, error: null }))
-    }
+    update(place, (state) => ({ ...state, bots, error: null }))
+    updateOrganization(place, () => organization)
+    baselineGroups(place, organization)
     const loaded = botsLoadedStore.get()
     if (!loaded.has(place)) botsLoadedStore.set(new Set(loaded).add(place))
   } catch (failure) {
@@ -257,6 +335,17 @@ export async function refreshBots(place: PlaceId) {
       update(place, (state) => ({ ...state, error: message }))
     }
   }
+}
+
+export function markGroupReplying(place: PlaceId, group: number, bot: number, replying: boolean): void {
+  updateOrganization(place, (previous) => ({
+    ...previous,
+    groups: previous.groups.map((listed) =>
+      listed.group.id !== group
+        ? listed
+        : { ...listed, replying: replying ? [...new Set([...listed.replying, bot])] : listed.replying.filter((id) => id !== bot) },
+    ),
+  }))
 }
 
 export function markBotReplying(place: PlaceId, bot: number, replying: boolean): void {
@@ -297,6 +386,10 @@ export function keepPlaces(places: readonly PlaceId[]) {
   const current = botsStore.get()
   if (![...current.keys()].every((place) => places.includes(place))) {
     botsStore.set(new Map([...current].filter(([place]) => places.includes(place))))
+  }
+  const organization = organizationStore.get()
+  if (![...organization.keys()].every((place) => places.includes(place))) {
+    organizationStore.set(new Map([...organization].filter(([place]) => places.includes(place))))
   }
   const loaded = botsLoadedStore.get()
   if (![...loaded].every((place) => places.includes(place))) {
@@ -362,7 +455,15 @@ export async function refreshAllBots(places: readonly PlaceId[]): Promise<void> 
   await Promise.all(places.map((place) => refreshBots(place)))
 }
 
+export function showGroup(place: PlaceId, group: number) {
+  shownBotStore.set(null)
+  shownGroupStore.set({ place, group })
+  viewStore.set("bots")
+  markGroupSeen(place, group)
+}
+
 export function showBot(place: PlaceId, bot: number) {
+  shownGroupStore.set(null)
   shownBotStore.set({ place, bot })
   viewStore.set("bots")
   markBotViewed(place, bot)

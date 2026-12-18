@@ -121,6 +121,7 @@ impl Agents for DaemonAgents {
                 images: Vec::new(),
                 videos: Vec::new(),
                 files: Vec::new(),
+                reply_to: None,
             })
             .await
             .map(drop)
@@ -233,8 +234,9 @@ fn speaker(role: &Role) -> Option<String> {
         Role::Bot | Role::SideReply => "agent".to_owned(),
         Role::Agent { name, .. } => format!("worker {name}"),
         Role::PeerBot { name, place, .. } => format!("agent {name} on {place}"),
+        Role::Member { name, .. } => format!("agent {name}"),
         Role::Task { name, .. } => format!("scheduled task {name}"),
-        Role::Compaction | Role::Clear => return None,
+        Role::Compaction | Role::Clear | Role::Notice => return None,
     })
 }
 

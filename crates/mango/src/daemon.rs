@@ -20,7 +20,7 @@ use mango_host::{HostService, RunPath};
 use mango_protocol::apps::{Apps, AppsRequest, AppsResponse};
 use mango_protocol::session::{AgentState, SessionId, SessionKey, TimelineEvent};
 use mango_protocol::widgets::WidgetsEvent;
-use mango_push::{AgentNotification, PushService};
+use mango_push::PushService;
 use mango_session::{HolderCommand, Lifecycle, SessionConfig, SessionService, SessionServiceError};
 use mango_transport::{
     ConfigPathError, HostCredentialPaths, QUIC_PORT, SocketPathError, StateRootError, TailscaleCli,
@@ -224,7 +224,6 @@ pub async fn run(args: DaemonArgs) -> Result<DaemonOutcome, DaemonCommandError> 
     tokio::spawn(follow_sessions(
         files,
         displays,
-        push,
         bots_for_sessions,
         lifecycle_events,
     ));
@@ -357,7 +356,6 @@ impl Callers for Identities {
 async fn follow_sessions(
     files: FilesService,
     displays: Displays,
-    push: PushService,
     bots: BotsService<BotHost>,
     mut lifecycle: mpsc::UnboundedReceiver<Lifecycle>,
 ) {
@@ -376,14 +374,6 @@ async fn follow_sessions(
                             .await;
                     });
                 }
-                push.notify_agent(AgentNotification {
-                    session: change.session,
-                    parent: change.parent,
-                    name: change.name,
-                    cwd: change.cwd,
-                    status: change.status,
-                    mobile_viewing: change.mobile_viewing,
-                });
             }
             Lifecycle::Ended(session) => {
                 if let Err(error) = files.remove_pastes(session).await {

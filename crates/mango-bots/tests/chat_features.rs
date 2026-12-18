@@ -66,6 +66,7 @@ async fn attempt(daemon: &Daemon, bot: BotId, text: &str) -> Option<String> {
             images: Vec::new(),
             videos: Vec::new(),
             files: Vec::new(),
+            reply_to: None,
         })
         .await
         .unwrap();

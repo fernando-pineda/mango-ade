@@ -10,7 +10,7 @@ pub enum Bots {}
 
 impl Family for Bots {
     const ID: FamilyId = FamilyId::BOTS;
-    const VERSION: u16 = 25;
+    const VERSION: u16 = 27;
     type Request = BotsRequest;
     type Response = BotsResponse;
     type Event = BotEvent;
@@ -52,6 +52,45 @@ pub struct Bot {
 pub struct ListedBot {
     pub bot: Bot,
     pub replying: bool,
+    #[serde(default)]
+    pub folder: Option<FolderId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct FolderId(pub u64);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct GroupId(pub u64);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Folder {
+    pub id: FolderId,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupMember {
+    pub bot: BotId,
+    pub reply_without_mention: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupSpec {
+    pub name: String,
+    pub members: Vec<GroupMember>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Group {
+    pub id: GroupId,
+    pub spec: GroupSpec,
+    pub folder: Option<FolderId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListedGroup {
+    pub group: Group,
+    pub replying: Vec<BotId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,6 +183,12 @@ pub enum Role {
     Clear,
     SideAsk,
     SideReply,
+    Member {
+        bot: BotId,
+        name: String,
+        avatar: Option<Avatar>,
+    },
+    Notice,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -284,6 +329,13 @@ pub enum Part {
         name: Option<String>,
         size: u64,
         attachment_id: String,
+    },
+    Reply {
+        message_id: u64,
+        author: String,
+        #[serde(default)]
+        bot: Option<BotId>,
+        excerpt: String,
     },
 }
 
@@ -1296,6 +1348,8 @@ pub enum BotsRequest {
         videos: Vec<BotVideo>,
         #[serde(default)]
         files: Vec<BotFile>,
+        #[serde(default)]
+        reply_to: Option<u64>,
     },
     Subscribe(BotId),
     Stop(BotId),
@@ -1324,6 +1378,8 @@ pub enum BotsRequest {
         videos: Vec<BotVideo>,
         #[serde(default)]
         files: Vec<BotFile>,
+        #[serde(default)]
+        reply_to: Option<u64>,
     },
     Unqueue {
         bot: BotId,
@@ -1338,6 +1394,8 @@ pub enum BotsRequest {
         videos: Vec<BotVideo>,
         #[serde(default)]
         files: Vec<BotFile>,
+        #[serde(default)]
+        reply_to: Option<u64>,
     },
     SteerQueued {
         bot: BotId,
@@ -1391,6 +1449,42 @@ pub enum BotsRequest {
         bot: BotId,
         uploads: Vec<String>,
     },
+    Organization,
+    CreateFolder {
+        name: String,
+    },
+    RenameFolder {
+        folder: FolderId,
+        name: String,
+    },
+    DeleteFolder(FolderId),
+    MoveBot {
+        bot: BotId,
+        folder: Option<FolderId>,
+    },
+    CreateGroup(GroupSpec),
+    UpdateGroup {
+        group: GroupId,
+        spec: GroupSpec,
+    },
+    DeleteGroup(GroupId),
+    MoveGroup {
+        group: GroupId,
+        folder: Option<FolderId>,
+    },
+    GroupHistory(GroupId),
+    SendGroup {
+        group: GroupId,
+        text: String,
+        #[serde(default)]
+        reply_to: Option<u64>,
+    },
+    SubscribeGroup {
+        group: GroupId,
+        bot: BotId,
+    },
+    StopGroup(GroupId),
+    ClearGroup(GroupId),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1439,6 +1533,22 @@ pub enum BotsResponse {
         #[serde(with = "bytes_or_base64")]
         data: Vec<u8>,
     },
+    Organization {
+        folders: Vec<Folder>,
+        groups: Vec<ListedGroup>,
+    },
+    Folder(Folder),
+    Group(Group),
+    GroupHistory {
+        messages: Vec<ChatMessage>,
+        replying: Vec<BotId>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BotNotificationKind {
+    Finished { snippet: Option<String> },
+    Failed { error: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1490,6 +1600,21 @@ pub enum BotEvent {
         bot: BotId,
         pending: Vec<QueuedMessage>,
     },
+    Notified {
+        bot: BotId,
+        kind: BotNotificationKind,
+    },
+    OrganizationChanged,
+    GroupMessage {
+        group: GroupId,
+        message: ChatMessage,
+    },
+    GroupTurn {
+        group: GroupId,
+        bot: BotId,
+        replying: bool,
+    },
+    GroupCleared(GroupId),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1909,6 +2034,7 @@ mod tests {
                         data: b"a".to_vec(),
                         upload: None,
                     }],
+                    reply_to: None,
                 },
                 27,
             ),
@@ -1997,6 +2123,7 @@ mod tests {
                     images: Vec::new(),
                     videos: Vec::new(),
                     files: Vec::new(),
+                    reply_to: None,
                 },
                 37,
             ),
@@ -2014,6 +2141,7 @@ mod tests {
                     images: Vec::new(),
                     videos: Vec::new(),
                     files: Vec::new(),
+                    reply_to: None,
                 },
                 39,
             ),
@@ -2344,7 +2472,20 @@ mod tests {
             postcard::from_bytes::<UiComponent>(&encoded).unwrap(),
             widget
         );
-        assert_eq!(Bots::VERSION, 25);
+        assert_eq!(Bots::VERSION, 27);
+    }
+
+    #[test]
+    fn owner_notifications_append_a_live_event() {
+        let event = BotEvent::Notified {
+            bot: BotId(1),
+            kind: BotNotificationKind::Finished {
+                snippet: Some("PR opened".to_owned()),
+            },
+        };
+        let encoded = postcard::to_stdvec(&event).unwrap();
+        assert_eq!(encoded[0], 17);
+        assert_eq!(postcard::from_bytes::<BotEvent>(&encoded).unwrap(), event);
     }
 
     #[test]
@@ -2571,5 +2712,161 @@ mod tests {
         }
         assert_eq!(postcard::to_stdvec(&ImageFormat::Webp).unwrap(), [2]);
         assert_eq!(ImageFormat::Webp.mime_type(), "image/webp");
+    }
+
+    #[test]
+    fn folders_and_groups_are_appended_after_every_earlier_variant() {
+        let spec = GroupSpec {
+            name: "Launch".to_owned(),
+            members: vec![GroupMember {
+                bot: BotId(1),
+                reply_without_mention: true,
+            }],
+        };
+        for (request, index) in [
+            (BotsRequest::Organization, 54),
+            (
+                BotsRequest::CreateFolder {
+                    name: "Ops".to_owned(),
+                },
+                55,
+            ),
+            (
+                BotsRequest::RenameFolder {
+                    folder: FolderId(1),
+                    name: "Ops".to_owned(),
+                },
+                56,
+            ),
+            (BotsRequest::DeleteFolder(FolderId(1)), 57),
+            (
+                BotsRequest::MoveBot {
+                    bot: BotId(1),
+                    folder: Some(FolderId(2)),
+                },
+                58,
+            ),
+            (BotsRequest::CreateGroup(spec.clone()), 59),
+            (
+                BotsRequest::UpdateGroup {
+                    group: GroupId(1),
+                    spec: spec.clone(),
+                },
+                60,
+            ),
+            (BotsRequest::DeleteGroup(GroupId(1)), 61),
+            (
+                BotsRequest::MoveGroup {
+                    group: GroupId(1),
+                    folder: None,
+                },
+                62,
+            ),
+            (BotsRequest::GroupHistory(GroupId(1)), 63),
+            (
+                BotsRequest::SendGroup {
+                    group: GroupId(1),
+                    text: "hi".to_owned(),
+                    reply_to: None,
+                },
+                64,
+            ),
+            (
+                BotsRequest::SubscribeGroup {
+                    group: GroupId(1),
+                    bot: BotId(2),
+                },
+                65,
+            ),
+            (BotsRequest::StopGroup(GroupId(1)), 66),
+            (BotsRequest::ClearGroup(GroupId(1)), 67),
+        ] {
+            let encoded = postcard::to_stdvec(&request).unwrap();
+            assert_eq!(encoded[0], index, "{request:?}");
+            assert_eq!(
+                postcard::from_bytes::<BotsRequest>(&encoded).unwrap(),
+                request
+            );
+        }
+        let group = Group {
+            id: GroupId(3),
+            spec,
+            folder: Some(FolderId(4)),
+        };
+        for (response, index) in [
+            (
+                BotsResponse::Organization {
+                    folders: vec![Folder {
+                        id: FolderId(4),
+                        name: "Ops".to_owned(),
+                    }],
+                    groups: vec![ListedGroup {
+                        group: group.clone(),
+                        replying: vec![BotId(1)],
+                    }],
+                },
+                24,
+            ),
+            (
+                BotsResponse::Folder(Folder {
+                    id: FolderId(4),
+                    name: "Ops".to_owned(),
+                }),
+                25,
+            ),
+            (BotsResponse::Group(group), 26),
+            (
+                BotsResponse::GroupHistory {
+                    messages: Vec::new(),
+                    replying: vec![BotId(1)],
+                },
+                27,
+            ),
+        ] {
+            let encoded = postcard::to_stdvec(&response).unwrap();
+            assert_eq!(encoded[0], index, "{response:?}");
+            assert_eq!(
+                postcard::from_bytes::<BotsResponse>(&encoded).unwrap(),
+                response
+            );
+        }
+        let member = Role::Member {
+            bot: BotId(1),
+            name: "Ada".to_owned(),
+            avatar: None,
+        };
+        for (role, index) in [(member.clone(), 9), (Role::Notice, 10)] {
+            let encoded = postcard::to_stdvec(&role).unwrap();
+            assert_eq!(encoded[0], index);
+            assert_eq!(postcard::from_bytes::<Role>(&encoded).unwrap(), role);
+        }
+        for (event, index) in [
+            (BotEvent::OrganizationChanged, 18),
+            (
+                BotEvent::GroupMessage {
+                    group: GroupId(1),
+                    message: ChatMessage {
+                        id: 2,
+                        role: member,
+                        parts: vec![Part::Text("on it".to_owned())],
+                        sent_at_ms: 3,
+                    },
+                },
+                19,
+            ),
+            (
+                BotEvent::GroupTurn {
+                    group: GroupId(1),
+                    bot: BotId(1),
+                    replying: true,
+                },
+                20,
+            ),
+            (BotEvent::GroupCleared(GroupId(1)), 21),
+        ] {
+            let encoded = postcard::to_stdvec(&event).unwrap();
+            assert_eq!(encoded[0], index, "{event:?}");
+            assert_eq!(postcard::from_bytes::<BotEvent>(&encoded).unwrap(), event);
+        }
     }
 }

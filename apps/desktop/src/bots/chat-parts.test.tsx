@@ -24,9 +24,9 @@ describe("chat horizontal containment", () => {
     const text: PartDto = { type: "text", text: "https://example.com/" + "a".repeat(200) }
     const assistant = renderToStaticMarkup(<AssistantParts live={false} messageKey="1-0" owner={owner} parts={[text]} />)
     expect(assistant).toMatch(/data-message="assistant"/)
-    expect(assistant).toMatch(/class="[^"]*min-w-0[^"]*overflow-x-hidden[^"]*" data-message="assistant"/)
+    expect(assistant).toMatch(/class="[^"]*min-w-0[^"]*overflow-x-hidden[^"]*" data-bubble="assistant"/)
     const user = renderToStaticMarkup(<UserParts owner={owner} parts={[text]} />)
-    expect(user).toMatch(/class="[^"]*min-w-0[^"]*" data-message="user"/)
+    expect(user).toMatch(/class="[^"]*min-w-0[^"]*" data-bubble="user"/)
     expect(user).toContain("[overflow-wrap:anywhere]")
   })
 

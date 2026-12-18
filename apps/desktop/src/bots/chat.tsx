@@ -1,6 +1,6 @@
 import { RiAddLine, RiCloseLine, RiErrorWarningLine, RiSteering2Line, RiTimeLine } from "@remixicon/react"
 import { useVirtualizer } from "@tanstack/react-virtual"
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 
 import { AgentThinking } from "@/components/application/agent-thinking/agent-thinking"
 import { ScrollSurface } from "@/components/application/multi-agent-chat/scroll-surface"
@@ -35,6 +35,8 @@ import { mentionLabels } from "./agent-mentions"
 import { BotAvatar } from "./bot-avatar"
 import { discardStaged, stagedUploads, uploadAttachments, uploadingNotice, type StagedAttachment } from "./attachment-transfer"
 import { latestBoundaryIndex, outgoingFrom, persistedId } from "./chat-model"
+import { DatePill, highlightMessage, MessageAnchor, QuoteJumpContext, ReplyPreview, SwipeToReply } from "./chat-bubble"
+import { dayDividers } from "./chat-time"
 import { ChatEventNotice } from "./chat-notice"
 import { AssistantParts, UserParts } from "./chat-parts"
 import {
@@ -58,6 +60,7 @@ import { ComposerAttachmentTiles } from "./composer-attachments"
 import { getBotDraft, restoreBotDraftFiles, setBotDraft, setBotDraftFiles, useBotDraft, useBotDraftFiles } from "./drafts"
 import { stopBot, type Bot, type MessageDto, type Outgoing, type PartDto, type QueuedDto } from "./ipc"
 import { BotModelMenu } from "./model-menu"
+import { getReplyTarget, replyTargetOf, setReplyTarget, startReply, useReplyTarget } from "./reply"
 import { botKey, botsStore } from "./store"
 import { UserMessage } from "./user-message"
 import { followTranscript, registerStickTracker, trackStickToBottom, type StickTracker } from "./stick-to-bottom"
@@ -100,9 +103,11 @@ export function useBotChat(place: PlaceId, bot: number, replying: boolean): BotC
 export function useChatActions(place: PlaceId, bot: number, decorate?: (outgoing: Outgoing) => Outgoing) {
   return {
     submit: async ({ text, files }: PromptInputMessage) => {
+      const reply = getReplyTarget(botKey(place, bot))
       const restore = () => {
         if (getBotDraft(place, bot) === "") setBotDraft(place, bot, text)
         restoreBotDraftFiles(place, bot, files)
+        if (reply !== undefined && getReplyTarget(botKey(place, bot)) === undefined) setReplyTarget(botKey(place, bot), reply)
       }
       const prepared = await prepareBotMessagePayload(text, files)
       if ("error" in prepared) {
@@ -128,7 +133,9 @@ export function useChatActions(place: PlaceId, bot: number, decorate?: (outgoing
       }
       followTranscript(botKey(place, bot))
       const plain = outgoingFrom(prepared.text, staged)
-      const outgoing = decorate === undefined ? plain : decorate(plain)
+      const quoted = reply === undefined ? plain : { ...plain, reply }
+      const outgoing = decorate === undefined ? quoted : decorate(quoted)
+      setReplyTarget(botKey(place, bot), undefined)
       try {
         if (queuesNext(place, bot)) await queueChat(place, bot, outgoing, false)
         else await sendChat(place, bot, outgoing)
@@ -174,6 +181,7 @@ type MessageEditing = {
 function MessageItem({
   place,
   bot,
+  botName,
   message,
   messageKey,
   hasLater,
@@ -182,6 +190,7 @@ function MessageItem({
 }: {
   place: PlaceId
   bot: number
+  botName: string
   message: MessageDto
   messageKey: string
   hasLater: boolean
@@ -190,35 +199,46 @@ function MessageItem({
 }) {
   const owner = { place, bot }
   if (message.kind !== undefined || message.role === "system") return <ChatEventNotice message={message} />
-  if (message.role === "user") {
-    const id = persistedId(message)
-    return (
-      <UserMessage
-        editable={editable && message.side !== true}
-        editing={id > 0 && editing.id === id}
-        hasLater={hasLater}
-        message={message}
-        offline={editing.offline}
-        owner={owner}
-        onCancel={editing.cancel}
-        onEdit={() => {
-          editing.start(id)
-        }}
-        onSave={(text) => {
-          editing.save(id, text)
-        }}
-      />
-    )
-  }
-  if (message.side === true) {
-    return (
-      <div className="flex min-w-0 flex-col gap-1" data-side-reply="">
-        <p className="px-1 text-caption-1-regular text-text-tertiary">Replied while working</p>
-        <AssistantParts live={false} messageKey={messageKey} owner={owner} parts={message.parts} />
-      </div>
-    )
-  }
-  return <AssistantParts live={false} messageKey={messageKey} owner={owner} parts={message.parts} />
+  const mine = message.role === "user"
+  const target = replyTargetOf(message, mine ? "You" : botName, mine ? undefined : bot)
+  const onReply = target === null ? undefined : () => { startReply(botKey(place, bot), target) }
+  const id = persistedId(message)
+  return (
+    <MessageAnchor id={id > 0 ? id : undefined}>
+      <SwipeToReply onReply={onReply}>
+        {mine ? (
+          <UserMessage
+            editable={editable && message.side !== true}
+            editing={id > 0 && editing.id === id}
+            hasLater={hasLater}
+            message={message}
+            offline={editing.offline}
+            owner={owner}
+            onCancel={editing.cancel}
+            onEdit={() => {
+              editing.start(id)
+            }}
+            onReply={onReply}
+            onSave={(text) => {
+              editing.save(id, text)
+            }}
+          />
+        ) : (
+          <div data-side-reply={message.side === true ? "" : undefined}>
+            <AssistantParts
+              header={message.side === true ? <p className="text-caption-1-regular text-text-tertiary">Replied while working</p> : undefined}
+              live={false}
+              messageKey={messageKey}
+              owner={owner}
+              parts={message.parts}
+              sentAtMs={message.sentAtMs}
+              onReply={onReply}
+            />
+          </div>
+        )}
+      </SwipeToReply>
+    </MessageAnchor>
+  )
 }
 
 function pendingParts(item: QueuedDto): PartDto[] {
@@ -231,7 +251,7 @@ function SideReplying({ place, bot, pending }: { place: PlaceId; bot: Bot; pendi
   return (
     <div className="flex min-w-0 flex-col gap-3" data-side-replying="">
       {pending.map((item) => (
-        <UserParts key={item.id} owner={{ place, bot: bot.id }} parts={pendingParts(item)} />
+        <UserParts key={item.id} owner={{ place, bot: bot.id }} parts={pendingParts(item)} sentAtMs={item.queuedAtMs} />
       ))}
       <AgentThinking className="px-1" label={`${bot.spec.name} is answering`} variant="stars" />
     </div>
@@ -244,7 +264,7 @@ const MESSAGE_OVERSCAN = 6
 const TRANSCRIPT_TOP_PADDING_PX = 24
 const INITIAL_VIEWPORT_PX = 800
 
-function useStickToBottom(element: HTMLDivElement | null, content: unknown, key: string) {
+export function useStickToBottom(element: HTMLDivElement | null, content: unknown, key: string) {
   const tracker = useRef<StickTracker | null>(null)
   useLayoutEffect(() => {
     if (element === null) return
@@ -265,6 +285,7 @@ function useStickToBottom(element: HTMLDivElement | null, content: unknown, key:
 function VirtualMessages({
   place,
   bot,
+  botName,
   messages,
   editing,
   trailing,
@@ -272,6 +293,7 @@ function VirtualMessages({
 }: {
   place: PlaceId
   bot: number
+  botName: string
   messages: readonly MessageDto[]
   editing: MessageEditing
   trailing: boolean
@@ -295,32 +317,48 @@ function VirtualMessages({
     overscan: MESSAGE_OVERSCAN,
     scrollMargin: TRANSCRIPT_TOP_PADDING_PX,
   })
+  const dividers = useMemo(() => dayDividers(messages), [messages])
+  const jump = useCallback(
+    (id: number) => {
+      const index = messages.findIndex((message) => persistedId(message) === id)
+      if (index < 0) return
+      virtualizer.scrollToIndex(index, { align: "center", behavior: "smooth" })
+      highlightMessage(id)
+    },
+    [messages, virtualizer],
+  )
   return (
-    <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
-      {virtualizer.getVirtualItems().map((virtual) => {
-        const message = messages[virtual.index]
-        if (message === undefined) return null
-        return (
-          <div
-            key={virtual.key}
-            ref={virtualizer.measureElement}
-            className="absolute inset-x-0 top-0"
-            data-index={virtual.index}
-            style={{ transform: `translateY(${String(virtual.start - TRANSCRIPT_TOP_PADDING_PX)}px)` }}
-          >
-            <MessageItem
-              bot={bot}
-              editable={virtual.index > boundary}
-              editing={editing}
-              hasLater={trailing || virtual.index < messages.length - 1}
-              message={message}
-              messageKey={String(virtual.key)}
-              place={place}
-            />
-          </div>
-        )
-      })}
-    </div>
+    <QuoteJumpContext value={jump}>
+      <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+        {virtualizer.getVirtualItems().map((virtual) => {
+          const message = messages[virtual.index]
+          if (message === undefined) return null
+          return (
+            <div
+              key={virtual.key}
+              ref={virtualizer.measureElement}
+              className="absolute inset-x-0 top-0"
+              data-index={virtual.index}
+              style={{ transform: `translateY(${String(virtual.start - TRANSCRIPT_TOP_PADDING_PX)}px)` }}
+            >
+              <div className="flex flex-col gap-6">
+                {dividers.has(virtual.index) ? <DatePill sentAtMs={message.sentAtMs} /> : null}
+                <MessageItem
+                  bot={bot}
+                  botName={botName}
+                  editable={virtual.index > boundary}
+                  editing={editing}
+                  hasLater={trailing || virtual.index < messages.length - 1}
+                  message={message}
+                  messageKey={String(virtual.key)}
+                  place={place}
+                />
+              </div>
+            </div>
+          )
+        })}
+      </div>
+    </QuoteJumpContext>
   )
 }
 
@@ -367,6 +405,7 @@ export function ChatTranscript({ place, bot, chat, offline = false }: { place: P
         {chat.messages.length === 0 ? null : (
           <VirtualMessages
             bot={bot.id}
+            botName={bot.spec.name}
             editing={editing}
             messages={chat.messages}
             place={place}
@@ -470,9 +509,20 @@ export function DesktopComposer({ place, bot, chat }: { place: PlaceId; bot: Bot
   const { submit, stop, setDraft, setFiles, unqueue, steerQueued } = useChatActions(place, bot.id)
   const busy = isChatBusy(chat)
   const mentions = useAgentSuggestions(place, bot.id)
+  const reply = useReplyTarget(botKey(place, bot.id))
   return (
     <div className="mx-auto w-full max-w-3xl shrink-0 px-4 pt-1 pb-4" data-chat-composer="">
       <VoiceModeBar agent={bot.spec.name} bot={bot.id} className="mb-2" place={place} />
+      {reply === undefined ? null : (
+        <ReplyPreview
+          className="mb-2"
+          place={place}
+          target={reply}
+          onCancel={() => {
+            setReplyTarget(botKey(place, bot.id), undefined)
+          }}
+        />
+      )}
       <QueuedMessages className="mb-2" queue={chat.queue} replying={busy} onRemove={unqueue} onSteer={steerQueued} />
       <PromptInput
         allowSubmitWhileBusy

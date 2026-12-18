@@ -730,7 +730,7 @@ describe("MobileBotView header actions menu", () => {
 
       expect(harness.container.querySelectorAll('[aria-label="Copy message"]')).toHaveLength(1)
       expect(harness.container.querySelectorAll('[aria-label="Edit message"]')).toHaveLength(1)
-      expect(harness.container.querySelectorAll("[data-message-actions]")).toHaveLength(1)
+      expect(harness.container.querySelectorAll("[data-message-actions]")).toHaveLength(2)
 
       act(() => {
         harness.container.querySelector('[aria-label="Edit message"]')?.click()

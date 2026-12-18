@@ -106,6 +106,7 @@ fn hold(daemon: &Daemon, bot: BotId) -> tokio::task::JoinHandle<()> {
                 images: Vec::new(),
                 videos: Vec::new(),
                 files: Vec::new(),
+                reply_to: None,
             })
             .await
             .unwrap();
@@ -125,6 +126,7 @@ fn queue(bot: BotId, text: &str) -> BotsRequest {
         images: Vec::new(),
         videos: Vec::new(),
         files: Vec::new(),
+        reply_to: None,
     }
 }
 
@@ -347,6 +349,7 @@ async fn a_message_with_attachments_is_always_queued_even_when_it_reads_as_a_que
                 data: b"notes".to_vec(),
                 upload: None,
             }],
+            reply_to: None,
         })
         .await;
     until(&mut events, queued).await;
@@ -524,6 +527,7 @@ async fn stop_steer_clear_and_delete_drop_the_side_session_without_losing_or_ans
                 images: Vec::new(),
                 videos: Vec::new(),
                 files: Vec::new(),
+                reply_to: None,
             },
             "clear" => BotsRequest::Clear(bot),
             _ => BotsRequest::Delete(bot),

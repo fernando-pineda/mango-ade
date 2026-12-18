@@ -1,10 +1,10 @@
-import { createElement, useSyncExternalStore, type CSSProperties, type ReactNode } from "react"
+import { createElement, useEffect, useMemo, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react"
 
 import { cx } from "@/utils/cx"
 
 import { symbolIcon } from "./icons"
 import { isObject, layoutFor, WIDGET_DIMENSIONS, type Json, type JsonObject, type WidgetSize } from "./schema"
-import { display, lookup, numberOf, render, resolve, series, statePath, truthy, visible, type Scope } from "./template"
+import { display, lookup, nowScope, numberOf, render, resolve, rollSpec, series, statePath, truthy, usesClock, visible, type Scope } from "./template"
 
 const NAMED: Record<string, string> = {
   white: "#FFFFFF",
@@ -165,6 +165,25 @@ function childStyle(node: JsonObject, axis: Axis): CSSProperties {
 
 function useNow(): number {
   return useSyncExternalStore(subscribeClock, Date.now, Date.now)
+}
+
+const MINUTE_MS = 60_000
+
+function useMinuteClock(enabled: boolean): number {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    if (!enabled) return
+    let timer: ReturnType<typeof setTimeout>
+    const tick = () => {
+      setNow(Date.now())
+      timer = setTimeout(tick, MINUTE_MS - (Date.now() % MINUTE_MS))
+    }
+    tick()
+    return () => {
+      clearTimeout(timer)
+    }
+  }, [enabled])
+  return now
 }
 
 function subscribeClock(listener: () => void): () => void {
@@ -594,9 +613,11 @@ export type WidgetRendererProps = {
   className?: string
 }
 
-export function WidgetRenderer({ spec, size, onAction, className }: WidgetRendererProps) {
+export function WidgetRenderer({ spec: stored, size, onAction, className }: WidgetRendererProps) {
+  const now = useMinuteClock(useMemo(() => usesClock(stored), [stored]))
+  const spec = rollSpec(stored, now)
   const theme = themeOf(spec)
-  const scope: Scope = { state: spec.state ?? {}, data: spec.data ?? {} }
+  const scope: Scope = { state: spec.state ?? {}, data: spec.data ?? {}, now: nowScope(now, spec.timezone) }
   const layout = layoutFor(spec, size)
   const { width, height } = WIDGET_DIMENSIONS[size]
   const root = isObject(layout) ? greed(layout) : { x: false, y: false }

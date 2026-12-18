@@ -21,7 +21,19 @@ const specSchema = v.object({
 
 const botSchema = v.object({ id: v.number(), spec: specSchema })
 
-const listedSchema = v.object({ bot: botSchema, replying: v.boolean() })
+const listedSchema = v.object({ bot: botSchema, replying: v.boolean(), folder: v.optional(v.nullable(v.number())) })
+
+const folderSchema = v.object({ id: v.number(), name: v.string() })
+
+const groupMemberSchema = v.object({ bot: v.number(), reply_without_mention: v.boolean() })
+
+const groupSpecSchema = v.object({ name: v.string(), members: v.array(groupMemberSchema) })
+
+const groupSchema = v.object({ id: v.number(), spec: groupSpecSchema, folder: v.nullable(v.number()) })
+
+const listedGroupSchema = v.object({ group: groupSchema, replying: v.array(v.number()) })
+
+const organizationSchema = v.object({ folders: v.array(folderSchema), groups: v.array(listedGroupSchema) })
 
 const aggregatedBotSchema = v.object({
   place: placeIdSchema,
@@ -259,6 +271,7 @@ const partSchema = v.variant("type", [
   }),
   v.object({ type: v.literal("ui"), component: uiComponentSchema }),
   v.object({ type: v.literal("generation"), generation: generationSchema }),
+  v.object({ type: v.literal("reply"), messageId: v.number(), author: v.string(), bot: v.optional(v.number()), excerpt: v.string() }),
 ])
 
 const messageSchema = v.object({
@@ -270,7 +283,8 @@ const messageSchema = v.object({
   peer: v.optional(
     v.object({ place: v.string(), botId: v.number(), name: v.string(), avatar: v.nullable(avatarSchema) }),
   ),
-  kind: v.optional(v.picklist(["agent-report", "compaction", "clear", "scheduled-task", "bot-message"])),
+  member: v.optional(v.object({ botId: v.number(), name: v.string(), avatar: v.nullable(avatarSchema) })),
+  kind: v.optional(v.picklist(["agent-report", "compaction", "clear", "scheduled-task", "bot-message", "notice"])),
   side: v.optional(v.boolean()),
 })
 
@@ -282,6 +296,8 @@ const historySchema = v.object({
   queue: v.array(queuedSchema),
   side: v.array(queuedSchema),
 })
+
+const groupHistorySchema = v.object({ messages: v.array(messageSchema), replying: v.array(v.number()) })
 
 const settingsSchema = v.object({ generativeUiEnabled: v.boolean() })
 
@@ -318,12 +334,24 @@ const liveSchema = v.variant("type", [
   v.object({ type: v.literal("generation"), place: placeIdSchema, bot: v.number(), generation: generationSchema }),
   v.object({ type: v.literal("generation-removed"), place: placeIdSchema, bot: v.number(), id: v.number() }),
   v.object({ type: v.literal("side"), place: placeIdSchema, bot: v.number(), pending: v.array(queuedSchema) }),
+  v.object({ type: v.literal("notified"), place: placeIdSchema, bot: v.number(), outcome: v.picklist(["finished", "failed"]), detail: v.nullable(v.string()) }),
+  v.object({ type: v.literal("organization"), place: placeIdSchema }),
+  v.object({ type: v.literal("group-message"), place: placeIdSchema, group: v.number(), message: messageSchema }),
+  v.object({ type: v.literal("group-turn"), place: placeIdSchema, group: v.number(), bot: v.number(), replying: v.boolean() }),
+  v.object({ type: v.literal("group-cleared"), place: placeIdSchema, group: v.number() }),
 ])
 
 export type Avatar = v.InferOutput<typeof avatarSchema>
 export type BotSpec = v.InferOutput<typeof specSchema>
 export type Bot = v.InferOutput<typeof botSchema>
 export type ListedBot = v.InferOutput<typeof listedSchema>
+export type Folder = v.InferOutput<typeof folderSchema>
+export type GroupMember = v.InferOutput<typeof groupMemberSchema>
+export type GroupSpec = v.InferOutput<typeof groupSpecSchema>
+export type Group = v.InferOutput<typeof groupSchema>
+export type ListedGroup = v.InferOutput<typeof listedGroupSchema>
+export type Organization = v.InferOutput<typeof organizationSchema>
+export type GroupHistoryDto = v.InferOutput<typeof groupHistorySchema>
 export type AggregatedBot = v.InferOutput<typeof aggregatedBotSchema>
 export type PeerBot = v.InferOutput<typeof peerBotSchema>
 export type Provider = v.InferOutput<typeof providerSchema>
@@ -350,7 +378,8 @@ export type CustomComponent = v.InferOutput<typeof customComponentSchema>
 export type BotReport = v.InferOutput<typeof reportSchema>
 export type BotLiveEvent = v.InferOutput<typeof liveSchema>
 export type MediaInput = { mimeType: string; name?: string } & ({ dataBase64: string } | { upload: string; size: number })
-export type Outgoing = { text: string; images: MediaInput[]; videos: MediaInput[]; files: MediaInput[] }
+export type ReplyTarget = { messageId: number; author: string; bot?: number; excerpt: string }
+export type Outgoing = { text: string; images: MediaInput[]; videos: MediaInput[]; files: MediaInput[]; reply?: ReplyTarget }
 
 export async function listBots(place: PlaceId): Promise<ListedBot[]> {
   return v.parse(v.array(listedSchema), await invoke("bots", { place }))
@@ -396,6 +425,58 @@ export async function deleteBot(place: PlaceId, bot: number): Promise<void> {
   await invoke("delete_bot", { place, bot })
 }
 
+export async function botOrganization(place: PlaceId): Promise<Organization> {
+  return v.parse(organizationSchema, await invoke("bot_organization", { place }))
+}
+
+export async function createBotFolder(place: PlaceId, name: string): Promise<Folder> {
+  return v.parse(folderSchema, await invoke("create_bot_folder", { place, name }))
+}
+
+export async function renameBotFolder(place: PlaceId, folder: number, name: string): Promise<Folder> {
+  return v.parse(folderSchema, await invoke("rename_bot_folder", { place, folder, name }))
+}
+
+export async function deleteBotFolder(place: PlaceId, folder: number): Promise<void> {
+  await invoke("delete_bot_folder", { place, folder })
+}
+
+export async function moveBotToFolder(place: PlaceId, bot: number, folder: number | null): Promise<void> {
+  await invoke("move_bot", { place, bot, folder })
+}
+
+export async function saveBotGroup(place: PlaceId, group: number | null, spec: GroupSpec): Promise<Group> {
+  return v.parse(groupSchema, await invoke("save_bot_group", { place, group, spec }))
+}
+
+export async function deleteBotGroup(place: PlaceId, group: number): Promise<void> {
+  await invoke("delete_bot_group", { place, group })
+}
+
+export async function moveBotGroupToFolder(place: PlaceId, group: number, folder: number | null): Promise<void> {
+  await invoke("move_bot_group", { place, group, folder })
+}
+
+export async function botGroupHistory(place: PlaceId, group: number): Promise<GroupHistoryDto> {
+  return v.parse(groupHistorySchema, await invoke("bot_group_history", { place, group }))
+}
+
+export async function sendToBotGroup(place: PlaceId, group: number, text: string, replyTo?: number): Promise<void> {
+  await invoke("send_to_bot_group", { place, group, text, replyTo })
+}
+
+export async function subscribeBotGroup(place: PlaceId, group: number, bot: number, onChunk: (chunk: ChunkDto) => void): Promise<boolean> {
+  return v.parse(v.boolean(), await invoke("subscribe_bot_group", { place, group, bot, chunks: chunkChannel(onChunk) }))
+}
+
+export async function stopBotGroup(place: PlaceId, group: number): Promise<void> {
+  await invoke("stop_bot_group", { place, group })
+}
+
+export async function clearBotGroup(place: PlaceId, group: number): Promise<void> {
+  await invoke("clear_bot_group", { place, group })
+}
+
 export async function botHistory(place: PlaceId, bot: number): Promise<HistoryDto> {
   return v.parse(historySchema, await invoke("bot_history", { place, bot }))
 }
@@ -413,7 +494,7 @@ export async function sendToBot(
   outgoing: Outgoing,
   onChunk: (chunk: ChunkDto) => void,
 ): Promise<void> {
-  await invoke("send_to_bot", { place, bot, ...outgoing, chunks: chunkChannel(onChunk) })
+  await invoke("send_to_bot", { place, bot, ...outgoing, replyTo: outgoing.reply?.messageId, chunks: chunkChannel(onChunk) })
 }
 
 export async function editBotMessage(
@@ -427,7 +508,7 @@ export async function editBotMessage(
 }
 
 export async function queueBotMessage(place: PlaceId, bot: number, outgoing: Outgoing, steer: boolean): Promise<void> {
-  await invoke("queue_bot_message", { place, bot, ...outgoing, steer })
+  await invoke("queue_bot_message", { place, bot, ...outgoing, replyTo: outgoing.reply?.messageId, steer })
 }
 
 export async function unqueueBotMessage(place: PlaceId, bot: number, id: number): Promise<void> {

@@ -147,4 +147,9 @@ describe("workspaceSelectedKey", () => {
       }),
     ).toBe("host:2")
   })
+
+  it("hides the attach button when the chat takes text only", () => {
+    expect(renderToStaticMarkup(<MobileComposer placeholder="Ask Ops Assistant" onSubmit={() => {}} />)).toContain("data-prompt-attach")
+    expect(renderToStaticMarkup(<MobileComposer attachments={false} placeholder="Message Launch" onSubmit={() => {}} />)).not.toContain("data-prompt-attach")
+  })
 })
