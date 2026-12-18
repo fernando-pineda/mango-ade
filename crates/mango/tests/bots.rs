@@ -12,8 +12,8 @@ use mango_protocol::MAX_FRAME_LENGTH;
 use mango_protocol::apps::{Apps, AppsRequest, AppsResponse};
 use mango_protocol::bots::{
     Action, AttachmentKind, Avatar, BotEvent, BotId, BotSpec, Bots, BotsError, BotsRequest,
-    BotsResponse, Login, MAX_TRANSFER_CHUNK_BYTES, Outcome, Part, Provider, ProviderStatus, Role,
-    Schedule, SessionOptions, Tone, UiComponent,
+    BotsResponse, GroupMember, GroupSpec, Login, MAX_TRANSFER_CHUNK_BYTES, Outcome, Part, Provider,
+    ProviderStatus, Role, Schedule, SessionOptions, Tone, UiComponent,
 };
 use mango_protocol::session::{Session, SessionId, SessionKey, SessionRequest, SessionResponse};
 use mango_protocol::widgets::{WidgetSize, Widgets, WidgetsRequest, WidgetsResponse};
@@ -4354,6 +4354,100 @@ async fn a_new_agent_session_leaves_auto_mode_with_the_exact_rpc_for_its_provide
     assert_eq!(sent("open-root"), [mode("default")]);
     assert!(sent("open-none").is_empty());
     assert_eq!(sent("open-rejected"), [config("bypassPermissions")]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_session_sends_the_system_prompt_only_in_session_new() {
+    let helper_dir =
+        std::env::temp_dir().join(format!("mango-group-prompt-{}", std::process::id()));
+    let _cleanup = TempDirGuard(helper_dir.clone());
+    std::fs::create_dir_all(&helper_dir).unwrap();
+    let script = write_prompt_capture_acp_agent(&helper_dir, "acp_sys.py", true);
+    let log = helper_dir.join("group.jsonl");
+    let host = Host::with_providers(&format!(
+        "[[provider]]\nid = \"capture-sys\"\nlabel = \"Capture Sys\"\ncommand = \"{}\"\nrestricted = true\n\n[provider.env]\nPROMPT_CAPTURE_LOG = \"{}\"\n",
+        script.display(),
+        log.display(),
+    ));
+    let BotsResponse::Bot(bot) = host
+        .request(BotsRequest::Create(BotSpec {
+            name: "GroupBot".to_owned(),
+            avatar: Avatar {
+                shape: "mug".to_owned(),
+                color: "#ff6a1a".to_owned(),
+                eyes: None,
+            },
+            provider: "capture-sys".to_owned(),
+            model: None,
+            effort: None,
+            soul: String::new(),
+            instructions: String::new(),
+            workspace: None,
+            extra_args: String::new(),
+        }))
+        .await
+    else {
+        panic!("expected Bot");
+    };
+    let BotsResponse::Group(group) = host
+        .request(BotsRequest::CreateGroup(GroupSpec {
+            name: "Crew".to_owned(),
+            members: vec![GroupMember {
+                bot: bot.id,
+                reply_without_mention: true,
+            }],
+        }))
+        .await
+    else {
+        panic!("expected Group");
+    };
+    assert_eq!(
+        host.request(BotsRequest::SendGroup {
+            group: group.id,
+            text: "hello crew".to_owned(),
+            reply_to: None,
+        })
+        .await,
+        BotsResponse::Accepted
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let captured = loop {
+        let captured = if log.exists() {
+            read_captured_events(&log)
+        } else {
+            Vec::new()
+        };
+        if captured
+            .iter()
+            .any(|entry| entry["method"] == "session/prompt")
+        {
+            break captured;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no group prompt: {captured:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let system = captured
+        .iter()
+        .find(|entry| entry["method"] == "session/new")
+        .unwrap()["systemPrompt"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(system.contains("Base rules (always apply"), "{system}");
+    let prompt = captured
+        .iter()
+        .find(|entry| entry["method"] == "session/prompt")
+        .unwrap()["text"]
+        .as_str()
+        .unwrap();
+    assert!(prompt.contains("hello crew"), "{prompt}");
+    assert!(
+        !prompt.contains("Base rules (always apply"),
+        "the system prompt must not be sent twice: {prompt}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
