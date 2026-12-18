@@ -13,7 +13,7 @@ use mango_protocol::apps::{Apps, AppsRequest, AppsResponse};
 use mango_protocol::bots::{
     Action, AttachmentKind, Avatar, BotEvent, BotId, BotSpec, Bots, BotsError, BotsRequest,
     BotsResponse, Login, MAX_TRANSFER_CHUNK_BYTES, Outcome, Part, Provider, ProviderStatus, Role,
-    Schedule, SessionOptions, Tone, UiComponent, WorkTaskPriority, WorkTaskStatus,
+    Schedule, SessionOptions, Tone, UiComponent,
 };
 use mango_protocol::session::{Session, SessionId, SessionKey, SessionRequest, SessionResponse};
 use mango_protocol::widgets::{WidgetSize, Widgets, WidgetsRequest, WidgetsResponse};
@@ -1158,7 +1158,7 @@ async fn bot_tools_are_a_closed_set_and_act_only_on_own_reporting_workers() {
     let bot = create(&host).await;
     assert_eq!(
         said(&host.turn(bot, "list-tools").await),
-        "agents,create_agent,prompt_agent,read_agent,wait_agent,close_agent,rename_agent,agent_prompt,send_keys,render_ui,ui_component_list,ui_component_get,ui_component_save,ui_component_delete,publish_image,remember,forget,browser_open,browser_snapshot,browser_act,browser_flow,browser_fetch,browser_network,browser_page_tools,screenshot,web_search,web_fetch,computer,bots,message_bot,knowledge_for,knowledge_search,knowledge_get,knowledge_save,schedule_list,schedule_create,schedule_update,schedule_delete,schedule_run,task_list,task_create,task_update,task_delete,app_list,app_get,app_create,app_update,app_backend_call,app_backend_restart,app_delete,widget_list,widget_get,widget_create,widget_update,widget_set_data,widget_delete,design_list_journeys,design_get_journey,design_create_journey,design_update_journey,design_delete_journey,design_list_comments,design_reply_comment,design_resolve_comment"
+        "agents,create_agent,prompt_agent,read_agent,wait_agent,close_agent,rename_agent,agent_prompt,send_keys,render_ui,ui_component_list,ui_component_get,ui_component_save,ui_component_delete,publish_image,remember,forget,browser_open,browser_snapshot,browser_act,browser_flow,browser_fetch,browser_network,browser_page_tools,screenshot,web_search,web_fetch,computer,bots,message_bot,knowledge_for,knowledge_search,knowledge_get,knowledge_save,schedule_list,schedule_create,schedule_update,schedule_delete,schedule_run,app_list,app_get,app_create,app_update,app_backend_call,app_backend_restart,app_delete,widget_list,widget_get,widget_create,widget_update,widget_set_data,widget_delete,design_list_journeys,design_get_journey,design_create_journey,design_update_journey,design_delete_journey,design_list_comments,design_reply_comment,design_resolve_comment"
     );
 
     let agent = host.reporting_worker(bot).await;
@@ -5838,46 +5838,6 @@ async fn mid_run_question_menu_marks_session_waiting_wakes_the_bot_and_takes_key
     assert_eq!(report["answered"], "question", "{report}");
     assert_eq!(report["prompt"], serde_json::Value::Null, "{report}");
     host.wait_for_text(agent.id, "CHOSE_2");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_bot_tracks_its_work_on_the_tasks_board_through_mcp() {
-    let host = Host::start();
-    let bot = create(&host).await;
-    let created = host
-        .turn(
-            bot,
-            "tool task_create {\"title\":\"Ship the board\",\"priority\":\"high\"}",
-        )
-        .await;
-    assert!(said(&created).contains("Ship the board"), "{created:?}");
-    let BotsResponse::WorkTasks(tasks) = host.request(BotsRequest::ListWorkTasks).await else {
-        panic!("expected WorkTasks");
-    };
-    assert_eq!(tasks.len(), 1);
-    assert_eq!(tasks[0].spec.bot, Some(bot));
-    assert_eq!(tasks[0].spec.priority, WorkTaskPriority::High);
-
-    let moved = host.turn(
-            bot,
-            &format!(
-                "tool task_update {{\"id\":{},\"status\":\"in_progress\",\"worker_session_id\":null}}",
-                tasks[0].id
-            ),
-        )
-        .await;
-    assert!(said(&moved).contains("in_progress"), "{moved:?}");
-    let BotsResponse::WorkTasks(tasks) = host.request(BotsRequest::ListWorkTasks).await else {
-        panic!("expected WorkTasks");
-    };
-    assert_eq!(tasks[0].spec.status, WorkTaskStatus::InProgress);
-    let refused = host
-        .turn(
-            bot,
-            "tool task_update {\"id\":1,\"worker_session_id\":424242}",
-        )
-        .await;
-    assert!(failed_tool(&refused).is_some(), "{refused:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -21,8 +21,7 @@ import { AgentsSidebar } from "@/sidebar/agents-sidebar"
 import { closeSettings, viewStore, workspaceViewStore } from "@/state/view"
 import { ShownTab, useShownTab } from "@/tabs/shown-tab"
 import { AgentTabStrip } from "@/tabs/tab-strip"
-import { TaskDialog } from "@/tasks/task-dialog"
-import { TasksView } from "@/tasks/tasks-view"
+import { ScheduledView } from "@/tasks/scheduled-view"
 import { TerminalArea } from "@/terminal/terminal-area"
 import { TimelineDialog } from "@/timeline/timeline-dialog"
 import { VaultScreen } from "@/vault/vault-screen"
@@ -69,7 +68,7 @@ function DesktopApp() {
               <BotView />
             </Suspense>
           ) : null}
-          {view === "tasks" ? <TasksView /> : null}
+          {view === "scheduled" ? <ScheduledView /> : null}
           {view === "apps" ? (
             <Suspense fallback={null}>
               <AppsView />
@@ -104,7 +103,6 @@ function DesktopApp() {
       />
       <CloseDialog />
       <BotDialogs />
-      <TaskDialog />
       <QuickReplyDialog />
       <TimelineDialog />
     </div>

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 
 use super::session::{SessionId, SessionInfo};
 use super::widgets::WidgetSize;
@@ -10,7 +10,7 @@ pub enum Bots {}
 
 impl Family for Bots {
     const ID: FamilyId = FamilyId::BOTS;
-    const VERSION: u16 = 25;
+    const VERSION: u16 = 26;
     type Request = BotsRequest;
     type Response = BotsResponse;
     type Event = BotEvent;
@@ -1072,125 +1072,6 @@ pub struct ScheduledTask {
     pub last_output: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum WorkTaskStatus {
-    Backlog,
-    InProgress,
-    Review,
-    Done,
-}
-
-impl WorkTaskStatus {
-    pub const ALL: [Self; 4] = [Self::Backlog, Self::InProgress, Self::Review, Self::Done];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Backlog => "backlog",
-            Self::InProgress => "in_progress",
-            Self::Review => "review",
-            Self::Done => "done",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|status| status.as_str() == value.trim())
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum WorkTaskPriority {
-    Low,
-    Medium,
-    High,
-}
-
-impl WorkTaskPriority {
-    pub const ALL: [Self; 3] = [Self::Low, Self::Medium, Self::High];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Low => "low",
-            Self::Medium => "medium",
-            Self::High => "high",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|priority| priority.as_str() == value.trim())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkTaskSpec {
-    pub title: String,
-    pub description: String,
-    pub status: WorkTaskStatus,
-    pub priority: WorkTaskPriority,
-    pub bot: Option<BotId>,
-    pub worker: Option<SessionId>,
-    pub worker_name: Option<String>,
-}
-
-pub fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    T::deserialize(deserializer).map(Some)
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkTaskPatch {
-    pub title: Option<String>,
-    pub description: Option<String>,
-    pub status: Option<WorkTaskStatus>,
-    pub priority: Option<WorkTaskPriority>,
-    pub bot: Option<Option<BotId>>,
-    pub worker: Option<Option<SessionId>>,
-    pub worker_name: Option<Option<String>>,
-}
-
-impl WorkTaskPatch {
-    pub fn apply(self, mut spec: WorkTaskSpec) -> WorkTaskSpec {
-        if let Some(title) = self.title {
-            spec.title = title;
-        }
-        if let Some(description) = self.description {
-            spec.description = description;
-        }
-        if let Some(status) = self.status {
-            spec.status = status;
-        }
-        if let Some(priority) = self.priority {
-            spec.priority = priority;
-        }
-        if let Some(bot) = self.bot {
-            spec.bot = bot;
-        }
-        if let Some(worker) = self.worker {
-            spec.worker = worker;
-            spec.worker_name = None;
-        }
-        if let Some(worker_name) = self.worker_name {
-            spec.worker_name = worker_name;
-        }
-        spec
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkTask {
-    pub id: u64,
-    pub spec: WorkTaskSpec,
-    pub position: i64,
-    pub created_at_ms: u64,
-    pub updated_at_ms: u64,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Outcome {
     Text(String),
@@ -1275,18 +1156,6 @@ pub enum BotsRequest {
         command: Vec<String>,
     },
     Refresh(BotId),
-    ListWorkTasks,
-    CreateWorkTask(WorkTaskSpec),
-    UpdateWorkTask {
-        task: u64,
-        patch: WorkTaskPatch,
-    },
-    MoveWorkTask {
-        task: u64,
-        status: WorkTaskStatus,
-        index: u32,
-    },
-    DeleteWorkTask(u64),
     Send {
         bot: BotId,
         text: String,
@@ -1417,8 +1286,6 @@ pub enum BotsResponse {
         name: String,
     },
     Worker(SessionInfo),
-    WorkTasks(Vec<WorkTask>),
-    WorkTask(WorkTask),
     Idle,
     Attachment {
         mime_type: String,
@@ -1692,7 +1559,7 @@ mod tests {
             ),
             (
                 postcard::to_stdvec(&BotsRequest::Gallery(BotId(1))).unwrap(),
-                47,
+                42,
             ),
             (
                 postcard::to_stdvec(&BotsRequest::DeleteGeneration {
@@ -1700,11 +1567,11 @@ mod tests {
                     id: 7,
                 })
                 .unwrap(),
-                49,
+                44,
             ),
             (
                 postcard::to_stdvec(&BotsResponse::Gallery(Vec::new())).unwrap(),
-                21,
+                19,
             ),
             (
                 postcard::to_stdvec(&BotEvent::Generation(generation.clone())).unwrap(),
@@ -1796,14 +1663,14 @@ mod tests {
             model: "m2".to_owned(),
         };
         let encoded = postcard::to_stdvec(&set_model).unwrap();
-        assert_eq!(encoded[0], 35);
+        assert_eq!(encoded[0], 30);
         assert_eq!(
             postcard::from_bytes::<BotsRequest>(&encoded).unwrap(),
             set_model
         );
         assert_eq!(
             postcard::to_stdvec(&BotsRequest::SessionOptions(BotId(1))).unwrap()[0],
-            34
+            29
         );
         let options = BotsResponse::SessionOptions(SessionOptions {
             models: vec![Model {
@@ -1820,7 +1687,7 @@ mod tests {
             effort: None,
         });
         let encoded = postcard::to_stdvec(&options).unwrap();
-        assert_eq!(encoded[0], 18);
+        assert_eq!(encoded[0], 16);
         assert_eq!(
             postcard::from_bytes::<BotsResponse>(&encoded).unwrap(),
             options
@@ -1828,75 +1695,9 @@ mod tests {
     }
 
     #[test]
-    fn work_task_requests_and_responses_are_appended_after_the_existing_ones() {
-        assert_eq!(
-            postcard::to_stdvec(&BotsRequest::Refresh(BotId(1))).unwrap()[0],
-            21
-        );
-        let spec = WorkTaskSpec {
-            title: "Ship the board".to_owned(),
-            description: "Kanban".to_owned(),
-            status: WorkTaskStatus::Review,
-            priority: WorkTaskPriority::High,
-            bot: Some(BotId(2)),
-            worker: Some(SessionId(9)),
-            worker_name: Some("builder".to_owned()),
-        };
+    fn chat_requests_events_and_ui_parts_are_appended_after_refresh() {
         let requests = [
-            (BotsRequest::ListWorkTasks, 22),
-            (BotsRequest::CreateWorkTask(spec.clone()), 23),
-            (
-                BotsRequest::UpdateWorkTask {
-                    task: 1,
-                    patch: WorkTaskPatch {
-                        title: Some("Renamed".to_owned()),
-                        worker: Some(None),
-                        ..WorkTaskPatch::default()
-                    },
-                },
-                24,
-            ),
-            (
-                BotsRequest::MoveWorkTask {
-                    task: 1,
-                    status: WorkTaskStatus::Done,
-                    index: 0,
-                },
-                25,
-            ),
-            (BotsRequest::DeleteWorkTask(1), 26),
-        ];
-        for (request, index) in requests {
-            let encoded = postcard::to_stdvec(&request).unwrap();
-            assert_eq!(encoded[0], index, "{request:?}");
-            let decoded: BotsRequest = postcard::from_bytes(&encoded).unwrap();
-            assert_eq!(decoded, request);
-        }
-        assert_eq!(
-            postcard::to_stdvec(&BotsResponse::Accepted).unwrap(),
-            vec![3]
-        );
-        let task = WorkTask {
-            id: 1,
-            spec,
-            position: 3,
-            created_at_ms: 10,
-            updated_at_ms: 20,
-        };
-        for (response, index) in [
-            (BotsResponse::WorkTasks(vec![task.clone()]), 13),
-            (BotsResponse::WorkTask(task), 14),
-        ] {
-            let encoded = postcard::to_stdvec(&response).unwrap();
-            assert_eq!(encoded[0], index);
-            let decoded: BotsResponse = postcard::from_bytes(&encoded).unwrap();
-            assert_eq!(decoded, response);
-        }
-    }
-
-    #[test]
-    fn chat_requests_events_and_ui_parts_are_appended_after_the_work_tasks() {
-        let requests = [
+            (BotsRequest::Refresh(BotId(1)), 21),
             (
                 BotsRequest::Send {
                     bot: BotId(1),
@@ -1910,24 +1711,24 @@ mod tests {
                         upload: None,
                     }],
                 },
-                27,
+                22,
             ),
-            (BotsRequest::Subscribe(BotId(1)), 28),
-            (BotsRequest::Stop(BotId(1)), 29),
-            (BotsRequest::Watch, 30),
+            (BotsRequest::Subscribe(BotId(1)), 23),
+            (BotsRequest::Stop(BotId(1)), 24),
+            (BotsRequest::Watch, 25),
             (
                 BotsRequest::Attachment {
                     bot: BotId(1),
                     id: "1-0-shot.png".to_owned(),
                 },
-                31,
+                26,
             ),
-            (BotsRequest::Settings, 32),
+            (BotsRequest::Settings, 27),
             (
                 BotsRequest::SetSettings(BotSettings {
                     generative_ui: false,
                 }),
-                33,
+                28,
             ),
         ];
         for (request, index) in requests {
@@ -1939,8 +1740,8 @@ mod tests {
             );
         }
         for (response, index) in [
-            (BotsResponse::Idle, 15),
-            (BotsResponse::Settings(BotSettings::default()), 17),
+            (BotsResponse::Idle, 13),
+            (BotsResponse::Settings(BotSettings::default()), 15),
         ] {
             let encoded = postcard::to_stdvec(&response).unwrap();
             assert_eq!(encoded[0], index);
@@ -1998,14 +1799,14 @@ mod tests {
                     videos: Vec::new(),
                     files: Vec::new(),
                 },
-                37,
+                32,
             ),
             (
                 BotsRequest::Unqueue {
                     bot: BotId(1),
                     id: 2,
                 },
-                38,
+                33,
             ),
             (
                 BotsRequest::Steer {
@@ -2015,14 +1816,14 @@ mod tests {
                     videos: Vec::new(),
                     files: Vec::new(),
                 },
-                39,
+                34,
             ),
             (
                 BotsRequest::SteerQueued {
                     bot: BotId(1),
                     id: 2,
                 },
-                40,
+                35,
             ),
         ];
         for (request, index) in requests {
@@ -2085,11 +1886,11 @@ mod tests {
             text: "fixed".to_owned(),
         };
         let encoded = postcard::to_stdvec(&edit).unwrap();
-        assert_eq!(encoded[0], 41);
+        assert_eq!(encoded[0], 36);
         assert_eq!(postcard::from_bytes::<BotsRequest>(&encoded).unwrap(), edit);
         let clear = BotsRequest::Clear(BotId(1));
         let encoded = postcard::to_stdvec(&clear).unwrap();
-        assert_eq!(encoded[0], 42);
+        assert_eq!(encoded[0], 37);
         assert_eq!(
             postcard::from_bytes::<BotsRequest>(&encoded).unwrap(),
             clear
@@ -2105,52 +1906,6 @@ mod tests {
             postcard::from_bytes::<BotsResponse>(&encoded).unwrap(),
             history
         );
-    }
-
-    #[test]
-    fn a_patch_changes_only_its_fields_and_a_new_worker_drops_the_old_name() {
-        let spec = WorkTaskSpec {
-            title: "Board".to_owned(),
-            description: "columns".to_owned(),
-            status: WorkTaskStatus::InProgress,
-            priority: WorkTaskPriority::Low,
-            bot: Some(BotId(1)),
-            worker: Some(SessionId(4)),
-            worker_name: Some("old".to_owned()),
-        };
-        let titled = WorkTaskPatch {
-            title: Some("Kanban".to_owned()),
-            ..WorkTaskPatch::default()
-        }
-        .apply(spec.clone());
-        assert_eq!(
-            titled,
-            WorkTaskSpec {
-                title: "Kanban".to_owned(),
-                ..spec.clone()
-            }
-        );
-        let unassigned = WorkTaskPatch {
-            worker: Some(None),
-            bot: Some(None),
-            ..WorkTaskPatch::default()
-        }
-        .apply(spec);
-        assert_eq!(
-            (unassigned.worker, unassigned.worker_name, unassigned.bot),
-            (None, None, None)
-        );
-    }
-
-    #[test]
-    fn work_task_status_and_priority_names_round_trip() {
-        for status in WorkTaskStatus::ALL {
-            assert_eq!(WorkTaskStatus::parse(status.as_str()), Some(status));
-        }
-        for priority in WorkTaskPriority::ALL {
-            assert_eq!(WorkTaskPriority::parse(priority.as_str()), Some(priority));
-        }
-        assert_eq!(WorkTaskStatus::parse("doing"), None);
     }
 
     #[test]
@@ -2277,24 +2032,24 @@ mod tests {
             updated_at_ms: 2,
         };
         for (request, index) in [
-            (BotsRequest::ListCustomComponents, 43),
+            (BotsRequest::ListCustomComponents, 38),
             (
                 BotsRequest::SaveCustomComponent {
                     spec,
                     base_updated_at_ms: Some(2),
                 },
-                44,
+                39,
             ),
             (
                 BotsRequest::DeleteCustomComponent("deploy-status".to_owned()),
-                45,
+                40,
             ),
             (
                 BotsRequest::SetCustomComponentEnabled {
                     slug: "deploy-status".to_owned(),
                     enabled: false,
                 },
-                46,
+                41,
             ),
         ] {
             let encoded = postcard::to_stdvec(&request).unwrap();
@@ -2305,8 +2060,8 @@ mod tests {
             );
         }
         for (response, index) in [
-            (BotsResponse::CustomComponents(vec![component.clone()]), 19),
-            (BotsResponse::CustomComponent(component), 20),
+            (BotsResponse::CustomComponents(vec![component.clone()]), 17),
+            (BotsResponse::CustomComponent(component), 18),
         ] {
             let encoded = postcard::to_stdvec(&response).unwrap();
             assert_eq!(encoded[0], index, "{response:?}");
@@ -2344,7 +2099,7 @@ mod tests {
             postcard::from_bytes::<UiComponent>(&encoded).unwrap(),
             widget
         );
-        assert_eq!(Bots::VERSION, 25);
+        assert_eq!(Bots::VERSION, 26);
     }
 
     #[test]
@@ -2432,7 +2187,7 @@ mod tests {
                     kind: AttachmentKind::Video,
                     size: 20 * 1024 * 1024,
                 },
-                50,
+                45,
             ),
             (
                 BotsRequest::UploadChunk {
@@ -2441,7 +2196,7 @@ mod tests {
                     offset: 4,
                     data: vec![1, 2],
                 },
-                51,
+                46,
             ),
             (
                 BotsRequest::AttachmentRange {
@@ -2450,14 +2205,14 @@ mod tests {
                     offset: 0,
                     length: 4,
                 },
-                52,
+                47,
             ),
             (
                 BotsRequest::DiscardUploads {
                     bot: BotId(1),
                     uploads: vec!["u1".to_owned()],
                 },
-                53,
+                48,
             ),
         ] {
             let encoded = postcard::to_stdvec(&request).unwrap();
@@ -2468,14 +2223,14 @@ mod tests {
             );
         }
         for (response, index) in [
-            (BotsResponse::Upload("u1".to_owned()), 22),
+            (BotsResponse::Upload("u1".to_owned()), 20),
             (
                 BotsResponse::AttachmentRange {
                     mime_type: "video/mp4".to_owned(),
                     size: 9,
                     data: vec![3],
                 },
-                23,
+                21,
             ),
         ] {
             let encoded = postcard::to_stdvec(&response).unwrap();
