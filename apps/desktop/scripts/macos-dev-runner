@@ -45,8 +45,16 @@ tail_pid=$!
 open -n -W --stdout "$log" --stderr "$log" "$app" --args "$@" &
 open_pid=$!
 trap 'pkill -f "^$executable" || true; kill "$tail_pid" 2>/dev/null || true' EXIT INT TERM HUP
+reopened() {
+  for _ in $(seq 1 20); do
+    pgrep -qf "^$executable" && return 0
+    sleep 0.5
+  done
+  return 1
+}
 wait "$open_pid" || true
-sleep 3
-while pgrep -qf "^$executable"; do
-  sleep 1
+while reopened; do
+  while pgrep -qf "^$executable"; do
+    sleep 1
+  done
 done
