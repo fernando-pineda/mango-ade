@@ -1,5 +1,5 @@
-import { memo, type ComponentProps, type MouseEvent } from "react"
-import ReactMarkdown, { type Components } from "react-markdown"
+import { Children, createContext, memo, useContext, type ComponentProps, type MouseEvent, type ReactNode } from "react"
+import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown"
 import remarkBreaks from "remark-breaks"
 import remarkGfm from "remark-gfm"
 
@@ -56,7 +56,23 @@ function isExternalHttpUrl(href: string | undefined): href is string {
   }
 }
 
+const MENTION_SCHEME = "agent:"
+
+export const MarkdownMentionContext = createContext<((target: string, label: string) => ReactNode) | null>(null)
+
+function urlTransform(url: string): string {
+  return url.startsWith(MENTION_SCHEME) ? url : defaultUrlTransform(url)
+}
+
 function MarkdownLink({ href, children }: ComponentProps<"a">) {
+  const mention = useContext(MarkdownMentionContext)
+  if (mention !== null && href?.startsWith(MENTION_SCHEME)) {
+    const label = Children.toArray(children)
+      .filter((child) => typeof child === "string")
+      .join("")
+      .replace(/^@/, "")
+    return mention(href.slice(MENTION_SCHEME.length), label)
+  }
   if (!isExternalHttpUrl(href)) return <span className={cx("font-medium text-text-primary", WRAP)}>{children}</span>
   const onClick = (event: MouseEvent<HTMLAnchorElement>) => {
     event.preventDefault()
@@ -114,7 +130,7 @@ const REMARK_PLUGINS = [remarkGfm, remarkBreaks]
 
 export const MarkdownBlock = memo(function MarkdownBlock({ markdown }: { markdown: string }) {
   return (
-    <ReactMarkdown components={COMPONENTS} remarkPlugins={REMARK_PLUGINS}>
+    <ReactMarkdown components={COMPONENTS} remarkPlugins={REMARK_PLUGINS} urlTransform={urlTransform}>
       {markdown}
     </ReactMarkdown>
   )

@@ -7,7 +7,7 @@ import type { PlaceId, PlaceSnapshot, Session } from "@/lib/ipc"
 import { isConnected } from "@/lib/place-status"
 import { useDocumentVisible } from "@/lib/visibility"
 import { botRollupIndicator, botRollupSection, type BotEntry } from "@/sidebar/rows"
-import { ROW_START, rowClass, TreeLines } from "@/sidebar/session-row"
+import { INDENT, ROW_START, rowClass, TreeLines } from "@/sidebar/session-row"
 import { StateIndicator } from "@/sidebar/state-indicator"
 import { placesStore } from "@/state/places"
 import { viewStore } from "@/state/view"
@@ -15,6 +15,7 @@ import { togglePinBot } from "@/state/workspace"
 
 import { BotStatusAvatar } from "./bot-avatar"
 import type { Bot } from "./ipc"
+import { moveRequestStore } from "./organization"
 import {
   BOTS_INTERVAL_MS,
   botActivityStore,
@@ -97,13 +98,13 @@ export function useBotEntries(): BotEntry[] {
 }
 
 export type BotMenuAction = {
-  id: "worker" | "pin" | "edit" | "delete"
+  id: "worker" | "pin" | "edit" | "move" | "delete"
   label: string
   run: () => void
   destructive?: boolean
 }
 
-export function botMenuActions(place: PlaceId, bot: Bot, pinned: boolean): BotMenuAction[] {
+export function botMenuActions(place: PlaceId, bot: Bot, pinned: boolean, folder: number | null = null): BotMenuAction[] {
   return [
     {
       id: "worker",
@@ -127,6 +128,13 @@ export function botMenuActions(place: PlaceId, bot: Bot, pinned: boolean): BotMe
       },
     },
     {
+      id: "move",
+      label: "Move to folder…",
+      run: () => {
+        moveRequestStore.set({ place, target: { kind: "bot", id: bot.id, name: bot.spec.name, folder } })
+      },
+    },
+    {
       id: "delete",
       label: "Delete",
       destructive: true,
@@ -141,12 +149,14 @@ export function BotContextMenu({
   place,
   bot,
   pinned,
+  folder = null,
   triggerClassName,
   children,
 }: {
   place: PlaceId
   bot: Bot
   pinned: boolean
+  folder?: number | null
   triggerClassName?: string
   children: React.ReactNode
 }) {
@@ -154,7 +164,7 @@ export function BotContextMenu({
     <ContextMenu>
       <ContextMenuTrigger className={triggerClassName}>{children}</ContextMenuTrigger>
       <ContextMenuContent>
-        {botMenuActions(place, bot, pinned).map((action) => (
+        {botMenuActions(place, bot, pinned, folder).map((action) => (
           <ContextMenuItem
             key={action.id}
             variant={action.destructive ? "destructive" : undefined}
@@ -174,6 +184,7 @@ export function BotRow({
   selected,
   entering,
   pinned = false,
+  guides = [],
   hasWorkers,
   collapsed,
   onToggleCollapse,
@@ -183,6 +194,7 @@ export function BotRow({
   selected: boolean
   entering: boolean
   pinned?: boolean
+  guides?: readonly boolean[]
   hasWorkers: boolean
   collapsed: boolean
   onToggleCollapse: () => void
@@ -191,7 +203,7 @@ export function BotRow({
   const { bot } = listed
   const rollup = botRollupSection(entry, workers)
   return (
-    <BotContextMenu bot={bot} pinned={pinned} place={place} triggerClassName="block h-full">
+    <BotContextMenu bot={bot} folder={listed.folder ?? null} pinned={pinned} place={place} triggerClassName="block h-full">
       <Collapsible
         className={rowClass(selected, entering)}
         data-bot={entry.key}
@@ -199,14 +211,14 @@ export function BotRow({
         data-bot-state={rollup}
         data-bot-unseen={unseen ? "true" : undefined}
         open={!collapsed}
-        style={{ paddingLeft: ROW_START }}
+        style={{ paddingLeft: ROW_START + guides.length * INDENT }}
         title={bot.spec.name}
         onOpenChange={onToggleCollapse}
         onClick={() => {
           showBot(place, bot.id)
         }}
       >
-        <TreeLines guides={[]} open={hasWorkers && !collapsed} />
+        <TreeLines guides={guides} open={hasWorkers && !collapsed} />
         <BotStatusAvatar avatar={bot.spec.avatar} size={AVATAR} state={avatarState} stillWhenIdle />
         <span className="min-w-0 flex-1 truncate">{bot.spec.name}</span>
         <span className="shrink-0 text-[11px] text-text-secondary">{entry.placeLabel}</span>

@@ -11,12 +11,13 @@ import { useBotDraft, useBotDraftFiles } from "@/bots/drafts"
 import { BotModelMenu } from "@/bots/model-menu"
 import { BotSidebarPanel, BotSidebarSheet, BotSidebarToggle } from "@/bots/bot-sidebar"
 import type { ListedBot, Provider } from "@/bots/ipc"
-import { botGalleryStore, botSidebarStore, botsStore, loadProviders, shownBotStore } from "@/bots/store"
+import { botGalleryStore, botSidebarStore, botsStore, loadProviders, organizationStore, shownBotStore, shownGroupStore } from "@/bots/store"
 import type { PlaceId } from "@/lib/ipc"
 import { useNetworkOnline } from "@/lib/network"
 import { placesStore } from "@/state/places"
 
 import { MobileComposer } from "./mobile-composer"
+import { MobileGroupPane } from "./mobile-group-view"
 import { MobileHeader, MobileOfflineBanner } from "./mobile-header"
 import { offlineBannerMessage, remotePlaces } from "./mobile-places"
 import { useReconnectablePlaces } from "./mobile-reconnect"
@@ -161,9 +162,13 @@ export function MobileBotView({
   const online = useNetworkOnline()
   const places = placesStore.use((state) => state.places)
   const shown = shownBotStore.use((current) => current)
+  const shownGroup = shownGroupStore.use((current) => current)
+  const listedGroup = organizationStore.use((current) =>
+    shownGroup === null ? undefined : current.get(shownGroup.place)?.groups.find((listed) => listed.group.id === shownGroup.group),
+  )
   const byPlace = botsStore.use((current) => current)
   const remotes = remotePlaces(places)
-  const shownPlace = shown?.place
+  const shownPlace = listedGroup === undefined ? shown?.place : shownGroup?.place
   const placeSnapshot = places.find((snapshot) => snapshot.place === shownPlace)
   const bannerTarget = shownPlace === undefined ? remotes : placeSnapshot
   const offlineMessage = offlineBannerMessage(online, bannerTarget)
@@ -179,6 +184,20 @@ export function MobileBotView({
       void loadProviders(shownPlace)
     }
   }, [offline, activeListedBot, providers, shownPlace])
+
+  if (shownGroup !== null && listedGroup !== undefined) {
+    return (
+      <MobileGroupPane
+        key={`${shownGroup.place}-group-${String(shownGroup.group)}`}
+        listed={listedGroup}
+        offline={offline}
+        offlineMessage={offlineMessage}
+        place={shownGroup.place}
+        reconnect={reconnect}
+        onOpenDrawer={onOpenDrawer}
+      />
+    )
+  }
 
   if (shown === null || activeListedBot === null) {
     return (

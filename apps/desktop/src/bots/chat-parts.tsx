@@ -1,10 +1,11 @@
 import { RiFileTextLine, RiPlayLine } from "@remixicon/react"
-import { lazy, Suspense, useState, type ReactNode } from "react"
+import { lazy, Suspense, useCallback, useState, type ReactNode } from "react"
 
 import { StreamedText } from "@/components/application/agent-chat/agent-chat-message"
+import { MarkdownMentionContext } from "@/components/application/agent-chat/markdown-block"
 import { formatAttachmentSize } from "@/components/ai-elements/prompt-attachments"
 
-import { MentionText } from "./agent-mention-input"
+import { MentionChip, MentionText } from "./agent-mention-input"
 import { AUTO_LOAD_BYTES } from "./attachment-transfer"
 import { useMediaUrl } from "./attachment-url"
 import { GenerativeUiFallback } from "./generative-ui-fallback"
@@ -96,7 +97,9 @@ function stackKey(owner: Owner, messageKey: string, group: Extract<PartGroup, { 
 }
 
 export function AssistantParts({ owner, parts, live, messageKey }: { owner: Owner; parts: readonly PartDto[]; live: boolean; messageKey: string }) {
+  const mention = useCallback((target: string, label: string) => <MentionChip mention={{ label, target }} place={owner.place} />, [owner.place])
   return (
+    <MarkdownMentionContext value={mention}>
     <div className="flex max-w-full min-w-0 flex-col gap-3 overflow-x-hidden px-1" data-message="assistant">
       {groupParts(parts).map((group) =>
         group.type === "stack" ? (
@@ -112,6 +115,7 @@ export function AssistantParts({ owner, parts, live, messageKey }: { owner: Owne
         ),
       )}
     </div>
+    </MarkdownMentionContext>
   )
 }
 

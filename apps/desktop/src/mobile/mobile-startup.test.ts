@@ -5,6 +5,7 @@ vi.mock("@/bots/ipc", () => ({
   checkBotProviders: vi.fn(),
   deleteBot: vi.fn(),
   listBots: vi.fn(),
+  botOrganization: vi.fn(() => Promise.resolve({ folders: [], groups: [] })),
   setBotProviderEnabled: vi.fn(),
 }))
 

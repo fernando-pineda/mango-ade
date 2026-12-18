@@ -243,7 +243,7 @@ const MESSAGE_OVERSCAN = 6
 const TRANSCRIPT_TOP_PADDING_PX = 24
 const INITIAL_VIEWPORT_PX = 800
 
-function useStickToBottom(element: HTMLDivElement | null, content: unknown, key: string) {
+export function useStickToBottom(element: HTMLDivElement | null, content: unknown, key: string) {
   const tracker = useRef<StickTracker | null>(null)
   useLayoutEffect(() => {
     if (element === null) return

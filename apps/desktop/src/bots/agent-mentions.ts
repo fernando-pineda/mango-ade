@@ -70,6 +70,13 @@ export function agentSuggestions(peers: readonly PeerBot[], self: number): Agent
     }))
 }
 
+export function groupSuggestions(peers: readonly PeerBot[], members: readonly number[]): AgentSuggestion[] {
+  return members.flatMap((bot) => {
+    const peer = peers.find((candidate) => candidate.local && candidate.bot === bot)
+    return peer === undefined ? [] : [{ id: mentionTarget(peer.place, peer.bot), label: peer.name, avatar: peer.avatar }]
+  })
+}
+
 export function mentionAvatar(peers: readonly PeerBot[] | undefined, target: string): Avatar | null {
   const wanted = target.toLowerCase()
   return peers?.find((peer) => mentionTarget(peer.place, peer.bot).toLowerCase() === wanted)?.avatar ?? null

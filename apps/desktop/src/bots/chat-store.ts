@@ -35,6 +35,7 @@ import {
   type PartDto,
   type QueuedDto,
 } from "./ipc"
+import { receiveGroupCleared, receiveGroupMessage, receiveGroupTurn } from "./group-chat-store"
 import { botKey, botsStore, markBotReplying, recordBotActivity, refreshBots } from "./store"
 
 export type ChatStatus = "loading" | "idle" | "sending" | "streaming"
@@ -355,6 +356,20 @@ export function applyGenerationRemoved(place: PlaceId, bot: number, id: number):
 }
 
 function receiveLive(event: BotLiveEvent): void {
+  switch (event.type) {
+    case "organization":
+      void refreshBots(event.place)
+      return
+    case "group-message":
+      receiveGroupMessage(event.place, event.group, event.message)
+      return
+    case "group-turn":
+      receiveGroupTurn(event.place, event.group, event.bot, event.replying)
+      return
+    case "group-cleared":
+      receiveGroupCleared(event.place, event.group)
+      return
+  }
   const key = botKey(event.place, event.bot)
   if (event.type === "turn") {
     receiveTurn(event.place, event.bot, event.replying)

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import { toText } from "@/components/base/token-input/token-input"
 
-import { agentMentionCodec, agentSuggestions, hasMentions, mentionAvatar, mentionLabels, mentionTarget, parseMentions } from "./agent-mentions"
+import { agentMentionCodec, agentSuggestions, groupSuggestions, hasMentions, mentionAvatar, mentionLabels, mentionTarget, parseMentions } from "./agent-mentions"
 import type { PeerBot } from "./ipc"
 
 function peer(place: string, bot: number, name: string, local: boolean, color = "#22c55e"): PeerBot {
@@ -61,5 +61,16 @@ describe("agent suggestions", () => {
     expect(mentionAvatar(peers, "MacBook:2")).toEqual({ shape: "star", color: "#f97316" })
     expect(mentionAvatar(peers, "macbook:9")).toBeNull()
     expect(mentionAvatar(undefined, "macbook:2")).toBeNull()
+  })
+})
+
+describe("group mention suggestions", () => {
+  it("offers only the group's members on this machine, in member order", () => {
+    const peers = [peer("studio", 1, "Ada", true), peer("studio", 2, "Bob", true), peer("studio", 3, "Cy", true), peer("laptop", 2, "Bob", false)]
+    expect(groupSuggestions(peers, [3, 1]).map((item) => [item.id, item.label])).toEqual([
+      ["studio:3", "Cy"],
+      ["studio:1", "Ada"],
+    ])
+    expect(groupSuggestions(peers, [9])).toEqual([])
   })
 })

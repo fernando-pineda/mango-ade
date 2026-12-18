@@ -19,6 +19,7 @@ import {
   AGENT_MENTION_TYPE,
   agentMentionCodec,
   agentSuggestions,
+  groupSuggestions,
   mentionAvatar,
   parseMentions,
   type AgentMention,
@@ -45,12 +46,22 @@ function loadPeerAgents(place: PlaceId): Promise<void> {
   return pending
 }
 
-export function useAgentSuggestions(place: PlaceId, bot: number): AgentSuggestion[] | null {
+function usePeerAgents(place: PlaceId): readonly PeerBot[] | undefined {
   const peers = peerAgentsStore.use((current) => current.get(place))
   useEffect(() => {
     loadPeerAgents(place).catch(report)
   }, [place])
+  return peers
+}
+
+export function useAgentSuggestions(place: PlaceId, bot: number): AgentSuggestion[] | null {
+  const peers = usePeerAgents(place)
   return useMemo(() => (peers === undefined ? null : agentSuggestions(peers, bot)), [peers, bot])
+}
+
+export function useGroupSuggestions(place: PlaceId, members: readonly number[]): AgentSuggestion[] | null {
+  const peers = usePeerAgents(place)
+  return useMemo(() => (peers === undefined ? null : groupSuggestions(peers, members)), [peers, members])
 }
 
 function MentionAvatar({ avatar, size }: { avatar: Avatar | null; size: number }) {
@@ -58,7 +69,7 @@ function MentionAvatar({ avatar, size }: { avatar: Avatar | null; size: number }
   return <BotAvatar avatar={avatar} size={size} />
 }
 
-function MentionChip({ place, mention }: { place: PlaceId; mention: AgentMention }) {
+export function MentionChip({ place, mention }: { place: PlaceId; mention: AgentMention }) {
   const avatar = peerAgentsStore.use((current) => mentionAvatar(current.get(place), mention.target))
   return (
     <span
