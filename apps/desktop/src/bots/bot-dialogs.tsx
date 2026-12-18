@@ -8,6 +8,7 @@ import { ownedSessionCount, placesStore } from "@/state/places"
 
 import { BotDialog } from "./bot-dialog"
 import { forgetChat } from "./chat-store"
+import { OrganizationDialogs } from "./organization-dialogs"
 import { botDeletionStore, botEditorStore, botSidebarStore, botsStore, loadProviders, refreshBots, removeBot, showBot } from "./store"
 
 function EditorDialog() {
@@ -88,6 +89,7 @@ export function BotDialogs() {
     <>
       <EditorDialog />
       <DeletionDialog />
+      <OrganizationDialogs />
     </>
   )
 }

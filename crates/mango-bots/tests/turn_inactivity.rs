@@ -55,6 +55,7 @@ async fn turn(daemon: &Daemon, bot: BotId, text: &str) -> BotEvent {
             images: Vec::new(),
             videos: Vec::new(),
             files: Vec::new(),
+            reply_to: None,
         })
         .await
         .unwrap();
@@ -154,6 +155,7 @@ async fn bot_tool_calls_keep_a_silent_turn_alive() {
                 images: Vec::new(),
                 videos: Vec::new(),
                 files: Vec::new(),
+                reply_to: None,
             })
             .await
             .unwrap();

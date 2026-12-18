@@ -35,7 +35,7 @@ function permissionRowCopy(permission: NotificationPermissionStatus, mobile: boo
   if (permission === "default") {
     return {
       title: "Permission needed",
-      detail: "Allow notifications so Mango can alert you when an agent waits or finishes.",
+      detail: "Allow notifications so Mango can alert you when an agent sends you a reply.",
       action: "Allow",
       loadingText: "Requesting…",
       icon: <RiNotification3Line size={16} />,
@@ -67,13 +67,13 @@ export function NotificationsSection() {
 
   return (
     <div className="max-w-2xl">
-      <SectionTitle detail="A system notification when an agent you are not looking at waits for you or finishes." title="Notifications" />
+      <SectionTitle detail="A system notification when an agent you are not looking at sends you a reply or a result." title="Notifications" />
       <SettingsGroup title="System notifications">
         <SettingsRow
           className="cursor-pointer"
           detail="On by default, kept in this app."
           icon={<RiNotification3Line size={16} />}
-          title="Notify when an agent waits or finishes"
+          title="Notify when an agent replies"
           onClick={(event) => {
             if (event.target instanceof Element && event.target.closest("[data-setting]")) return
             toggle(!enabled)

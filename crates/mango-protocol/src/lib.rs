@@ -10,7 +10,7 @@ pub use envelope::{
 };
 pub use family::{
     Family, FamilyId, NoEvent, apps, bots, bus, bytes_or_base64, core, push, session, update,
-    widgets,
+    voice, widgets,
 };
 pub use framing::{Channel, MAX_FRAME_LENGTH, channel};
 pub use handshake::{

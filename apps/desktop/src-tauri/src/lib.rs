@@ -28,6 +28,7 @@ mod test_daemon;
 mod tests;
 mod timeline;
 mod vault;
+mod voice;
 mod watch;
 mod widgets;
 mod zoom;
@@ -155,6 +156,7 @@ pub fn run() -> Result<(), tauri::Error> {
             app.manage(apps::AppWatchers::default());
             app.manage(apps::AppFrames::default());
             app.manage(widgets::WidgetWatchers::default());
+            app.manage(voice::VoiceCalls::default());
             app.manage(widgets::PendingLink::default());
             #[cfg(desktop)]
             app.manage(live_control::LiveControl::default());
@@ -278,6 +280,19 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::rate_bot_generation,
             commands::delete_bot_generation,
             commands::bot_memory,
+            commands::bot_organization,
+            commands::create_bot_folder,
+            commands::rename_bot_folder,
+            commands::delete_bot_folder,
+            commands::move_bot,
+            commands::save_bot_group,
+            commands::delete_bot_group,
+            commands::move_bot_group,
+            commands::bot_group_history,
+            commands::send_to_bot_group,
+            commands::subscribe_bot_group,
+            commands::stop_bot_group,
+            commands::clear_bot_group,
             commands::bot_session_options,
             commands::set_bot_model,
             commands::set_bot_effort,
@@ -334,6 +349,11 @@ pub fn run() -> Result<(), tauri::Error> {
             widgets::widgets_watch,
             widgets::widgets_unwatch,
             widgets::widget_take_link,
+            voice::voice_status,
+            voice::voice_set_settings,
+            voice::voice_start,
+            voice::voice_audio,
+            voice::voice_hangup,
             live_control::live_control_status,
             live_control::live_control_save_settings,
             live_control::live_control_permissions,

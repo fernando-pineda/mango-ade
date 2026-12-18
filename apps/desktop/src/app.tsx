@@ -10,7 +10,6 @@ import { CloseDialog } from "@/dialogs/close-dialog"
 import { NewSessionDialog } from "@/dialogs/new-session-dialog"
 import { newTerminalStore } from "@/state/new-session"
 import { ModsFooter } from "@/mods/footer"
-import { QuickReplyDialog } from "@/notifications/quick-reply-dialog"
 import { CommandPalette } from "@/palette/command-palette"
 import { DaemonStartupBanner } from "@/components/daemon-startup-banner"
 import { ConnectionBanner } from "@/shell/connection-banner"
@@ -105,7 +104,6 @@ function DesktopApp() {
       <CloseDialog />
       <BotDialogs />
       <TaskDialog />
-      <QuickReplyDialog />
       <TimelineDialog />
     </div>
   )

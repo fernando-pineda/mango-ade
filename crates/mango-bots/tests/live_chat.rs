@@ -11,8 +11,8 @@ use mango_bots::{
 };
 use mango_client::{Client, Events};
 use mango_protocol::bots::{
-    BotEvent, BotFile, BotId, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage, Part,
-    QueuedMessage, Role,
+    BotEvent, BotFile, BotId, BotNotificationKind, Bots, BotsError, BotsRequest, BotsResponse,
+    ChatMessage, Part, QueuedMessage, Role,
 };
 use support::{Daemon, FakeAgent, FakeHost, bot_spec};
 
@@ -90,6 +90,7 @@ fn send(daemon: &Daemon, bot: BotId, text: &str) -> tokio::task::JoinHandle<()> 
                 images: Vec::new(),
                 videos: Vec::new(),
                 files: Vec::new(),
+                reply_to: None,
             })
             .await
             .unwrap();
@@ -109,6 +110,7 @@ fn queue(bot: BotId, text: &str) -> BotsRequest {
         images: Vec::new(),
         videos: Vec::new(),
         files: Vec::new(),
+        reply_to: None,
     }
 }
 
@@ -242,6 +244,12 @@ async fn editing_a_message_rewinds_the_chat_resets_the_agent_and_resends_the_tex
                 bot,
                 message: stored[3].clone(),
             },
+            BotEvent::Notified {
+                bot,
+                kind: BotNotificationKind::Finished {
+                    snippet: Some("ok: delta-edited".to_owned()),
+                },
+            },
             BotEvent::Turn {
                 bot,
                 replying: false,
@@ -332,6 +340,7 @@ async fn editing_keeps_the_attachments_of_the_message_and_removes_those_of_later
                         data: name.as_bytes().to_vec(),
                         upload: None,
                     }],
+                    reply_to: None,
                 })
                 .await,
             BotsResponse::Accepted
@@ -456,6 +465,12 @@ async fn every_watcher_sees_the_owner_message_the_settled_reply_and_the_turn_sta
                 bot,
                 message: stored[1].clone(),
             },
+            BotEvent::Notified {
+                bot,
+                kind: BotNotificationKind::Finished {
+                    snippet: Some("ok: from the desktop".to_owned()),
+                },
+            },
             BotEvent::Turn {
                 bot,
                 replying: false,
@@ -578,6 +593,7 @@ async fn steering_interrupts_the_turn_and_runs_before_the_queue() {
                 images: Vec::new(),
                 videos: Vec::new(),
                 files: Vec::new(),
+                reply_to: None,
             })
             .await,
         BotsResponse::Accepted
@@ -799,6 +815,7 @@ fn steer(bot: BotId, text: &str) -> BotsRequest {
         images: Vec::new(),
         videos: Vec::new(),
         files: Vec::new(),
+        reply_to: None,
     }
 }
 
@@ -905,6 +922,7 @@ async fn removing_a_queued_message_deletes_its_stored_attachments() {
                     data: b"queued notes".to_vec(),
                     upload: None,
                 }],
+                reply_to: None,
             })
             .await,
         BotsResponse::Accepted
