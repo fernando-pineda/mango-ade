@@ -449,6 +449,14 @@ impl FakeAgent {
         std::fs::write(self.dir.join("release"), "").unwrap();
     }
 
+    pub fn hold_starts(&self) {
+        std::fs::write(self.dir.join("hold-start"), "").unwrap();
+    }
+
+    pub fn release_starts(&self) {
+        std::fs::remove_file(self.dir.join("hold-start")).unwrap();
+    }
+
     pub fn release_side(&self) {
         std::fs::write(self.dir.join("side-release"), "").unwrap();
     }
@@ -649,6 +657,10 @@ for line in sys.stdin:
                 if item.get("name") == "MANGO_BOT_KEY":
                     key = item.get("value", "")
         session = f"s-{os.getpid()}"
+        starting = os.path.join(DIR, "hold-start")
+        deadline = time.time() + 20
+        while os.path.exists(starting) and time.time() < deadline:
+            time.sleep(0.02)
         log("sessions.jsonl", {"session": session, "cwd": params.get("cwd", ""), "key": key, "argv": sys.argv[1:], "meta": params.get("_meta"), "servers": len(params.get("mcpServers", [])), "pid": os.getpid()})
         result = {"sessionId": session}
         if not os.path.exists(os.path.join(DIR, "no-modes")):
@@ -684,8 +696,9 @@ for line in sys.stdin:
             continue
         lines = [item.strip() for item in text.splitlines() if item.strip()]
         command = lines[-1] if lines else ""
-        log("prompts.jsonl", {"session": session, "text": text, "command": command})
-        if command == "hold":
+        word = command.rsplit(" ", 1)[-1]
+        log("prompts.jsonl", {"session": session, "text": text, "command": command, "pid": os.getpid()})
+        if word == "hold":
             release = os.path.join(DIR, "release")
             deadline = time.time() + 20
             while not os.path.exists(release) and time.time() < deadline:
@@ -698,7 +711,7 @@ for line in sys.stdin:
                 update(session, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "."}})
         if command == "silent":
             time.sleep(1.0)
-        if command == "hang":
+        if word == "hang":
             for held in sys.stdin:
                 if json.loads(held).get("method") == "session/cancel":
                     break
@@ -708,7 +721,8 @@ for line in sys.stdin:
             send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "task exploded"}})
             continue
         draw(session, command)
-        send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": f"ok: {command}"}}}})
+        said = command.split("say: ", 1)[1].replace("<@", "[@") if "say: " in command else f"ok: {command}"
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": said}}}})
         send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
     elif method == "session/set_mode":
         log("choices.jsonl", dict(msg.get("params") or {}, pid=os.getpid()))

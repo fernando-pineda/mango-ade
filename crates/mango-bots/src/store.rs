@@ -1,11 +1,13 @@
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use std::collections::HashMap;
+
 use mango_protocol::bots::{
     Avatar, Bot, BotId, BotSettings, BotSpec, BotsError, ChatMessage, CustomComponent,
-    CustomComponentSpec, Feedback, GeneratedImage, GenerationStatus, ImageGeneration, Part, Role,
-    Schedule, ScheduledTask, ScheduledTaskSpec, TaskRunStatus, WorkTask, WorkTaskPriority,
-    WorkTaskSpec, WorkTaskStatus,
+    CustomComponentSpec, Feedback, Folder, FolderId, GeneratedImage, GenerationStatus, Group,
+    GroupId, GroupMember, GroupSpec, ImageGeneration, Part, Role, Schedule, ScheduledTask,
+    ScheduledTaskSpec, TaskRunStatus, WorkTask, WorkTaskPriority, WorkTaskSpec, WorkTaskStatus,
 };
 
 use crate::{custom_ui, schedule};
@@ -107,7 +109,38 @@ CREATE TABLE IF NOT EXISTS generations (
     finished_at_ms INTEGER
 );
 CREATE INDEX IF NOT EXISTS generations_by_bot ON generations (bot, id);
+CREATE TABLE IF NOT EXISTS bot_folders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS bot_groups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    folder INTEGER REFERENCES bot_folders (id) ON DELETE SET NULL
+);
+CREATE TABLE IF NOT EXISTS bot_group_members (
+    group_id INTEGER NOT NULL REFERENCES bot_groups (id) ON DELETE CASCADE,
+    bot INTEGER NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    reply_without_mention INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (group_id, bot)
+);
+CREATE TABLE IF NOT EXISTS bot_group_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_id INTEGER NOT NULL REFERENCES bot_groups (id) ON DELETE CASCADE,
+    role INTEGER NOT NULL,
+    bot INTEGER,
+    name TEXT,
+    avatar TEXT,
+    parts TEXT NOT NULL,
+    sent_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS bot_group_messages_by_group ON bot_group_messages (group_id, id);
 ";
+const MEMBER: i64 = 9;
+const NOTICE: i64 = 10;
+const MISSING_FOLDER: &str = "that folder no longer exists";
+const MISSING_GROUP: &str = "that group no longer exists";
 const GALLERY_LIMIT: usize = 200;
 const REMOVED_GENERATION: &str = "removed from the gallery";
 const UNFINISHED_GENERATION: &str = "the daemon restarted before the image came back";
@@ -1098,6 +1131,263 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn folders(&self) -> Result<Vec<Folder>, BotsError> {
+        let connection = self.connection();
+        let mut statement = connection
+            .prepare("SELECT id, name FROM bot_folders ORDER BY name COLLATE NOCASE, id")
+            .map_err(storage)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(Folder {
+                    id: FolderId(row.get(0)?),
+                    name: row.get(1)?,
+                })
+            })
+            .map_err(storage)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(storage)
+    }
+
+    pub(crate) fn create_folder(&self, name: &str) -> Result<Folder, BotsError> {
+        let connection = self.connection();
+        connection
+            .execute("INSERT INTO bot_folders (name) VALUES (?1)", [name])
+            .map_err(storage)?;
+        Ok(Folder {
+            id: FolderId(connection.last_insert_rowid() as u64),
+            name: name.to_owned(),
+        })
+    }
+
+    pub(crate) fn rename_folder(&self, id: FolderId, name: &str) -> Result<Folder, BotsError> {
+        let changed = self
+            .connection()
+            .execute(
+                "UPDATE bot_folders SET name = ?2 WHERE id = ?1",
+                params![id.0, name],
+            )
+            .map_err(storage)?;
+        if changed == 0 {
+            return Err(BotsError::Refused(MISSING_FOLDER.to_owned()));
+        }
+        Ok(Folder {
+            id,
+            name: name.to_owned(),
+        })
+    }
+
+    pub(crate) fn delete_folder(&self, id: FolderId) -> Result<(), BotsError> {
+        let mut connection = self.connection();
+        let transaction = connection.transaction().map_err(storage)?;
+        transaction
+            .execute("UPDATE bots SET folder = NULL WHERE folder = ?1", [id.0])
+            .map_err(storage)?;
+        transaction
+            .execute(
+                "UPDATE bot_groups SET folder = NULL WHERE folder = ?1",
+                [id.0],
+            )
+            .map_err(storage)?;
+        let removed = transaction
+            .execute("DELETE FROM bot_folders WHERE id = ?1", [id.0])
+            .map_err(storage)?;
+        if removed == 0 {
+            return Err(BotsError::Refused(MISSING_FOLDER.to_owned()));
+        }
+        transaction.commit().map_err(storage)
+    }
+
+    pub(crate) fn bot_folders(&self) -> Result<HashMap<BotId, FolderId>, BotsError> {
+        let connection = self.connection();
+        let mut statement = connection
+            .prepare("SELECT id, folder FROM bots WHERE folder IS NOT NULL")
+            .map_err(storage)?;
+        let rows = statement
+            .query_map([], |row| Ok((BotId(row.get(0)?), FolderId(row.get(1)?))))
+            .map_err(storage)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(storage)
+    }
+
+    pub(crate) fn move_bot(&self, bot: BotId, folder: Option<FolderId>) -> Result<(), BotsError> {
+        let connection = self.connection();
+        check_folder(&connection, folder)?;
+        let changed = connection
+            .execute(
+                "UPDATE bots SET folder = ?2 WHERE id = ?1",
+                params![bot.0, folder.map(|folder| folder.0)],
+            )
+            .map_err(storage)?;
+        if changed == 0 {
+            return Err(BotsError::NotFound(bot));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn groups(&self) -> Result<Vec<Group>, BotsError> {
+        let connection = self.connection();
+        let mut statement = connection
+            .prepare("SELECT id, name, folder FROM bot_groups ORDER BY name COLLATE NOCASE, id")
+            .map_err(storage)?;
+        let rows = statement.query_map([], group_row).map_err(storage)?;
+        let mut groups = rows
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(storage)?;
+        for group in &mut groups {
+            group.spec.members = group_members(&connection, group.id)?;
+        }
+        Ok(groups)
+    }
+
+    pub(crate) fn group(&self, id: GroupId) -> Result<Group, BotsError> {
+        let connection = self.connection();
+        let mut group = connection
+            .query_row(
+                "SELECT id, name, folder FROM bot_groups WHERE id = ?1",
+                [id.0],
+                group_row,
+            )
+            .optional()
+            .map_err(storage)?
+            .ok_or_else(|| BotsError::Refused(MISSING_GROUP.to_owned()))?;
+        group.spec.members = group_members(&connection, id)?;
+        Ok(group)
+    }
+
+    pub(crate) fn create_group(&self, spec: &GroupSpec) -> Result<Group, BotsError> {
+        let id = {
+            let mut connection = self.connection();
+            let transaction = connection.transaction().map_err(storage)?;
+            transaction
+                .execute("INSERT INTO bot_groups (name) VALUES (?1)", [&spec.name])
+                .map_err(storage)?;
+            let id = GroupId(transaction.last_insert_rowid() as u64);
+            insert_members(&transaction, id, &spec.members)?;
+            transaction.commit().map_err(storage)?;
+            id
+        };
+        self.group(id)
+    }
+
+    pub(crate) fn update_group(&self, id: GroupId, spec: &GroupSpec) -> Result<Group, BotsError> {
+        {
+            let mut connection = self.connection();
+            let transaction = connection.transaction().map_err(storage)?;
+            let changed = transaction
+                .execute(
+                    "UPDATE bot_groups SET name = ?2 WHERE id = ?1",
+                    params![id.0, spec.name],
+                )
+                .map_err(storage)?;
+            if changed == 0 {
+                return Err(BotsError::Refused(MISSING_GROUP.to_owned()));
+            }
+            transaction
+                .execute("DELETE FROM bot_group_members WHERE group_id = ?1", [id.0])
+                .map_err(storage)?;
+            insert_members(&transaction, id, &spec.members)?;
+            transaction.commit().map_err(storage)?;
+        }
+        self.group(id)
+    }
+
+    pub(crate) fn delete_group(&self, id: GroupId) -> Result<(), BotsError> {
+        let removed = self
+            .connection()
+            .execute("DELETE FROM bot_groups WHERE id = ?1", [id.0])
+            .map_err(storage)?;
+        if removed == 0 {
+            return Err(BotsError::Refused(MISSING_GROUP.to_owned()));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn move_group(
+        &self,
+        id: GroupId,
+        folder: Option<FolderId>,
+    ) -> Result<(), BotsError> {
+        let connection = self.connection();
+        check_folder(&connection, folder)?;
+        let changed = connection
+            .execute(
+                "UPDATE bot_groups SET folder = ?2 WHERE id = ?1",
+                params![id.0, folder.map(|folder| folder.0)],
+            )
+            .map_err(storage)?;
+        if changed == 0 {
+            return Err(BotsError::Refused(MISSING_GROUP.to_owned()));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn group_messages(
+        &self,
+        id: GroupId,
+        after: u64,
+        last: u32,
+    ) -> Result<Vec<ChatMessage>, BotsError> {
+        let connection = self.connection();
+        let mut statement = connection
+            .prepare(
+                "SELECT id, role, bot, name, avatar, parts, sent_at_ms FROM bot_group_messages
+                 WHERE group_id = ?1 AND id > ?2 ORDER BY id DESC LIMIT ?3",
+            )
+            .map_err(storage)?;
+        let rows = statement
+            .query_map(params![id.0, after, last], group_message_row)
+            .map_err(storage)?;
+        let mut messages = rows
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(storage)?
+            .into_iter()
+            .map(decode_group_message)
+            .collect::<Result<Vec<_>, _>>()?;
+        messages.reverse();
+        Ok(messages)
+    }
+
+    pub(crate) fn add_group_message(
+        &self,
+        id: GroupId,
+        message: &ChatMessage,
+    ) -> Result<u64, BotsError> {
+        let (role, bot, name, avatar) = match &message.role {
+            Role::Member { bot, name, avatar } => (
+                MEMBER,
+                Some(bot.0),
+                Some(name.as_str()),
+                avatar
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()
+                    .map_err(storage)?,
+            ),
+            Role::Notice => (NOTICE, None, None, None),
+            _ => (0, None, None, None),
+        };
+        let parts = serde_json::to_string(&message.parts).map_err(storage)?;
+        let connection = self.connection();
+        connection
+            .execute(
+                "INSERT INTO bot_group_messages (group_id, role, bot, name, avatar, parts, sent_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![id.0, role, bot, name, avatar, parts, message.sent_at_ms],
+            )
+            .map_err(|error| match error.sqlite_error_code() {
+                Some(rusqlite::ErrorCode::ConstraintViolation) => {
+                    BotsError::Refused(MISSING_GROUP.to_owned())
+                }
+                _ => storage(error),
+            })?;
+        Ok(connection.last_insert_rowid() as u64)
+    }
+
+    pub(crate) fn clear_group_messages(&self, id: GroupId) -> Result<(), BotsError> {
+        self.connection()
+            .execute("DELETE FROM bot_group_messages WHERE group_id = ?1", [id.0])
+            .map_err(storage)?;
+        Ok(())
+    }
+
     fn connection(&self) -> MutexGuard<'_, Connection> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -1249,7 +1539,7 @@ fn insert_message(
     };
     let (role, agent_session, agent_name, agent_program, peer_place) = match &message.role {
         Role::User => (0, None, None, None, None),
-        Role::Bot => (1, None, None, None, None),
+        Role::Bot | Role::Member { .. } | Role::Notice => (1, None, None, None, None),
         Role::Agent {
             session,
             name,
@@ -1363,6 +1653,12 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
     add_column_if_missing(connection, "bots", "workspace", "TEXT")?;
     add_column_if_missing(connection, "bots", "extra_args", "TEXT NOT NULL DEFAULT ''")?;
     add_column_if_missing(connection, "bots", "eyes", "TEXT")?;
+    add_column_if_missing(
+        connection,
+        "bots",
+        "folder",
+        "INTEGER REFERENCES bot_folders (id) ON DELETE SET NULL",
+    )?;
     add_column_if_missing(connection, "messages", "agent_session", "INTEGER")?;
     add_column_if_missing(connection, "messages", "agent_name", "TEXT")?;
     add_column_if_missing(connection, "messages", "agent_program", "TEXT")?;
@@ -1569,6 +1865,109 @@ fn decode_message(row: MessageRow) -> Result<ChatMessage, BotsError> {
             name: agent_name.unwrap_or_default(),
         },
         _ => Role::Bot,
+    };
+    Ok(ChatMessage {
+        id,
+        role,
+        parts: serde_json::from_str(&parts).map_err(storage)?,
+        sent_at_ms,
+    })
+}
+
+type GroupMessageRow = (
+    u64,
+    i64,
+    Option<u64>,
+    Option<String>,
+    Option<String>,
+    String,
+    u64,
+);
+
+fn group_row(row: &Row<'_>) -> rusqlite::Result<Group> {
+    Ok(Group {
+        id: GroupId(row.get(0)?),
+        spec: GroupSpec {
+            name: row.get(1)?,
+            members: Vec::new(),
+        },
+        folder: row.get::<_, Option<u64>>(2)?.map(FolderId),
+    })
+}
+
+fn group_members(connection: &Connection, id: GroupId) -> Result<Vec<GroupMember>, BotsError> {
+    let mut statement = connection
+        .prepare(
+            "SELECT bot, reply_without_mention FROM bot_group_members WHERE group_id = ?1 ORDER BY position",
+        )
+        .map_err(storage)?;
+    let rows = statement
+        .query_map([id.0], |row| {
+            Ok(GroupMember {
+                bot: BotId(row.get(0)?),
+                reply_without_mention: row.get(1)?,
+            })
+        })
+        .map_err(storage)?;
+    rows.collect::<rusqlite::Result<_>>().map_err(storage)
+}
+
+fn insert_members(
+    connection: &Connection,
+    id: GroupId,
+    members: &[GroupMember],
+) -> Result<(), BotsError> {
+    for (position, member) in members.iter().enumerate() {
+        connection
+            .execute(
+                "INSERT INTO bot_group_members (group_id, bot, position, reply_without_mention) VALUES (?1, ?2, ?3, ?4)",
+                params![id.0, member.bot.0, position, member.reply_without_mention],
+            )
+            .map_err(|error| match error.sqlite_error_code() {
+                Some(rusqlite::ErrorCode::ConstraintViolation) => BotsError::NotFound(member.bot),
+                _ => storage(error),
+            })?;
+    }
+    Ok(())
+}
+
+fn check_folder(connection: &Connection, folder: Option<FolderId>) -> Result<(), BotsError> {
+    let Some(folder) = folder else {
+        return Ok(());
+    };
+    connection
+        .query_row(
+            "SELECT 1 FROM bot_folders WHERE id = ?1",
+            [folder.0],
+            |_| Ok(()),
+        )
+        .optional()
+        .map_err(storage)?
+        .ok_or_else(|| BotsError::Refused(MISSING_FOLDER.to_owned()))
+}
+
+fn group_message_row(row: &Row<'_>) -> rusqlite::Result<GroupMessageRow> {
+    Ok((
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get(3)?,
+        row.get(4)?,
+        row.get(5)?,
+        row.get(6)?,
+    ))
+}
+
+fn decode_group_message(row: GroupMessageRow) -> Result<ChatMessage, BotsError> {
+    let (id, role, bot, name, avatar, parts, sent_at_ms) = row;
+    let role = match role {
+        MEMBER => Role::Member {
+            bot: BotId(bot.unwrap_or_default()),
+            name: name.unwrap_or_default(),
+            avatar: avatar.and_then(|avatar| serde_json::from_str(&avatar).ok()),
+        },
+        NOTICE => Role::Notice,
+        _ => Role::User,
     };
     Ok(ChatMessage {
         id,
@@ -2410,6 +2809,65 @@ mod tests {
             .create_work_task(&work_spec("first", WorkTaskStatus::Backlog, None), 5)
             .unwrap();
         assert_eq!(store.work_task(created.id).unwrap(), created);
+        drop(store);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_database_from_before_folders_gets_them_and_group_rows_go_with_their_group() {
+        let dir =
+            std::env::temp_dir().join(format!("mango-bots-store-folders-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bots.sqlite3");
+        {
+            let connection = Connection::open(&path).unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TABLE bots (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, shape TEXT NOT NULL, color TEXT NOT NULL, provider TEXT NOT NULL, soul TEXT NOT NULL, instructions TEXT NOT NULL);",
+                )
+                .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let bot = store.create(spec("ada")).unwrap().id;
+        let folder = store.create_folder("Ops").unwrap();
+        store.move_bot(bot, Some(folder.id)).unwrap();
+        assert_eq!(store.bot_folders().unwrap().get(&bot), Some(&folder.id));
+        let group = store
+            .create_group(&GroupSpec {
+                name: "Launch".to_owned(),
+                members: vec![GroupMember {
+                    bot,
+                    reply_without_mention: true,
+                }],
+            })
+            .unwrap();
+        let reply = ChatMessage {
+            id: 0,
+            role: Role::Member {
+                bot,
+                name: "ada".to_owned(),
+                avatar: None,
+            },
+            parts: vec![Part::Text("hi".to_owned())],
+            sent_at_ms: 1,
+        };
+        let id = store.add_group_message(group.id, &reply).unwrap();
+        assert_eq!(
+            store.group_messages(group.id, 0, 10).unwrap(),
+            [ChatMessage {
+                id,
+                ..reply.clone()
+            }]
+        );
+        assert!(store.group_messages(group.id, id, 10).unwrap().is_empty());
+        store.delete_folder(folder.id).unwrap();
+        assert!(store.bot_folders().unwrap().is_empty());
+        store.delete_group(group.id).unwrap();
+        assert!(matches!(
+            store.add_group_message(group.id, &reply),
+            Err(BotsError::Refused(_))
+        ));
         drop(store);
         std::fs::remove_dir_all(&dir).unwrap();
     }

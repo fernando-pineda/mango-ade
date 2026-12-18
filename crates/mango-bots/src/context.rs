@@ -480,12 +480,14 @@ fn summary(prefix: String, previous: Option<&ChatMessage>, messages: &[ChatMessa
         let item = match &message.role {
             Role::User => format!("Owner: {excerpt}"),
             Role::Bot => format!("Bot: {excerpt}"),
-            Role::Agent { name, .. } => format!("Agent {name}: {excerpt}"),
+            Role::Agent { name, .. } | Role::Member { name, .. } => {
+                format!("Agent {name}: {excerpt}")
+            }
             Role::PeerBot { place, name, .. } => format!("Bot {name} ({place}): {excerpt}"),
             Role::Task { name, .. } => format!("Scheduled task {name}: {excerpt}"),
             Role::SideAsk => format!("Owner (while busy): {excerpt}"),
             Role::SideReply => format!("Bot (quick reply): {excerpt}"),
-            Role::Compaction | Role::Clear => continue,
+            Role::Compaction | Role::Clear | Role::Notice => continue,
         };
         let extra = if kept.is_empty() {
             item.len()
@@ -626,7 +628,7 @@ fn generation_label(generation: &ImageGeneration) -> String {
     }
 }
 
-fn message_text(message: &ChatMessage) -> String {
+pub(crate) fn message_text(message: &ChatMessage) -> String {
     let mut chunks = Vec::new();
     for part in &message.parts {
         match part {
@@ -713,6 +715,8 @@ pub(crate) fn conversation(recent: &[ChatMessage]) -> String {
             Role::SideAsk => format!("Owner (while you were busy): {trimmed}"),
             Role::SideReply => format!("You (quick reply while busy): {trimmed}"),
             Role::Compaction => format!("Previous conversation summary: {trimmed}"),
+            Role::Member { name, .. } => format!("Agent {name} said: {trimmed}"),
+            Role::Notice => continue,
             Role::Clear => break,
         };
         used += line.len();

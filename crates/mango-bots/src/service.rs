@@ -16,10 +16,10 @@ use mango_protocol::bots::{
     Action, AttachmentKind, Avatar, BlockingPrompt, Bot, BotEvent, BotFile, BotId, BotImage,
     BotSettings, BotSpec, BotVideo, Bots, BotsError, BotsRequest, BotsResponse, BrowserStep,
     ChatMessage, Computer, CustomComponent, CustomComponentSpec, Feedback, FlowCommand,
-    GeneratedImage, GenerationStatus, ImageFormat, ImageGeneration, Key, KeysSent, ListedBot,
-    Login, MAX_SENT_KEYS, MAX_TRANSFER_CHUNK_BYTES, MediaKind, MediaSource, Outcome, PageRequest,
-    PageToolCall, Part, PeerBot, PromptKind, Provider, ProviderStatus, QueuedMessage, Role,
-    Schedule, ScheduledTask, ScheduledTaskSpec, SessionOptions, TaskRunStatus, UiChartKind,
+    GeneratedImage, GenerationStatus, GroupId, ImageFormat, ImageGeneration, Key, KeysSent,
+    ListedBot, Login, MAX_SENT_KEYS, MAX_TRANSFER_CHUNK_BYTES, MediaKind, MediaSource, Outcome,
+    PageRequest, PageToolCall, Part, PeerBot, PromptKind, Provider, ProviderStatus, QueuedMessage,
+    Role, Schedule, ScheduledTask, ScheduledTaskSpec, SessionOptions, TaskRunStatus, UiChartKind,
     UiComponent, UiMedia, UiNumber, UiPlace, WorkTask, WorkTaskPatch, WorkTaskPriority,
     WorkTaskSpec, WorkTaskStatus, present,
 };
@@ -45,6 +45,10 @@ use crate::side_reply::{self, Classified};
 use crate::store::Store;
 use crate::tui_model;
 use crate::web_search;
+
+mod group_chat;
+
+use group_chat::{GroupState, group_turn, refresh_group_sessions, turn_events};
 
 const DATABASE: &str = "bots.sqlite3";
 const IDLE_STOP: Duration = Duration::from_secs(10 * 60);
@@ -480,6 +484,8 @@ impl Choice {
 struct Live {
     bots: HashMap<BotId, BotState>,
     keys: HashMap<String, BotId>,
+    group_keys: HashMap<String, (GroupId, BotId)>,
+    groups: HashMap<GroupId, GroupState>,
     waiting_alerts: HashMap<(BotId, SessionId), (String, Instant)>,
 }
 
@@ -1207,7 +1213,7 @@ impl<H: Host> Service for BotsService<H> {
     async fn handle(&self, request: BotsRequest, events: EventSink<Bots>) -> BotsResponse {
         let shared = &self.shared;
         let outcome = match request {
-            BotsRequest::List => shared.store.bots().map(|bots| shared.listed(bots)),
+            BotsRequest::List => shared.store.bots().and_then(|bots| shared.listed(bots)),
             BotsRequest::Providers => Ok(BotsResponse::Providers(shared.providers().await)),
             BotsRequest::Create(spec) => shared.create(spec),
             BotsRequest::Update { bot, spec } => shared.update(bot, spec),
@@ -1339,6 +1345,25 @@ impl<H: Host> Service for BotsService<H> {
                 .unwrap_or_else(|error| Err(BotsError::Storage(error.to_string())))
             }
             BotsRequest::DeleteGeneration { bot, id } => shared.delete_generation(bot, id),
+            BotsRequest::Organization => shared.organization(),
+            BotsRequest::CreateFolder { name } => shared.create_folder(&name),
+            BotsRequest::RenameFolder { folder, name } => shared.rename_folder(folder, &name),
+            BotsRequest::DeleteFolder(folder) => shared.delete_folder(folder),
+            BotsRequest::MoveBot { bot, folder } => shared.move_bot(bot, folder),
+            BotsRequest::CreateGroup(spec) => shared.create_group(spec),
+            BotsRequest::UpdateGroup { group, spec } => shared.update_group(group, spec),
+            BotsRequest::DeleteGroup(group) => shared.delete_group(group).await,
+            BotsRequest::MoveGroup { group, folder } => shared.move_group(group, folder),
+            BotsRequest::GroupHistory(group) => shared.group_history(group),
+            BotsRequest::SendGroup { group, text } => shared.clone().send_group(group, text).await,
+            BotsRequest::SubscribeGroup { group, bot } => {
+                shared.subscribe_group(group, bot, events)
+            }
+            BotsRequest::StopGroup(group) => {
+                shared.stop_group(group).await;
+                Ok(BotsResponse::Accepted)
+            }
+            BotsRequest::ClearGroup(group) => shared.clear_group(group).await,
             BotsRequest::Memory(bot) => shared.memory(bot),
             BotsRequest::Screen(bot) => shared.screen(bot).await,
             BotsRequest::Act { key, action } => shared.clone().act(&key, action).await,
@@ -1763,6 +1788,7 @@ impl<H: Host> Shared<H> {
             self.end_side(bot, state, false);
         }
         self.store.delete(bot)?;
+        self.forget_bot_in_groups(bot).await;
         let turn = self.discard_agent(bot);
         if let Some(turn) = turn {
             turn.ended.cancelled().await;
@@ -2123,6 +2149,7 @@ impl<H: Host> Shared<H> {
                     });
                     turn.into_iter().chain(queue)
                 })
+                .chain(turn_events(&live))
                 .collect();
             (self.reports.subscribe(), snapshot)
         };
@@ -2333,6 +2360,7 @@ impl<H: Host> Shared<H> {
                 live.keys.remove(&running.key);
             }
         }
+        refresh_group_sessions(live, bot);
         Ok(BotsResponse::Accepted)
     }
 
@@ -2350,19 +2378,21 @@ impl<H: Host> Shared<H> {
         turn
     }
 
-    fn listed(&self, bots: Vec<Bot>) -> BotsResponse {
+    fn listed(&self, bots: Vec<Bot>) -> Result<BotsResponse, BotsError> {
+        let folders = self.store.bot_folders()?;
         let live = self.live();
-        BotsResponse::Bots(
+        Ok(BotsResponse::Bots(
             bots.into_iter()
                 .map(|bot| ListedBot {
                     replying: live
                         .bots
                         .get(&bot.id)
                         .is_some_and(|state| state.turn.is_some()),
+                    folder: folders.get(&bot.id).copied(),
                     bot,
                 })
                 .collect(),
-        )
+        ))
     }
 
     fn discard_idle_agent(&self, bot: BotId) {
@@ -3835,9 +3865,21 @@ impl<H: Host> Shared<H> {
             .get_mut(&bot.id)
             .map(|state| std::mem::take(&mut state.unseen_reports))
             .unwrap_or_default();
+        let unseen = &unseen;
+        self.retrying(turn, move || {
+            self.reply_once(bot, input, recent, unseen, turn)
+        })
+        .await
+    }
+
+    async fn retrying<F, Fut>(&self, turn: &Turn, mut once: F) -> Result<(), String>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Result<(), ReplyError>>,
+    {
         let mut attempt = 0;
         loop {
-            match self.reply_once(bot, input, recent, &unseen, turn).await {
+            match once().await {
                 Ok(()) => return Ok(()),
                 Err(ReplyError::Transient(_))
                     if attempt < self.retry_delays.len()
@@ -3892,10 +3934,16 @@ impl<H: Host> Shared<H> {
         };
         let mut running = match idle {
             Some(running) => running,
-            None => tokio::select! {
-                started = self.start(bot) => started?,
-                () = turn.stop.cancelled() => return Ok(()),
-            },
+            None => {
+                if let Some(state) = self.live().bots.get_mut(&bot.id) {
+                    state.refresh = false;
+                    state.pending_boundary = None;
+                }
+                tokio::select! {
+                    started = self.start(bot) => started?,
+                    () = turn.stop.cancelled() => return Ok(()),
+                }
+            }
         };
         if turn.stop.is_cancelled() {
             if !turn.discard.load(Ordering::Relaxed) && !running.agent.is_stopped() {
@@ -4236,7 +4284,11 @@ impl<H: Host> Shared<H> {
     }
 
     fn publish_options(&self, running: &Running) {
-        if let Some(state) = self.live().bots.get_mut(&running.bot) {
+        let mut live = self.live();
+        if live.group_keys.contains_key(&running.key) {
+            return;
+        }
+        if let Some(state) = live.bots.get_mut(&running.bot) {
             state.options = Some(context::session_options(&running.options));
         }
     }
@@ -4401,10 +4453,6 @@ impl<H: Host> Shared<H> {
     }
 
     async fn start(&self, bot: &Bot) -> Result<Running, ReplyError> {
-        if let Some(state) = self.live().bots.get_mut(&bot.id) {
-            state.refresh = false;
-            state.pending_boundary = None;
-        }
         let Usable { spec, program, env } = self
             .usable_provider(&bot.spec.provider)
             .await
@@ -4899,10 +4947,8 @@ impl<H: Host> Shared<H> {
                 .keys
                 .get(key)
                 .ok_or_else(|| BotsError::Refused("unknown bot key".to_owned()))?;
-            let turn = live
-                .bots
-                .get(&bot)
-                .and_then(|state| state.turn.clone())
+            let turn = group_turn(&live, key)
+                .unwrap_or_else(|| live.bots.get(&bot).and_then(|state| state.turn.clone()))
                 .ok_or_else(|| BotsError::Refused("no reply is running".to_owned()))?;
             (bot, turn)
         };

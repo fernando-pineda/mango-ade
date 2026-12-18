@@ -7,12 +7,12 @@ use mango_protocol::RequestError;
 use mango_protocol::bots::{
     Action, AttachmentKind, Avatar, Bot, BotEvent, BotFile, BotId, BotImage, BotSettings, BotSpec,
     BotVideo, Bots, BotsError, BotsRequest, BotsResponse, BrowserStep, ChatMessage, ComponentProp,
-    Computer, CustomComponent, CustomComponentSpec, Feedback, GenerationStatus, ImageGeneration,
-    ListedBot, MediaKind, MediaSource, Metric, Outcome, Part, PeerBot, PropKind, Provider,
-    ProviderStatus, QueuedMessage, Role, Schedule, ScheduledTask, ScheduledTaskSpec,
-    SessionOptions, TaskRunStatus, Tone, UiChartKind, UiComponent, UiMedia, UiPlace, UiQuestion,
-    UiSelect, UiSky, UiWeather, UiWeatherCondition, WorkTask, WorkTaskPatch, WorkTaskPriority,
-    WorkTaskSpec, WorkTaskStatus, present,
+    Computer, CustomComponent, CustomComponentSpec, Feedback, Folder, GenerationStatus, Group,
+    GroupId, GroupSpec, ImageGeneration, ListedBot, ListedGroup, MediaKind, MediaSource, Metric,
+    Outcome, Part, PeerBot, PropKind, Provider, ProviderStatus, QueuedMessage, Role, Schedule,
+    ScheduledTask, ScheduledTaskSpec, SessionOptions, TaskRunStatus, Tone, UiChartKind,
+    UiComponent, UiMedia, UiPlace, UiQuestion, UiSelect, UiSky, UiWeather, UiWeatherCondition,
+    WorkTask, WorkTaskPatch, WorkTaskPriority, WorkTaskSpec, WorkTaskStatus, present,
 };
 use mango_protocol::session::{SessionId, SessionInfo};
 use mango_protocol::widgets::WidgetSize;
@@ -797,6 +797,14 @@ pub struct PeerOriginDto {
     avatar: Option<Avatar>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemberOriginDto {
+    bot_id: u64,
+    name: String,
+    avatar: Option<Avatar>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageDto {
@@ -808,6 +816,8 @@ pub struct MessageDto {
     agent: Option<AgentOriginDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     peer: Option<PeerOriginDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    member: Option<MemberOriginDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     kind: Option<&'static str>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -881,6 +891,24 @@ pub enum BotReportDto {
         bot: u64,
         pending: Vec<QueuedMessageDto>,
     },
+    Organization {
+        place: PlaceId,
+    },
+    GroupMessage {
+        place: PlaceId,
+        group: u64,
+        message: MessageDto,
+    },
+    GroupTurn {
+        place: PlaceId,
+        group: u64,
+        bot: u64,
+        replying: bool,
+    },
+    GroupCleared {
+        place: PlaceId,
+        group: u64,
+    },
 }
 
 impl BotReportDto {
@@ -926,6 +954,26 @@ impl BotReportDto {
                 place,
                 bot: bot.0,
                 pending: pending.into_iter().map(QueuedMessageDto::from).collect(),
+            },
+            BotEvent::OrganizationChanged => Self::Organization { place },
+            BotEvent::GroupMessage { group, message } => Self::GroupMessage {
+                place,
+                group: group.0,
+                message: message.into(),
+            },
+            BotEvent::GroupTurn {
+                group,
+                bot,
+                replying,
+            } => Self::GroupTurn {
+                place,
+                group: group.0,
+                bot: bot.0,
+                replying,
+            },
+            BotEvent::GroupCleared(group) => Self::GroupCleared {
+                place,
+                group: group.0,
             },
             _ => return None,
         })
@@ -1522,7 +1570,11 @@ fn event_chunk(event: BotEvent) -> Option<ChunkDto> {
         | BotEvent::CustomComponentsChanged
         | BotEvent::Generated { .. }
         | BotEvent::GenerationRemoved { .. }
-        | BotEvent::Side { .. } => return None,
+        | BotEvent::Side { .. }
+        | BotEvent::OrganizationChanged
+        | BotEvent::GroupMessage { .. }
+        | BotEvent::GroupTurn { .. }
+        | BotEvent::GroupCleared(_) => return None,
     })
 }
 
@@ -1598,9 +1650,18 @@ impl From<Part> for PartDto {
 impl From<ChatMessage> for MessageDto {
     fn from(message: ChatMessage) -> Self {
         let side = matches!(message.role, Role::SideAsk | Role::SideReply);
+        let member = match &message.role {
+            Role::Member { bot, name, avatar } => Some(MemberOriginDto {
+                bot_id: bot.0,
+                name: name.clone(),
+                avatar: avatar.clone(),
+            }),
+            _ => None,
+        };
         let (role, agent, peer, kind) = match message.role {
             Role::User | Role::SideAsk => ("user", None, None, None),
-            Role::Bot | Role::SideReply => ("assistant", None, None, None),
+            Role::Bot | Role::SideReply | Role::Member { .. } => ("assistant", None, None, None),
+            Role::Notice => ("system", None, None, Some("notice")),
             Role::Agent {
                 session,
                 name,
@@ -1651,6 +1712,7 @@ impl From<ChatMessage> for MessageDto {
             sent_at_ms: message.sent_at_ms,
             agent,
             peer,
+            member,
             kind,
             side,
         }
@@ -1785,6 +1847,63 @@ pub async fn history(connector: &Connector, bot: u64) -> Result<HistoryDto, Comm
             replying: replying.map(|parts| parts.into_iter().map(PartDto::from).collect()),
             queue: queue.into_iter().map(QueuedMessageDto::from).collect(),
             side: side.into_iter().map(QueuedMessageDto::from).collect(),
+        }),
+        _ => Err(CommandError::Unexpected),
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OrganizationDto {
+    folders: Vec<Folder>,
+    groups: Vec<ListedGroup>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GroupHistoryDto {
+    messages: Vec<MessageDto>,
+    replying: Vec<u64>,
+}
+
+pub async fn organization(connector: &Connector) -> Result<OrganizationDto, CommandError> {
+    match request(connector, BotsRequest::Organization).await? {
+        BotsResponse::Organization { folders, groups } => Ok(OrganizationDto { folders, groups }),
+        _ => Err(CommandError::Unexpected),
+    }
+}
+
+pub async fn folder(connector: &Connector, body: BotsRequest) -> Result<Folder, CommandError> {
+    match request(connector, body).await? {
+        BotsResponse::Folder(folder) => Ok(folder),
+        _ => Err(CommandError::Unexpected),
+    }
+}
+
+pub async fn save_group(
+    connector: &Connector,
+    group: Option<u64>,
+    spec: GroupSpec,
+) -> Result<Group, CommandError> {
+    let body = match group {
+        Some(group) => BotsRequest::UpdateGroup {
+            group: GroupId(group),
+            spec,
+        },
+        None => BotsRequest::CreateGroup(spec),
+    };
+    match request(connector, body).await? {
+        BotsResponse::Group(group) => Ok(group),
+        _ => Err(CommandError::Unexpected),
+    }
+}
+
+pub async fn group_history(
+    connector: &Connector,
+    group: u64,
+) -> Result<GroupHistoryDto, CommandError> {
+    match request(connector, BotsRequest::GroupHistory(GroupId(group))).await? {
+        BotsResponse::GroupHistory { messages, replying } => Ok(GroupHistoryDto {
+            messages: messages.into_iter().map(MessageDto::from).collect(),
+            replying: replying.into_iter().map(|bot| bot.0).collect(),
         }),
         _ => Err(CommandError::Unexpected),
     }
@@ -2078,16 +2197,14 @@ pub async fn enqueue(
 
 pub async fn subscribe(
     connector: &Connector,
-    bot: u64,
+    body: BotsRequest,
     chunks: Channel<ChunkDto>,
     keep_alive: KeepAlive,
 ) -> Result<bool, CommandError> {
     let mut client = connector.connect().await?;
     let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
     tokio::spawn(async move {
-        let stream = client
-            .request_stream::<Bots>(BotsRequest::Subscribe(BotId(bot)))
-            .await;
+        let stream = client.request_stream::<Bots>(body).await;
         let (response, events) = match stream {
             Ok(pair) => pair,
             Err(error) => {
