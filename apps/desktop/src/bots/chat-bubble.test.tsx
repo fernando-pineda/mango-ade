@@ -4,6 +4,22 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { QuoteJumpContext, QuotedReply, ReplyPreview, SwipeToReply } from "./chat-bubble"
+import type { Bot } from "./ipc"
+import { botsStore } from "./store"
+
+const BOT: Bot = {
+  id: 3,
+  spec: {
+    name: "Ada",
+    avatar: { shape: "circle", color: "#ff6a1a" },
+    provider: "demo",
+    model: null,
+    effort: null,
+    soul: "",
+    instructions: "",
+    extra_args: "",
+  },
+}
 
 function pointer(type: string, pointerType: string, x: number, y: number): Event {
   const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y })
@@ -34,7 +50,7 @@ describe("ReplyPreview", () => {
   it("shows who is quoted and what, and cancels with the button or Escape", () => {
     const onCancel = vi.fn()
     act(() => {
-      root.render(<ReplyPreview target={target} onCancel={onCancel} />)
+      root.render(<ReplyPreview place="mac" target={target} onCancel={onCancel} />)
     })
     expect(host.querySelector("[data-reply-preview]")?.textContent).toContain("Adaship it on Friday")
     act(() => {
@@ -50,7 +66,7 @@ describe("ReplyPreview", () => {
   it("leaves an Escape that something else already handled alone", () => {
     const onCancel = vi.fn()
     act(() => {
-      root.render(<ReplyPreview target={target} onCancel={onCancel} />)
+      root.render(<ReplyPreview place="mac" target={target} onCancel={onCancel} />)
     })
     const handled = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })
     handled.preventDefault()
@@ -61,13 +77,66 @@ describe("ReplyPreview", () => {
   })
 })
 
+describe("quote author avatar", () => {
+  beforeEach(() => {
+    vi.stubGlobal("IntersectionObserver", class { observe() {} disconnect() {} unobserve() {} })
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
+  })
+
+  afterEach(() => {
+    botsStore.set(new Map())
+    vi.unstubAllGlobals()
+  })
+
+  const seed = () => {
+    botsStore.set(new Map([["mac", { bots: [{ bot: BOT, replying: false }], providers: null, error: null, providersError: null }]]))
+  }
+  const avatars = () => host.querySelectorAll("[data-quoted-reply] canvas, [data-reply-preview] canvas").length
+
+  it("shows the quoted agent's avatar in the bubble quote and the composer preview", () => {
+    seed()
+    act(() => {
+      root.render(
+        <>
+          <QuotedReply place="mac" reply={{ messageId: 9, author: "Ada", bot: 3, excerpt: "hello" }} />
+          <ReplyPreview place="mac" target={{ messageId: 9, author: "Ada", bot: 3, excerpt: "hello" }} onCancel={vi.fn()} />
+        </>,
+      )
+    })
+    expect(avatars()).toBe(2)
+  })
+
+  it("shows no avatar when the owner is quoted or the agent is unknown", () => {
+    seed()
+    act(() => {
+      root.render(
+        <>
+          <QuotedReply place="mac" reply={{ messageId: 9, author: "You", excerpt: "hello" }} />
+          <QuotedReply place="mac" reply={{ messageId: 10, author: "Ghost", bot: 99, excerpt: "hello" }} />
+          <ReplyPreview place="other" target={{ messageId: 9, author: "Ada", bot: 3, excerpt: "hello" }} onCancel={vi.fn()} />
+        </>,
+      )
+    })
+    expect(avatars()).toBe(0)
+  })
+
+  it("renders the excerpt as a clamped last child with no block elements inside the button", () => {
+    act(() => {
+      root.render(<QuotedReply place="mac" reply={{ messageId: 9, author: "You", excerpt: "x ".repeat(200) }} />)
+    })
+    const quote = host.querySelector("[data-quoted-reply]")
+    expect(quote?.querySelector("p, div")).toBeNull()
+    expect(quote?.lastElementChild?.className).toContain("line-clamp-2")
+  })
+})
+
 describe("QuotedReply", () => {
   it("jumps to the quoted message when it is pressed", () => {
     const jump = vi.fn()
     act(() => {
       root.render(
         <QuoteJumpContext value={jump}>
-          <QuotedReply reply={{ messageId: 9, author: "Bob", excerpt: "hello" }} />
+          <QuotedReply place="mac" reply={{ messageId: 9, author: "Bob", excerpt: "hello" }} />
         </QuoteJumpContext>,
       )
     })

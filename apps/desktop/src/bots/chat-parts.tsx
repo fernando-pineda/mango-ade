@@ -90,7 +90,7 @@ export function PartView({ owner, part, live }: { owner: Owner; part: PartDto; l
         </Suspense>
       )
     case "reply":
-      return <QuotedReply reply={part} />
+      return <QuotedReply place={owner.place} reply={part} />
   }
 }
 

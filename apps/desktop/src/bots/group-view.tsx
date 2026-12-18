@@ -279,6 +279,7 @@ function GroupComposer({ place, listed, members, chat }: { place: PlaceId; liste
       {reply === undefined ? null : (
         <ReplyPreview
           className="mb-2"
+          place={place}
           target={reply}
           onCancel={() => {
             setReplyTarget(groupKey(place, group.id), undefined)

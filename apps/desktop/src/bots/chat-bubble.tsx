@@ -4,11 +4,14 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { ActionButton } from "@/components/application/agent-chat/agent-chat-message"
 import { Button } from "@/components/base/buttons/button"
 import { useNow } from "@/lib/clock"
+import type { PlaceId } from "@/lib/ipc"
 import { createStore } from "@/lib/store"
 import { cx } from "@/utils/cx"
 
+import { BotAvatar } from "./bot-avatar"
 import { dayLabel, formatMessageMoment, formatMessageTime } from "./chat-time"
 import type { ReplyTarget } from "./ipc"
+import { botsStore } from "./store"
 
 const HIGHLIGHT_MS = 1400
 const SWIPE_DEADZONE_PX = 8
@@ -88,12 +91,24 @@ function plainExcerpt(excerpt: string): string {
   return excerpt.replace(/(\*\*|__|~~|`)/g, "")
 }
 
-export function QuotedReply({ reply }: { reply: ReplyTarget }) {
+function QuoteAuthor({ place, target }: { place: PlaceId; target: ReplyTarget }) {
+  const bot = botsStore.use((current) =>
+    target.bot === undefined ? undefined : current.get(place)?.bots.find((listed) => listed.bot.id === target.bot)?.bot,
+  )
+  return (
+    <span className="flex min-w-0 items-center gap-1.5">
+      {bot === undefined ? null : <BotAvatar avatar={bot.spec.avatar} size={16} still />}
+      <span className="min-w-0 truncate text-caption-1-medium text-text-primary">{target.author}</span>
+    </span>
+  )
+}
+
+export function QuotedReply({ place, reply }: { place: PlaceId; reply: ReplyTarget }) {
   const jump = useContext(QuoteJumpContext)
   const excerpt = plainExcerpt(reply.excerpt)
   return (
     <button
-      className="flex w-full min-w-0 cursor-pointer flex-col rounded-lg border-s-4 border-border-focus-ring bg-background-secondary-default px-2.5 py-1.5 text-start"
+      className="flex w-full min-w-0 cursor-pointer flex-col gap-0.5 rounded-lg border border-separator-border bg-background-secondary-default px-2.5 py-1.5 text-start"
       data-quoted-reply={reply.messageId}
       title={excerpt}
       type="button"
@@ -101,8 +116,8 @@ export function QuotedReply({ reply }: { reply: ReplyTarget }) {
         jump(reply.messageId)
       }}
     >
-      <span className="truncate text-caption-1-medium text-text-primary">{reply.author}</span>
-      <span className="line-clamp-2 text-caption-1-regular text-text-secondary [overflow-wrap:anywhere]">{excerpt}</span>
+      <QuoteAuthor place={place} target={reply} />
+      <span className="line-clamp-2 w-full min-w-0 overflow-hidden text-caption-1-regular text-text-secondary [overflow-wrap:anywhere]">{excerpt}</span>
     </button>
   )
 }
@@ -126,7 +141,7 @@ export function ReplyButton({ onReply }: { onReply: () => void }) {
   )
 }
 
-export function ReplyPreview({ target, className, onCancel }: { target: ReplyTarget; className?: string; onCancel: () => void }) {
+export function ReplyPreview({ place, target, className, onCancel }: { place: PlaceId; target: ReplyTarget; className?: string; onCancel: () => void }) {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !event.defaultPrevented) onCancel()
@@ -141,8 +156,8 @@ export function ReplyPreview({ target, className, onCancel }: { target: ReplyTar
       className={cx("flex min-w-0 items-center gap-2 rounded-2xl border border-separator-border bg-background-primary-default p-1.5 shadow-xs", className)}
       data-reply-preview=""
     >
-      <div className="flex min-w-0 flex-1 flex-col border-s-4 border-border-focus-ring ps-2.5">
-        <span className="truncate text-caption-1-medium text-text-primary">{target.author}</span>
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5 px-2">
+        <QuoteAuthor place={place} target={target} />
         <span className="truncate text-caption-1-regular text-text-secondary">{plainExcerpt(target.excerpt)}</span>
       </div>
       <Button iconOnly aria-label="Cancel reply" data-reply-cancel="" leadingIcon={RiCloseLine} size="xs" variant="quiet" onClick={onCancel} />

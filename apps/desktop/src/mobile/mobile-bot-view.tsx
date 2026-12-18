@@ -102,6 +102,7 @@ function LoadedBotPane({
             {reply === undefined ? null : (
               <ReplyPreview
                 className="mb-2"
+                place={place}
                 target={reply}
                 onCancel={() => {
                   setReplyTarget(botKey(place, bot.id), undefined)

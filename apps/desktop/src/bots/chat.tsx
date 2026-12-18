@@ -514,6 +514,7 @@ export function DesktopComposer({ place, bot, chat }: { place: PlaceId; bot: Bot
       {reply === undefined ? null : (
         <ReplyPreview
           className="mb-2"
+          place={place}
           target={reply}
           onCancel={() => {
             setReplyTarget(botKey(place, bot.id), undefined)

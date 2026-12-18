@@ -95,6 +95,7 @@ export function MobileGroupPane({
           reply === undefined ? null : (
             <ReplyPreview
               className="mb-2"
+              place={place}
               target={reply}
               onCancel={() => {
                 setReplyTarget(groupKey(place, group.id), undefined)
