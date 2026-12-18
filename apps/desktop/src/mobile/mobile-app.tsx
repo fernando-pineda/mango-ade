@@ -29,7 +29,6 @@ import {
 } from "./mobile-places"
 import { subscribeForegroundRecovery, subscribeNetworkRecovery } from "./mobile-reconnect"
 import { MobileNewSessionDialog, MobileSettingsScreen, MobileVaultScreen } from "./mobile-screens"
-import { MobileScheduledView } from "./mobile-scheduled-view"
 import { useStartupBotRestore } from "./mobile-startup"
 import { useLeftEdgeSwipe, useMobileViewportLock } from "./mobile-viewport"
 
@@ -133,8 +132,6 @@ export function MobileApp() {
             <Suspense fallback={<div className="flex-1 bg-background-full" />}>
               <MobileBotView restoring={restoring} onOpenDrawer={openDrawer} />
             </Suspense>
-          ) : view === "scheduled" ? (
-            <MobileScheduledView places={remotes} onOpenDrawer={openDrawer} />
           ) : view === "apps" ? (
             <Suspense fallback={<div className="flex-1 bg-background-full" />}>
               <MobileAppsView places={remotes} onOpenDrawer={openDrawer} />

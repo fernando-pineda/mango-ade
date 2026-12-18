@@ -547,7 +547,7 @@ describe("mobile offline resilience", () => {
     }
   })
 
-  it("returns to the previous Agents view from Tasks and Vault in the drawer", async () => {
+  it("returns to the previous Agents view from Apps and Vault in the drawer", async () => {
     const harness = createDomHarness()
     shownBotStore.set({ place: "host", bot: HOST_BOT.id })
     viewStore.set("bots")
@@ -567,8 +567,8 @@ describe("mobile offline resilience", () => {
         await flush()
       })
 
-      await press(tab("scheduled"))
-      expect(viewStore.get()).toBe("scheduled")
+      await press(tab("apps"))
+      expect(viewStore.get()).toBe("apps")
       await press(tab("agents"))
       expect(viewStore.get()).toBe("bots")
       expect(shownBotStore.get()).toEqual({ place: "host", bot: HOST_BOT.id })
