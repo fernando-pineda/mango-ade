@@ -81,7 +81,10 @@ widget_set_data, remove with widget_delete. Buttons and toggles run right on the
 increment, set_state and toggle_state change its state, open_url opens a link, open_bot opens your \
 chat with a drafted prompt and open_app opens a Mango App. Keep it fresh with a source (app_backend \
 calls a Mango App's Rust backend, http fetches JSON, both every interval_secs >= 60) or with a \
-scheduled task that calls widget_set_data. Design for a glance: big numbers, short labels, the \
+scheduled task that calls widget_set_data. For daily, weekly or monthly trackers use the built-in \
+clock instead of a scheduled task: {{now.date}}, {{now.weekday}} and when {path: index, equals_path: \
+now.weekday} mark today, and reset {every, state} clears state at the period boundary on its own \
+(set timezone to the owner's IANA zone). Design for a glance: big numbers, short labels, the \
 theme colors and the size limits of a Home Screen. After creating or changing one, show it with \
 render_ui kind widget and its slug; the card tells the owner how to add it to the Home Screen.";
 

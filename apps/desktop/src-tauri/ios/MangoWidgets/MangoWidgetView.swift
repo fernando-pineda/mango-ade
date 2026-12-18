@@ -73,10 +73,9 @@ func mangoLink(_ path: String, _ query: [URLQueryItem] = []) -> URL? {
   return components?.url
 }
 
-func tapURL(_ widget: SnapshotWidget) -> URL? {
+func tapURL(_ widget: SnapshotWidget, at date: Date) -> URL? {
   let fallback = mangoLink("widget/\(linkComponent(widget.place))/\(linkComponent(widget.slug))")
-  let scope = WidgetScope(
-    state: widget.spec["state"] ?? .object([:]), data: widget.spec["data"] ?? .object([:]))
+  let scope = widget.scope(at: date)
   guard let raw = widget.spec["url"]?.string, case let target = scope.render(raw), !target.isEmpty
   else { return fallback }
   if target.lowercased().hasPrefix("mango://") { return URL(string: target) ?? fallback }
@@ -108,7 +107,7 @@ struct MangoWidgetView: View {
       let theme = WidgetTheme(widget.spec)
       content(widget, theme: theme)
         .foregroundStyle(theme.text)
-        .widgetURL(tapURL(widget))
+        .widgetURL(tapURL(widget, at: entry.date))
         .containerBackground(for: .widget) {
           Rectangle().fill(theme.fill(theme.background) ?? AnyShapeStyle(Color(.systemBackground)))
         }
@@ -137,8 +136,7 @@ struct MangoWidgetView: View {
         .multilineTextAlignment(.center)
     } else {
       let layout = widget.spec["layouts"]?[size] ?? widget.spec["layout"] ?? .null
-      let scope = WidgetScope(
-        state: widget.spec["state"] ?? .object([:]), data: widget.spec["data"] ?? .object([:]))
+      let scope = widget.scope(at: entry.date)
       NodeView(
         node: layout, scope: scope,
         context: NodeContext(widget: widget, theme: theme, linkToken: entry.linkToken))

@@ -10,6 +10,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+jiff.workspace = true
 mango-daemon.workspace = true
 mango-protocol.workspace = true
 reqwest.workspace = true
@@ -22,4 +23,4 @@ tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 [dev-dependencies]
 mango-client.workspace = true
 mango-transport.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "test-util", "time"] }

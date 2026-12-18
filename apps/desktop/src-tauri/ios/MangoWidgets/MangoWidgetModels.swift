@@ -137,6 +137,7 @@ struct WidgetScope {
   var data: JSONValue
   var item: JSONValue?
   var index: Int?
+  var now: JSONValue?
 
   func lookup(_ path: String) -> JSONValue? {
     var segments = path.trimmingCharacters(in: .whitespaces).split(
@@ -153,6 +154,9 @@ struct WidgetScope {
       current = item
     case "index":
       return index.map { .number(Double($0)) }
+    case "now":
+      guard let now = now else { return nil }
+      current = now
     default: return nil
     }
     for (position, segment) in segments.enumerated() {
@@ -216,7 +220,13 @@ struct WidgetScope {
     guard let condition = node["when"], let path = condition["path"]?.string else { return true }
     let value = lookup(path)
     var shown: Bool
-    if let expected = condition["equals"] {
+    if let other = condition["equals_path"]?.string {
+      if let value = value, let expected = lookup(other) {
+        shown = value == expected
+      } else {
+        shown = false
+      }
+    } else if let expected = condition["equals"] {
       shown = (value ?? .null) == expected
     } else {
       shown = value?.truthy ?? false
@@ -224,6 +234,66 @@ struct WidgetScope {
     if condition["not"]?.truthy == true { shown.toggle() }
     return shown
   }
+}
+
+private let weekdayNames = [
+  "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
+]
+private let monthNames = [
+  "January", "February", "March", "April", "May", "June", "July", "August", "September",
+  "October", "November", "December",
+]
+
+func widgetCalendar(_ zone: TimeZone) -> Calendar {
+  var calendar = Calendar(identifier: .gregorian)
+  calendar.timeZone = zone
+  return calendar
+}
+
+func nowScope(_ date: Date, _ zone: TimeZone) -> JSONValue {
+  let calendar = widgetCalendar(zone)
+  let parts = calendar.dateComponents([.year, .month, .day, .hour, .weekday], from: date)
+  let year = parts.year ?? 0
+  let month = parts.month ?? 1
+  let day = parts.day ?? 1
+  let weekday = ((parts.weekday ?? 2) + 5) % 7
+  let weekdayName = weekdayNames[weekday]
+  let monthName = monthNames[month - 1]
+  return .object([
+    "date": .string(String(format: "%04d-%02d-%02d", year, month, day)),
+    "year": .number(Double(year)),
+    "month": .number(Double(month)),
+    "day": .number(Double(day)),
+    "weekday": .number(Double(weekday)),
+    "weekday_name": .string(weekdayName),
+    "weekday_short": .string(String(weekdayName.prefix(3))),
+    "month_name": .string(monthName),
+    "month_short": .string(String(monthName.prefix(3))),
+    "hour": .number(Double(parts.hour ?? 0)),
+    "days_in_month": .number(Double(calendar.range(of: .day, in: .month, for: date)?.count ?? 0)),
+  ])
+}
+
+func rolled(_ spec: JSONValue, at date: Date) -> JSONValue {
+  guard case .object(var map) = spec, case .object(var reset)? = map["reset"],
+    case .object(let patch)? = reset["state"],
+    let upcoming = reset["upcoming"]?.array?.compactMap(\.number)
+  else { return spec }
+  let now = date.timeIntervalSince1970 * 1000
+  guard let last = upcoming.filter({ $0 <= now }).max() else { return spec }
+  var state = map["state"]?.object ?? [:]
+  for (key, value) in patch {
+    if value == .null {
+      state.removeValue(forKey: key)
+    } else {
+      state[key] = value
+    }
+  }
+  reset["upcoming"] = .array(upcoming.filter { $0 > now }.map(JSONValue.number))
+  reset["last_at"] = .number(last)
+  map["state"] = .object(state)
+  map["reset"] = .object(reset)
+  return .object(map)
 }
 
 private func child(_ value: JSONValue, _ segment: String) -> JSONValue? {
@@ -342,6 +412,26 @@ struct SnapshotWidget: Codable, Hashable {
   var title: String { spec["title"]?.string ?? slug }
   var icon: String { spec["icon"]?.string ?? "square.grid.2x2" }
   var details: String { spec["description"]?.string ?? "" }
+  var timeZone: TimeZone { spec["timezone"]?.string.flatMap(TimeZone.init(identifier:)) ?? .current }
+
+  var usesClock: Bool {
+    spec["reset"]?.object != nil
+      || [spec["layout"], spec["layouts"], spec["url"]].contains {
+        $0?.jsonString().range(of: #""now\.|\{\{\s*now\."#, options: .regularExpression) != nil
+      }
+  }
+
+  func at(_ date: Date) -> SnapshotWidget {
+    var widget = self
+    widget.spec = rolled(spec, at: date)
+    return widget
+  }
+
+  func scope(at date: Date) -> WidgetScope {
+    WidgetScope(
+      state: spec["state"] ?? .object([:]), data: spec["data"] ?? .object([:]),
+      now: nowScope(date, timeZone))
+  }
 }
 
 struct WidgetSnapshot: Codable {
@@ -392,7 +482,7 @@ enum WidgetStore {
         let data = try Data(contentsOf: snapshotTarget)
         var snapshot = try JSONDecoder().decode(WidgetSnapshot.self, from: data)
         guard let index = snapshot.widgets.firstIndex(where: { $0.id == id }) else { return }
-        var widget = snapshot.widgets[index]
+        var widget = snapshot.widgets[index].at(Date())
         var state = widget.spec["state"] ?? .object([:])
         let changed = try applyAction(action, to: &state)
         guard changed || action["type"]?.string == "refresh" else { return }
