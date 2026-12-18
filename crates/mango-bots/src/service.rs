@@ -632,6 +632,7 @@ struct Running {
     session: String,
     key: String,
     primed: bool,
+    system_delivered: bool,
     caps: PromptCaps,
 }
 
@@ -3957,13 +3958,12 @@ impl<H: Host> Shared<H> {
                     return Err(ReplyError::Fatal(describe(&error)));
                 }
             };
-            let mut system =
-                context::system_prompt(bot, &self.workspace(bot.id), settings.generative_ui);
-            if let Ok(workers) = self.workers(bot.id).await
-                && !workers.is_empty()
-            {
-                system.push_str(&context::live_workers(&workers));
-            }
+            let system = context::first_prompt_system(
+                (!running.system_delivered).then(|| {
+                    context::system_prompt(bot, &self.workspace(bot.id), settings.generative_ui)
+                }),
+                &self.workers(bot.id).await.unwrap_or_default(),
+            );
             let prior_recent = context::without_unseen(recent, unseen);
             let wake_up = self
                 .live()
@@ -3971,7 +3971,7 @@ impl<H: Host> Shared<H> {
                 .get(&bot.id)
                 .is_some_and(|state| state.wake_up)
                 || context::woke_from_compaction(&prior_recent);
-            context::first_prompt(Some(&system), wake_up, &memory, &prior_recent, &body)
+            context::first_prompt(system.as_deref(), wake_up, &memory, &prior_recent, &body)
         };
         let blocks = match self.prompt_blocks(bot.id, running.caps, prompt_text, &attached) {
             Ok(blocks) => blocks,
@@ -4212,7 +4212,7 @@ impl<H: Host> Shared<H> {
                         self.import_tool_images(running.bot, turn, import).await;
                     }
                 }
-                result = &mut request => break result.map(|_| ()),
+                result = &mut request => break result,
                 () = turn.stop.cancelled(), if cancelled_at.is_none() => {
                     running.agent.notify("session/cancel", json!({ "sessionId": running.session }));
                     cancelled_at = Some(Instant::now());
@@ -4228,7 +4228,11 @@ impl<H: Host> Shared<H> {
                 self.import_tool_images(running.bot, turn, import).await;
             }
         }
-        result
+        let reply = result?;
+        match acp::premature_stop(&reply) {
+            Some(error) if !turn.stop.is_cancelled() => Err(error),
+            _ => Ok(()),
+        }
     }
 
     fn choice_lock(&self, bot: BotId) -> Arc<tokio::sync::Mutex<()>> {
@@ -4507,6 +4511,7 @@ impl<H: Host> Shared<H> {
             session: session_id,
             key,
             primed: false,
+            system_delivered: mode.is_some(),
             caps,
         })
     }

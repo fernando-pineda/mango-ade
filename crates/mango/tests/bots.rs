@@ -543,7 +543,7 @@ async fn models_and_efforts_come_from_the_agent_and_switch_live_and_across_fresh
     assert_eq!(max.effort.as_deref(), Some("max"));
     assert_eq!(
         said(&host.turn(bot, "context").await),
-        "model=\"fake-large\" effort=\"max\" system=\"override\" first=true"
+        "model=\"fake-large\" effort=\"max\" system=\"append\" first=false"
     );
 
     let plain = session_options(&host, set_model(bot, "fake-plain")).await;
@@ -566,7 +566,7 @@ async fn models_and_efforts_come_from_the_agent_and_switch_live_and_across_fresh
     ));
     assert_eq!(
         said(&host.turn(bot, "context").await),
-        "model=\"fake-large\" effort=\"max\" system=\"override\" first=true"
+        "model=\"fake-large\" effort=\"max\" system=\"append\" first=true"
     );
     let BotsResponse::Bots(listed) = host.request(BotsRequest::List).await else {
         panic!("no bots");
@@ -590,7 +590,7 @@ async fn models_and_efforts_come_from_the_agent_and_switch_live_and_across_fresh
     assert_eq!(edited.spec.effort.as_deref(), Some("max"));
     assert_eq!(
         said(&host.turn(bot, "context").await),
-        "model=\"fake-large\" effort=\"max\" system=\"override\" first=true"
+        "model=\"fake-large\" effort=\"max\" system=\"append\" first=true"
     );
 }
 
@@ -658,7 +658,7 @@ async fn a_bot_replies_prompts_an_agent_and_is_held_to_its_tools() {
     let first = host.turn(bot, "context").await;
     assert_eq!(
         said(&first),
-        "model=\"fake-small\" effort=\"high\" system=\"override\" first=true"
+        "model=\"fake-small\" effort=\"high\" system=\"append\" first=false"
     );
     assert_eq!(first.last(), Some(&BotEvent::Finished));
     let echoed = host.turn(bot, "echo hello there").await;
@@ -752,7 +752,7 @@ async fn a_bot_replies_prompts_an_agent_and_is_held_to_its_tools() {
     assert!(matches!(updated, BotsResponse::Bot(_)), "{updated:?}");
     assert_eq!(
         said(&host.turn(bot, "context").await),
-        "model=\"fake-small\" effort=\"high\" system=\"override\" first=true"
+        "model=\"fake-small\" effort=\"high\" system=\"append\" first=true"
     );
 
     host.mango(&["session", "close", &agent.0.to_string()]);
@@ -884,7 +884,7 @@ async fn a_bot_and_its_memory_survive_a_daemon_restart() {
     );
     assert_eq!(
         said(&host.turn(bot, "context").await),
-        "model=\"fake-small\" effort=\"medium\" system=\"override\" first=true"
+        "model=\"fake-small\" effort=\"medium\" system=\"append\" first=true"
     );
 }
 
@@ -1245,7 +1245,7 @@ async fn bot_tools_are_a_closed_set_and_act_only_on_own_reporting_workers() {
     assert_eq!(low.effort.as_deref(), Some("low"));
     assert_eq!(
         said(&host.turn(bot, "context").await),
-        "model=\"fake-small\" effort=\"low\" system=\"override\" first=true"
+        "model=\"fake-small\" effort=\"low\" system=\"append\" first=true"
     );
 
     let demo = host.turn(bot, &format!("demo {}", agent.0)).await;
@@ -4326,16 +4326,22 @@ async fn the_daemon_base_prompt_and_hidden_reminder_inject_and_custom_instructio
     host.turn(bot, "second message").await;
 
     let captured = read_captured_events(&with_sys_log);
-    let sys_text = captured
+    let session_new = captured
         .iter()
         .find(|entry| entry["method"] == "session/new")
-        .unwrap()["systemPrompt"]["content"][0]["text"]
+        .unwrap();
+    assert_eq!(
+        session_new["systemPrompt"]["mode"], "append",
+        "the provider's own coding-agent prompt must be kept"
+    );
+    let sys_text = session_new["systemPrompt"]["content"][0]["text"]
         .as_str()
         .unwrap();
     assert!(
         sys_text.contains("Base rules (always apply"),
         "expected the daemon base prompt in session/new: {sys_text}"
     );
+    assert!(sys_text.contains("never announce what you are about to check"));
     assert!(sys_text.contains("orchestrator of your own workers"));
     assert!(sys_text.contains("knowledge_for"));
     assert!(sys_text.contains("knowledge_save"));
@@ -4350,6 +4356,12 @@ async fn the_daemon_base_prompt_and_hidden_reminder_inject_and_custom_instructio
         .map(|entry| entry["text"].as_str().unwrap())
         .collect();
     assert_eq!(prompt_texts.len(), 2, "{prompt_texts:?}");
+    for text in &prompt_texts {
+        assert!(
+            !text.contains("Base rules (always apply"),
+            "the system prompt must not be sent twice: {text}"
+        );
+    }
     let override_clause = "If the owner explicitly instructs you to do something directly, do it directly — the user's explicit instructions take priority over this preference.";
     for (idx, text) in prompt_texts.iter().enumerate() {
         assert!(

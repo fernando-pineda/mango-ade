@@ -47,12 +47,16 @@ pub(crate) fn prompt(snapshot: &Snapshot<'_>) -> String {
          reply in the chat, in the owner's language, using the context below.\n\n\
          Voice:\n{voice}\n\n\
          Pick one action for the owner's message:\n\
-         - answer: a question about status or progress, a clarification, or information the context \
-         below already holds. Answer it directly; the main session does not see it.\n\
-         - queue: a new request, a change, a follow-up task, or anything that needs tools or work. \
-         Reply with one short sentence that it will be done right after the current task; the main \
-         session does it next.\n\
-         When unsure, pick queue.{forced}\n\n\
+         - answer: only a question that the conversation and the current task shown below already \
+         answer completely, with no tool use and no future action, such as how the task is going or \
+         what you said earlier. Answer it directly in the present or past tense; never promise to \
+         look, check or do anything later. The main session does not see an answer.\n\
+         - queue: everything else. Any request to check, verify, look up, inspect or run something, \
+         to test whether a command, CLI or tool works or is available, to change or build \
+         something, or to do any work at all, even a quick one or one phrased as a question. Reply \
+         with one short sentence that it will be done right after the current task, without \
+         claiming a result you do not have; the main session does it next with its tools.\n\
+         A message that mixes a question and a request is queue. When unsure, pick queue.{forced}\n\n\
          Format: the first line is exactly answer or queue, then a blank line, then your reply to the \
          owner.\n",
         name = bot.spec.name,
@@ -343,9 +347,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_prompt_carries_the_persona_live_progress_and_the_owner_message_last() {
-        let bot = Bot {
+    fn bot() -> Bot {
+        Bot {
             id: BotId(1),
             spec: BotSpec {
                 name: "Kinal".to_owned(),
@@ -362,7 +365,12 @@ mod tests {
                 workspace: None,
                 extra_args: String::new(),
             },
-        };
+        }
+    }
+
+    #[test]
+    fn the_prompt_carries_the_persona_live_progress_and_the_owner_message_last() {
+        let bot = bot();
         let recent = [ChatMessage {
             id: 1,
             role: Role::User,
@@ -429,5 +437,47 @@ mod tests {
         assert!(!primed.contains("<conversation>"));
         assert!(primed.contains("No progress yet"));
         assert!(!primed.contains("so pick queue"));
+    }
+
+    #[test]
+    fn the_prompt_sends_every_check_or_action_request_to_the_main_session() {
+        let bot = bot();
+        let text = prompt(&Snapshot {
+            bot: &bot,
+            recent: None,
+            request: Some("refactor"),
+            parts: &[],
+            workers: &[],
+            queued: &[],
+            text: "can you check if gh works?",
+            attachments: &[],
+        });
+        for expected in [
+            "answer: only a question that the conversation and the current task shown below already answer completely, with no tool use and no future action",
+            "never promise to look, check or do anything later",
+            "queue: everything else. Any request to check, verify, look up, inspect or run something",
+            "to test whether a command, CLI or tool works or is available",
+            "even a quick one or one phrased as a question",
+            "without claiming a result you do not have",
+            "A message that mixes a question and a request is queue. When unsure, pick queue.",
+        ] {
+            assert!(text.contains(expected), "{expected} missing from {text}");
+        }
+    }
+
+    #[test]
+    fn an_unlabelled_or_ambiguous_reply_defaults_to_the_queue() {
+        for reply in [
+            "Sure, I will check that right away.",
+            "maybe\nanswer later",
+            "answering: done",
+            "queued up",
+        ] {
+            assert!(
+                matches!(parse(reply), Some(Classified::Queue(_))),
+                "{reply:?}: {:?}",
+                parse(reply)
+            );
+        }
     }
 }
