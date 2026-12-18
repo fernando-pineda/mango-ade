@@ -438,6 +438,41 @@ token = "file-token"
     }
 
     #[test]
+    fn empty_built_in_defaults_are_ignored() {
+        let empty = RelayDefaults {
+            url: Some(""),
+            token: Some(""),
+        };
+        assert_eq!(resolve(None, &[], empty).relay, None);
+        let url_only = RelayDefaults {
+            url: BUILT_IN.url,
+            token: Some(" "),
+        };
+        assert_eq!(
+            resolve(None, &[], url_only).relay,
+            Some(RelayConfig {
+                url: "https://push.mango.example".to_owned(),
+                token: None,
+            })
+        );
+    }
+
+    #[test]
+    fn relay_url_keeps_its_path_prefix() {
+        assert_eq!(
+            resolve(
+                None,
+                &[(ENV_RELAY_URL, "https://relay.example.com/mango-push/")],
+                NO_DEFAULTS
+            )
+            .relay
+            .map(|relay| relay.url)
+            .as_deref(),
+            Some("https://relay.example.com/mango-push")
+        );
+    }
+
+    #[test]
     fn plain_http_relay_is_refused_except_on_loopback() {
         assert_eq!(
             resolve(
