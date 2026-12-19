@@ -20,6 +20,7 @@ import { ModsMachines } from "@/mods/machines"
 import { requestClose } from "@/state/close-confirmation"
 import { draggedSession } from "@/state/drag"
 import { keepAwakeStore, loadKeepAwake, toggleKeepAwake } from "@/state/keep-awake"
+import { liveStore, openLiveControl, toggleLive } from "@/live-control/store"
 import { hasDisplay, placesStore, type SessionEntry, type SessionKey } from "@/state/places"
 import { toggleView, viewStore } from "@/state/view"
 import { openSession, openTab, placeSession, toggleCollapsed, togglePin, workspaceStore } from "@/state/workspace"
@@ -121,12 +122,18 @@ export function AgentsSidebar() {
 function SidebarFooter() {
   const places = placesStore.use((state) => state.places)
   const keepAwake = keepAwakeStore.use((state) => state)
+  const available = liveStore.use((state) => state.status?.available === true)
+  const enabled = liveStore.use((state) => state.enabled)
+  const pending = liveStore.use((state) => state.pending)
+  const error = liveStore.use((state) => state.error)
   useEffect(() => {
     void loadKeepAwake()
+    openLiveControl()
   }, [])
   return (
     <SidebarFooterNav
       keepAwake={keepAwake}
+      live={available ? { enabled, pending, error } : undefined}
       machines={<ModsMachines places={places} />}
       places={places}
       onSelect={(view) => {
@@ -134,6 +141,9 @@ function SidebarFooter() {
       }}
       onToggleKeepAwake={() => {
         void toggleKeepAwake()
+      }}
+      onToggleLive={() => {
+        void toggleLive()
       }}
     />
   )

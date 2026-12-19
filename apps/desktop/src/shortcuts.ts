@@ -49,7 +49,7 @@ export function actionFor(keys: Keys, mac: boolean): Action | null {
   return null
 }
 
-export type Surface = "terminals" | "display" | "bot" | "control" | "live"
+export type Surface = "terminals" | "display" | "bot" | "control"
 
 export function actionOn(surface: Surface, keys: Keys, mac: boolean): Action | null {
   if (surface === "control") return null

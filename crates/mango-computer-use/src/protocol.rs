@@ -131,11 +131,20 @@ pub enum Action {
     OpenApp {
         name: String,
     },
+    QuitApp {
+        name: String,
+    },
     OpenUrl {
         url: String,
     },
     Menu {
         path: Vec<String>,
+    },
+    SetVolume {
+        percent: u32,
+    },
+    SetBrightness {
+        percent: u32,
     },
     Wait {
         ms: u64,
@@ -144,11 +153,6 @@ pub enum Action {
     ClearAnnotations,
     Speak {
         text: String,
-    },
-    AskConfirmation {
-        reason: String,
-        #[serde(default)]
-        pending_actions: Vec<Action>,
     },
     Done {
         #[serde(default)]
@@ -170,13 +174,15 @@ impl Action {
             Self::Type { .. } => "type",
             Self::Hotkey { .. } => "hotkey",
             Self::OpenApp { .. } => "open_app",
+            Self::QuitApp { .. } => "quit_app",
             Self::OpenUrl { .. } => "open_url",
             Self::Menu { .. } => "menu",
+            Self::SetVolume { .. } => "set_volume",
+            Self::SetBrightness { .. } => "set_brightness",
             Self::Wait { .. } => "wait",
             Self::Annotate(_) => "annotate",
             Self::ClearAnnotations => "clear_annotations",
             Self::Speak { .. } => "speak",
-            Self::AskConfirmation { .. } => "ask_confirmation",
             Self::Done { .. } => "done",
         }
     }
@@ -191,8 +197,11 @@ impl Action {
                 | Self::Type { .. }
                 | Self::Hotkey { .. }
                 | Self::OpenApp { .. }
+                | Self::QuitApp { .. }
                 | Self::OpenUrl { .. }
                 | Self::Menu { .. }
+                | Self::SetVolume { .. }
+                | Self::SetBrightness { .. }
         )
     }
 
@@ -216,6 +225,8 @@ pub struct ModelReply {
     pub actions: Vec<Action>,
     #[serde(default)]
     pub rejected: usize,
+    #[serde(default)]
+    pub look: bool,
 }
 
 #[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
@@ -250,9 +261,14 @@ pub fn parse_reply(raw: &str) -> Result<ModelReply, ReplyError> {
     let body = strip_fences(raw);
     let value: Value =
         serde_json::from_str(body).map_err(|error| ReplyError::NotJson(error.to_string()))?;
+    let mut look = false;
     let (say, items) = match value {
         Value::Array(items) => (None, items),
         Value::Object(mut object) => {
+            look = object
+                .remove("look")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false);
             let say = object
                 .remove("say")
                 .or_else(|| object.remove("thought"))
@@ -268,6 +284,7 @@ pub fn parse_reply(raw: &str) -> Result<ModelReply, ReplyError> {
     };
     let mut reply = ModelReply {
         say,
+        look,
         ..ModelReply::default()
     };
     for item in items {
@@ -276,7 +293,7 @@ pub fn parse_reply(raw: &str) -> Result<ModelReply, ReplyError> {
             Err(_) => reply.rejected += 1,
         }
     }
-    if reply.actions.is_empty() && reply.say.is_none() {
+    if reply.actions.is_empty() && reply.say.is_none() && !reply.look {
         return Err(ReplyError::Empty);
     }
     Ok(reply)
@@ -434,6 +451,12 @@ mod tests {
     #[test]
     fn guide_classification() {
         assert!(Action::OpenUrl { url: "x".into() }.is_input());
+        assert!(Action::QuitApp { name: "x".into() }.is_input());
+        assert!(Action::SetVolume { percent: 30 }.is_input());
+        assert_eq!(
+            Action::SetBrightness { percent: 30 }.kind(),
+            "set_brightness"
+        );
         assert!(!Action::Annotate(Annotation::default()).is_input());
         assert!(!Action::Speak { text: "hi".into() }.is_input());
     }

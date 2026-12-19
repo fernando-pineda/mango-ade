@@ -17,14 +17,19 @@ enum Permissions {
         default: "not_determined"
         }
         return [
-            "screenRecording": CGPreflightScreenCaptureAccess() ? "granted" : "denied",
-            "accessibility": AXIsProcessTrusted() ? "granted" : "denied",
+            "screenRecording": CGPreflightScreenCaptureAccess() ? "granted" : asked("screen_recording"),
+            "accessibility": AXIsProcessTrusted() ? "granted" : asked("accessibility"),
             "microphone": microphone,
             "speechRecognition": speech,
         ]
     }
 
+    private static func asked(_ kind: String) -> String {
+        UserDefaults.standard.bool(forKey: "requested.\(kind)") ? "denied" : "not_determined"
+    }
+
     static func request(_ kind: String) async {
+        UserDefaults.standard.set(true, forKey: "requested.\(kind)")
         switch kind {
         case "screen_recording":
             _ = CGRequestScreenCaptureAccess()

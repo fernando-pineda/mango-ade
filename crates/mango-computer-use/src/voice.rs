@@ -4,8 +4,7 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 pub enum VoiceEngine {
     #[default]
-    AppleOnDevice,
-    ParakeetTdtV3,
+    #[serde(other)]
     WhisperLargeV3Turbo,
 }
 
@@ -28,22 +27,32 @@ impl VoiceLanguage {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VoiceSettings {
     pub engine: VoiceEngine,
     pub language: VoiceLanguage,
     pub vad_sensitivity: f32,
     pub speak_feedback: bool,
+    pub microphone: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Microphone {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub default: bool,
 }
 
 impl Default for VoiceSettings {
     fn default() -> Self {
         Self {
-            engine: VoiceEngine::AppleOnDevice,
+            engine: VoiceEngine::WhisperLargeV3Turbo,
             language: VoiceLanguage::Auto,
             vad_sensitivity: 0.6,
             speak_feedback: false,
+            microphone: String::new(),
         }
     }
 }
@@ -70,29 +79,13 @@ pub struct VoiceModelInfo {
     pub download: bool,
 }
 
-pub const CATALOG: &[VoiceModelInfo] = &[
-    VoiceModelInfo {
-        engine: VoiceEngine::AppleOnDevice,
-        label: "Apple On-Device",
-        detail: "SpeechAnalyzer on macOS 26, SFSpeechRecognizer on-device before that. Built in, nothing to download.",
-        size_mb: 0,
-        download: false,
-    },
-    VoiceModelInfo {
-        engine: VoiceEngine::ParakeetTdtV3,
-        label: "Parakeet TDT v3",
-        detail: "Parakeet TDT 0.6B v3 on the Neural Engine through CoreML. 25 languages, streaming in 160 to 320 ms chunks.",
-        size_mb: 470,
-        download: true,
-    },
-    VoiceModelInfo {
-        engine: VoiceEngine::WhisperLargeV3Turbo,
-        label: "Whisper Large v3 Turbo",
-        detail: "WhisperKit CoreML model for mixed Spanish and English. Highest accuracy, more memory.",
-        size_mb: 1600,
-        download: true,
-    },
-];
+pub const CATALOG: &[VoiceModelInfo] = &[VoiceModelInfo {
+    engine: VoiceEngine::WhisperLargeV3Turbo,
+    label: "Whisper Large v3 Turbo",
+    detail: "The latest Whisper, compressed for this Mac with WhisperKit. Runs on this computer and understands Spanish and English, also mixed.",
+    size_mb: 632,
+    download: true,
+}];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -147,13 +140,13 @@ mod tests {
     #[test]
     fn status_wire_format_is_flat() {
         let status = VoiceModelStatus {
-            engine: VoiceEngine::ParakeetTdtV3,
+            engine: VoiceEngine::WhisperLargeV3Turbo,
             state: ModelState::Downloading { progress: 0.5 },
         };
         let json = serde_json::to_value(&status).unwrap();
         assert_eq!(
             json,
-            serde_json::json!({"engine": "parakeet_tdt_v3", "state": "downloading", "progress": 0.5})
+            serde_json::json!({"engine": "whisper_large_v3_turbo", "state": "downloading", "progress": 0.5})
         );
         assert_eq!(
             serde_json::from_value::<VoiceModelStatus>(json).unwrap(),
@@ -162,12 +155,16 @@ mod tests {
     }
 
     #[test]
-    fn catalog_has_only_local_engines() {
-        assert_eq!(CATALOG.len(), 3);
+    fn catalog_lists_every_engine() {
+        assert_eq!(CATALOG.len(), 1);
+        assert_eq!(
+            serde_json::from_str::<VoiceEngine>("\"parakeet_tdt_v3\"").unwrap(),
+            VoiceEngine::WhisperLargeV3Turbo
+        );
         assert!(
             CATALOG
                 .iter()
-                .all(|model| !model.detail.contains("API key"))
+                .all(|model| !model.detail.contains("mistral"))
         );
         assert_eq!(VoiceLanguage::Es.locale(), Some("es-ES"));
     }

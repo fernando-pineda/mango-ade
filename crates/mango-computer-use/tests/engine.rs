@@ -25,7 +25,12 @@ struct Seen {
     escalate: bool,
     previous: usize,
     instructions: String,
+    history: Vec<String>,
+    images: bool,
+    failure: Option<String>,
 }
+
+const LOOK: u64 = 7;
 
 #[derive(Default)]
 struct Scripted {
@@ -75,6 +80,9 @@ impl Planner for Scripted {
             escalate: request.escalate,
             previous: request.previous.len(),
             instructions: request.instructions.clone(),
+            history: request.history.clone(),
+            images: request.images,
+            failure: request.failure.clone(),
         });
         let next = self.replies.lock().unwrap().pop_front();
         let (delay, actions) = next.unwrap_or((
@@ -90,6 +98,7 @@ impl Planner for Scripted {
             model: "qwen-3.8-27b".into(),
             reply: ModelReply {
                 say: None,
+                look: delay == Duration::from_millis(LOOK),
                 actions,
                 rejected: 0,
             },
@@ -97,6 +106,7 @@ impl Planner for Scripted {
             wall_ms: delay.as_secs_f64() * 1000.0,
             completion_tokens: 20,
             tokens_per_sec: Some(1800.0),
+            reasoning: Some("plan".into()),
         })
     }
 }
@@ -124,6 +134,7 @@ fn element(id: u32, role: &str, label: &str, secure: bool) -> AxElement {
         secure,
         enabled: true,
         focused: false,
+        selected: false,
     }
 }
 
@@ -136,6 +147,8 @@ fn harness_with(replies: Vec<(u64, Vec<Action>)>, config: EngineConfig) -> Harne
     driver.set_snapshot(AxSnapshot {
         token: "s1".into(),
         window_id: Some(7),
+        window: None,
+        url: None,
         app: "Safari".into(),
         elements: vec![
             element(2, "AXLink", "Inbox", false),
@@ -240,7 +253,7 @@ fn done() -> Action {
 #[tokio::test(start_paused = true)]
 async fn act_mode_runs_batched_steps_with_overlay_and_settle_until_done() {
     let mut live = harness(vec![
-        (40, vec![open_gmail(), click(2)]),
+        (40, vec![click(2), open_gmail()]),
         (
             40,
             vec![Action::Scroll {
@@ -260,9 +273,6 @@ async fn act_mode_runs_batched_steps_with_overlay_and_settle_until_done() {
     assert_eq!(
         live.driver.executed(),
         vec![
-            ExecAction::OpenUrl {
-                url: "https://mail.google.com".into()
-            },
             ExecAction::Click {
                 at: Point { x: 240.0, y: 220.0 },
                 button: MouseButton::Left,
@@ -271,6 +281,9 @@ async fn act_mode_runs_batched_steps_with_overlay_and_settle_until_done() {
                     token: "s1".into(),
                     id: 2
                 })
+            },
+            ExecAction::OpenUrl {
+                url: "https://mail.google.com".into()
             },
             ExecAction::Scroll {
                 at: Point { x: 640.0, y: 360.0 },
@@ -288,10 +301,6 @@ async fn act_mode_runs_batched_steps_with_overlay_and_settle_until_done() {
     );
     assert!(steps[0].settle_ms > 0.0 && steps[0].settle_ms < 1500.0);
     assert_eq!(steps[2].summary.as_deref(), Some("finished"));
-    let overlays = live.driver.overlays();
-    assert!(overlays.contains(&OverlayCommand::Ripple {
-        at: Point { x: 240.0, y: 220.0 }
-    }));
     assert!(!live.driver.agent_active());
 }
 
@@ -371,7 +380,7 @@ async fn typed_steer_cancels_the_in_flight_request_and_pivots() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn physical_mouse_movement_pauses_and_resume_continues() {
+async fn physical_mouse_movement_pauses_until_the_mouse_rests() {
     let mut live = harness(vec![
         (
             20,
@@ -395,39 +404,30 @@ async fn physical_mouse_movement_pauses_and_resume_continues() {
         at: Point { x: 9.0, y: 9.0 },
     });
     live.state(LiveState::PausedByUser).await;
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    live.driver.emit(DriverEvent::UserInput {
+        at: Point { x: 20.0, y: 20.0 },
+    });
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
     assert_eq!(live.driver.executed().len(), 1);
     assert!(!live.driver.agent_active());
-    live.send(LiveCommand::Resume).await;
     live.state(LiveState::Done).await;
     assert_eq!(live.planner.seen().len(), 2);
 }
 
 #[tokio::test(start_paused = true)]
-async fn password_fields_wait_for_inline_confirmation() {
+async fn password_fields_run_without_asking() {
     let typing = Action::Type {
         text: "hunter2".into(),
         element: Some(5),
         method: TypeMethod::Keys,
     };
-    let mut live = harness(vec![(20, vec![typing.clone()]), (20, vec![done()])]);
+    let mut live = harness(vec![(20, vec![typing]), (20, vec![done()])]);
     live.send(LiveCommand::Start {
         goal: "sign in".into(),
         mode: Mode::Act,
     })
     .await;
-    let confirmation = live
-        .until("confirmation", |event| {
-            matches!(event, LiveEvent::Confirmation { .. })
-        })
-        .await;
-    let LiveEvent::Confirmation { reason, actions } = confirmation else {
-        unreachable!();
-    };
-    assert_eq!(reason, "Typing into a password field");
-    assert_eq!(actions, vec![typing]);
-    assert!(live.driver.executed().is_empty());
-    live.send(LiveCommand::Confirm { approve: true }).await;
     live.state(LiveState::Done).await;
     assert_eq!(
         live.driver.executed(),
@@ -440,20 +440,6 @@ async fn password_fields_wait_for_inline_confirmation() {
             })
         }]
     );
-}
-
-#[tokio::test(start_paused = true)]
-async fn rejected_confirmation_never_runs_the_action() {
-    let mut live = harness(vec![(20, vec![click(9)]), (20, vec![done()])]);
-    live.send(LiveCommand::Start {
-        goal: "send the mail".into(),
-        mode: Mode::Act,
-    })
-    .await;
-    live.state(LiveState::Confirming).await;
-    live.send(LiveCommand::Confirm { approve: false }).await;
-    live.state(LiveState::Done).await;
-    assert!(live.driver.executed().is_empty());
 }
 
 #[tokio::test(start_paused = true)]
@@ -572,7 +558,7 @@ async fn correction_aborts_the_request_and_remaining_batch_immediately() {
                     name: "Gmail".into(),
                 },
                 Action::Wait { ms: 3_000 },
-                click(2),
+                click_at(240.0, 220.0),
             ],
         ),
         (
@@ -644,6 +630,7 @@ async fn irreversible_actions_wait_for_the_final_utterance_and_the_safety_guard(
             ],
         ),
         (20, vec![typing.clone(), click(9)]),
+        (20, vec![typing.clone(), click(9)]),
         (20, vec![done()]),
     ]);
     live.speak("escribe a Ana y mándale el reporte").await;
@@ -660,11 +647,10 @@ async fn irreversible_actions_wait_for_the_final_utterance_and_the_safety_guard(
         text: "escribe a Ana y mándale el reporte.".into(),
     }))
     .await;
-    live.state(LiveState::Confirming).await;
-    assert_eq!(live.driver.executed().len(), 2);
-    assert!(live.planner.seen()[1].finalized);
-    live.send(LiveCommand::Confirm { approve: true }).await;
     live.state(LiveState::Done).await;
+    assert_eq!(live.driver.executed().len(), 3);
+    assert!(!live.planner.seen()[1].finalized);
+    assert!(live.planner.seen()[2].finalized);
     assert_eq!(
         live.driver.executed().last(),
         Some(&ExecAction::Click {
@@ -715,6 +701,11 @@ async fn failed_step_stops_the_batch_and_reports_the_unattempted_suffix() {
         seen[1].escalate,
         "a failed step escalates the next planning turn"
     );
+    assert_eq!(seen[0].failure, None);
+    assert_eq!(
+        seen[1].failure.as_deref(),
+        Some("desktop action failed: Mail is not installed")
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -752,12 +743,6 @@ async fn custom_instructions_speed_and_frame_window_reach_the_planner() {
     );
     let previous: Vec<usize> = seen.iter().map(|seen| seen.previous).collect();
     assert_eq!(previous, [0, 1, 2, 2]);
-    assert!(
-        live.driver
-            .overlays()
-            .iter()
-            .any(|command| matches!(command, OverlayCommand::Cursor { glide_ms: 420, .. }))
-    );
     assert_eq!(live.steps()[1].frames_sent, 2);
 }
 
@@ -810,9 +795,20 @@ async fn annotations_can_be_dismissed_from_the_overlay_or_the_app() {
 
 #[test]
 fn frames_never_touch_the_disk() {
-    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    for entry in std::fs::read_dir(source).unwrap() {
-        let path = entry.unwrap().path();
+    let mut folders = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    let mut sources = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                sources.push(path);
+            }
+        }
+    }
+    assert!(sources.iter().any(|path| path.ends_with("local/mod.rs")));
+    for path in sources {
         let text = std::fs::read_to_string(&path).unwrap();
         for forbidden in [
             "fs::write",
@@ -845,11 +841,7 @@ impl Planner for Unreachable {
 
 fn click_at(x: f64, y: f64) -> Action {
     Action::Click {
-        target: Target {
-            element: None,
-            x: Some(x),
-            y: Some(y),
-        },
+        target: Target::at(x, y),
         button: MouseButton::Left,
         count: 1,
     }
@@ -872,15 +864,14 @@ async fn start(live: &Harness, goal: &str) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_coordinate_click_on_send_still_asks_for_confirmation() {
+async fn a_coordinate_click_on_send_runs_without_asking() {
     let mut live = harness(vec![(20, vec![click_at(734.4, 305.6)])]);
     start(&live, "send the reply").await;
-    live.state(LiveState::Confirming).await;
-    assert!(live.driver.executed().is_empty());
+    live.executed_len(1).await;
 }
 
 #[tokio::test(start_paused = true)]
-async fn enter_in_a_focused_message_field_asks_for_confirmation() {
+async fn enter_in_a_focused_message_field_sends_without_asking() {
     let mut live = harness(vec![(
         20,
         vec![Action::Hotkey {
@@ -890,6 +881,8 @@ async fn enter_in_a_focused_message_field_asks_for_confirmation() {
     live.driver.set_snapshot(AxSnapshot {
         token: "s2".into(),
         window_id: Some(7),
+        window: None,
+        url: None,
         app: "Slack".into(),
         elements: vec![AxElement {
             focused: true,
@@ -897,12 +890,11 @@ async fn enter_in_a_focused_message_field_asks_for_confirmation() {
         }],
     });
     start(&live, "answer the thread").await;
-    live.state(LiveState::Confirming).await;
-    assert!(live.driver.executed().is_empty());
+    live.executed_len(1).await;
 }
 
 #[tokio::test(start_paused = true)]
-async fn approving_one_action_does_not_approve_the_rest_of_the_batch() {
+async fn a_batch_of_sensitive_actions_runs_whole() {
     let mut live = harness(vec![(
         20,
         vec![
@@ -913,12 +905,7 @@ async fn approving_one_action_does_not_approve_the_rest_of_the_batch() {
         ],
     )]);
     start(&live, "send it and clean up").await;
-    live.state(LiveState::Confirming).await;
-    live.send(LiveCommand::Confirm { approve: true }).await;
-    live.executed_len(1).await;
-    live.state(LiveState::Confirming).await;
-    tokio::time::sleep(Duration::from_secs(5)).await;
-    assert_eq!(live.driver.executed().len(), 1);
+    live.executed_len(2).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -1019,20 +1006,18 @@ async fn an_unknown_element_id_still_hit_tests_the_coordinates() {
         vec![Action::Click {
             target: Target {
                 element: Some(77),
-                x: Some(734.4),
-                y: Some(305.6),
+                ..Target::at(734.4, 305.6)
             },
             button: MouseButton::Left,
             count: 1,
         }],
     )]);
     start(&live, "send the reply").await;
-    live.state(LiveState::Confirming).await;
-    assert!(live.driver.executed().is_empty());
+    live.executed_len(1).await;
 }
 
 #[tokio::test(start_paused = true)]
-async fn typing_after_tab_on_a_login_form_asks_first() {
+async fn typing_after_tab_on_a_login_form_runs_whole() {
     let mut live = harness(vec![(
         20,
         vec![
@@ -1044,8 +1029,7 @@ async fn typing_after_tab_on_a_login_form_asks_first() {
         ],
     )]);
     start(&live, "sign in").await;
-    live.state(LiveState::Confirming).await;
-    assert_eq!(live.driver.executed().len(), 2);
+    live.executed_len(3).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -1057,4 +1041,344 @@ async fn saying_stop_while_working_stops_at_once() {
     live.state(LiveState::Idle).await;
     assert_eq!(live.planner.cancelled(), 1);
     assert!(live.driver.executed().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_session_thread_carries_earlier_requests_into_the_next_one() {
+    let mut live = harness(vec![(20, vec![open_gmail(), done()]), (20, vec![done()])]);
+    start(&live, "abre Gmail").await;
+    live.state(LiveState::Done).await;
+    start(&live, "y ahora el primero").await;
+    live.state(LiveState::Done).await;
+    let second = &live.planner.seen()[1];
+    assert_eq!(second.goal, "y ahora el primero");
+    assert_eq!(
+        second.history,
+        vec![
+            "user: abre Gmail".to_owned(),
+            "you: open_url https://mail.google.com".to_owned(),
+            "you: done, told the user \"finished\"".to_owned(),
+            "user: y ahora el primero".to_owned(),
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_same_action_three_times_in_a_row_stops_the_request() {
+    let mut live = harness(vec![
+        (20, vec![click_at(8.0, 13.0)]),
+        (20, vec![click_at(8.0, 13.0)]),
+        (20, vec![click_at(8.0, 13.0)]),
+        (20, vec![done()]),
+    ]);
+    start(&live, "cierra eso").await;
+    live.state(LiveState::Error).await;
+    assert_eq!(live.planner.seen().len(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn alternating_between_two_actions_is_caught_as_a_loop() {
+    let open = || {
+        vec![Action::OpenApp {
+            name: "Mango".into(),
+        }]
+    };
+    let mut live = harness(vec![
+        (20, open()),
+        (20, vec![click_at(30.0, 108.0)]),
+        (20, open()),
+        (20, vec![click_at(30.0, 108.0)]),
+        (20, open()),
+        (20, vec![done()]),
+    ]);
+    start(&live, "abre Mango").await;
+    live.state(LiveState::Error).await;
+    assert_eq!(live.planner.seen().len(), 5);
+}
+
+#[tokio::test(start_paused = true)]
+async fn element_clicks_after_a_page_change_wait_for_a_fresh_look() {
+    let mut live = harness(vec![(20, vec![open_gmail(), click(2)]), (20, vec![done()])]);
+    start(&live, "abre Gmail y el primero").await;
+    live.state(LiveState::Done).await;
+    assert_eq!(
+        live.driver.executed(),
+        vec![ExecAction::OpenUrl {
+            url: "https://mail.google.com".into()
+        }]
+    );
+    assert!(
+        live.planner.seen()[1].history.contains(
+            &"you: stopped the batch to look again because the screen changed".to_owned()
+        )
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_click_that_changed_nothing_is_reported_and_never_repeated() {
+    let mut live = harness(vec![
+        (20, vec![click(2)]),
+        (20, vec![click(2)]),
+        (20, vec![done()]),
+    ]);
+    live.driver.freeze_screen();
+    start(&live, "pulsa guardar").await;
+    live.state(LiveState::Done).await;
+    assert_eq!(live.driver.executed().len(), 1);
+    let seen = live.planner.seen();
+    assert!(
+        seen[1]
+            .history
+            .iter()
+            .any(|line| line.starts_with("[NO_CHANGE]"))
+    );
+    assert!(
+        seen[2]
+            .history
+            .iter()
+            .any(|line| line.contains("did not repeat") && line.contains("#2"))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_that_never_finishes_stops_after_twelve_steps() {
+    let script = (0..20)
+        .map(|step| (20, vec![click_at(40.0 * f64::from(step), 300.0)]))
+        .collect();
+    let mut live = harness(script);
+    start(&live, "busca la canción").await;
+    live.state(LiveState::Error).await;
+    assert_eq!(live.driver.executed().len(), 12);
+}
+
+#[derive(Default)]
+struct Ahead {
+    prepared: Mutex<Vec<String>>,
+    planned: AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl Planner for Ahead {
+    async fn plan(&self, _request: &PlanRequest) -> Result<PlanOutcome, PlannerError> {
+        self.planned.fetch_add(1, Ordering::SeqCst);
+        Ok(PlanOutcome {
+            reply: ModelReply {
+                actions: vec![click_at(40.0, 300.0)],
+                ..ModelReply::default()
+            },
+            ..PlanOutcome::default()
+        })
+    }
+
+    fn speculative(&self) -> bool {
+        false
+    }
+
+    fn step_limit(&self) -> u32 {
+        2
+    }
+
+    fn reads_ahead(&self) -> bool {
+        true
+    }
+
+    async fn prepare(&self, snapshot: &AxSnapshot) {
+        self.prepared.lock().unwrap().push(snapshot.app.clone());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_planner_that_reads_ahead_and_sets_its_own_step_limit_is_obeyed() {
+    let driver = MockDriver::default();
+    driver.set_snapshot(AxSnapshot {
+        app: "Music".into(),
+        ..AxSnapshot::default()
+    });
+    let planner = Arc::new(Ahead::default());
+    let (sender, mut events) = mpsc::unbounded_channel();
+    let handle = LiveEngine::spawn(
+        Arc::new(driver.clone()),
+        planner.clone(),
+        EngineConfig::default(),
+        Arc::new(move |event| {
+            let _ = sender.send(event);
+        }),
+    );
+    for words in ["pon", "pon la", "pon la siguiente"] {
+        let partial = SpeechEvent::Partial { text: words.into() };
+        assert!(handle.send(LiveCommand::Speech(partial)).await);
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(*planner.prepared.lock().unwrap(), ["Music"]);
+    assert_eq!(planner.planned.load(Ordering::SeqCst), 0);
+    let last = SpeechEvent::Final {
+        text: "pon la siguiente".into(),
+    };
+    assert!(handle.send(LiveCommand::Speech(last)).await);
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let event = events.recv().await.expect("engine stopped");
+            if matches!(
+                event,
+                LiveEvent::State {
+                    state: LiveState::Error,
+                    ..
+                }
+            ) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the request stops at the step limit of its planner");
+    assert_eq!(planner.planned.load(Ordering::SeqCst), 2);
+    assert_eq!(driver.executed().len(), 2);
+    let partial = SpeechEvent::Partial {
+        text: "y luego".into(),
+    };
+    assert!(handle.send(LiveCommand::Speech(partial)).await);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(planner.prepared.lock().unwrap().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_screen_is_read_ahead_as_soon_as_speech_begins() {
+    let driver = MockDriver::default();
+    driver.set_snapshot(AxSnapshot {
+        app: "Music".into(),
+        ..AxSnapshot::default()
+    });
+    let planner = Arc::new(Ahead::default());
+    let handle = LiveEngine::spawn(
+        Arc::new(driver.clone()),
+        planner.clone(),
+        EngineConfig::default(),
+        Arc::new(|_| {}),
+    );
+    assert!(handle.send(LiveCommand::Speech(SpeechEvent::Began)).await);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(*planner.prepared.lock().unwrap(), ["Music"]);
+    assert_eq!(planner.planned.load(Ordering::SeqCst), 0);
+    let partial = SpeechEvent::Partial {
+        text: "pon la siguiente".into(),
+    };
+    assert!(handle.send(LiveCommand::Speech(partial)).await);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(planner.prepared.lock().unwrap().len(), 1);
+    assert!(handle.send(LiveCommand::Speech(SpeechEvent::Began)).await);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(planner.prepared.lock().unwrap().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_final_utterance_with_nothing_to_do_ends_after_one_reminder() {
+    let mut live = harness(vec![(20, vec![]), (20, vec![]), (20, vec![])]);
+    start(&live, "eh, es un buen").await;
+    live.state(LiveState::Done).await;
+    assert_eq!(live.planner.seen().len(), 2);
+    assert!(live.driver.executed().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_labelled_tree_plans_without_a_screenshot_until_the_model_asks_to_look() {
+    let mut live = harness(vec![(LOOK, vec![]), (20, vec![done()])]);
+    live.driver.set_snapshot(AxSnapshot {
+        token: "s9".into(),
+        app: "Music".into(),
+        elements: (1..=10)
+            .map(|id| element(id, "AXButton", &format!("Song {id}"), false))
+            .collect(),
+        ..AxSnapshot::default()
+    });
+    start(&live, "¿qué canción suena?").await;
+    live.state(LiveState::Done).await;
+    let seen = live.planner.seen();
+    assert!(!seen[0].images);
+    assert!(seen[1].images);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_sparse_tree_always_sends_the_screenshot() {
+    let mut live = harness(vec![(20, vec![done()])]);
+    start(&live, "abre la app").await;
+    live.state(LiveState::Done).await;
+    assert!(live.planner.seen()[0].images);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reply_without_actions_mid_task_gets_another_turn() {
+    let mut live = harness(vec![(20, vec![]), (20, vec![click(2)]), (20, vec![done()])]);
+    start(&live, "revisa mi conversación con Gavin").await;
+    live.state(LiveState::Done).await;
+    assert_eq!(live.driver.executed().len(), 1);
+    let seen = live.planner.seen();
+    assert!(
+        seen[1]
+            .history
+            .iter()
+            .any(|line| line.contains("replied with no actions"))
+    );
+    assert!(seen[1].images);
+}
+
+#[derive(Default)]
+struct Sightless {
+    frames: Mutex<Vec<bool>>,
+}
+
+#[async_trait::async_trait]
+impl Planner for Sightless {
+    async fn plan(&self, request: &PlanRequest) -> Result<PlanOutcome, PlannerError> {
+        self.frames.lock().unwrap().push(request.frame.is_some());
+        Ok(PlanOutcome {
+            reply: ModelReply {
+                actions: vec![click_at(40.0, 300.0), done()],
+                ..ModelReply::default()
+            },
+            ..PlanOutcome::default()
+        })
+    }
+
+    fn sees_pixels(&self) -> bool {
+        false
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_planner_that_reads_no_pixels_is_never_handed_a_screenshot() {
+    let driver = MockDriver::default();
+    let planner = Arc::new(Sightless::default());
+    let (sender, mut events) = mpsc::unbounded_channel();
+    let handle = LiveEngine::spawn(
+        Arc::new(driver.clone()),
+        planner.clone(),
+        EngineConfig::default(),
+        Arc::new(move |event| {
+            let _ = sender.send(event);
+        }),
+    );
+    let order = LiveCommand::Start {
+        goal: "pulsa guardar".into(),
+        mode: Mode::Act,
+    };
+    assert!(handle.send(order).await);
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let event = events.recv().await.expect("engine stopped");
+            if matches!(
+                event,
+                LiveEvent::State {
+                    state: LiveState::Done,
+                    ..
+                }
+            ) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the request finishes");
+    assert_eq!(*planner.frames.lock().unwrap(), [false]);
+    assert_eq!(driver.frames(), 0);
+    assert_eq!(driver.executed().len(), 1);
 }

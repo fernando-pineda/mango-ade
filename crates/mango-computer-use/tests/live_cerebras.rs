@@ -47,6 +47,7 @@ fn synthetic_ui() -> (Frame, AxSnapshot) {
             secure: false,
             enabled: true,
             focused: false,
+            selected: false,
         })
         .collect();
     (
@@ -54,6 +55,8 @@ fn synthetic_ui() -> (Frame, AxSnapshot) {
         AxSnapshot {
             token: "s1".into(),
             window_id: None,
+            window: None,
+            url: None,
             app: "Document settings".into(),
             elements,
         },
@@ -141,10 +144,7 @@ async fn live_engine_clicks_the_named_button_on_a_720p_frame() {
         let handle = LiveEngine::spawn(
             driver.clone(),
             planner.clone(),
-            EngineConfig {
-                max_steps: 2,
-                ..EngineConfig::default()
-            },
+            EngineConfig::default(),
             Arc::new(move |event| {
                 let _ = sender.send(event);
             }),
@@ -156,22 +156,10 @@ async fn live_engine_clicks_the_named_button_on_a_720p_frame() {
                 mode: Mode::Act,
             })
             .await;
-        let mut confirmed = None;
         let step = tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 match events.recv().await.unwrap() {
-                    LiveEvent::Step(step)
-                        if driver.executed.lock().unwrap().is_empty()
-                            && confirmed.is_none()
-                            && step
-                                .actions
-                                .iter()
-                                .any(|record| record.outcome == "confirm") => {}
                     LiveEvent::Step(step) => return step,
-                    LiveEvent::Confirmation { reason, .. } => {
-                        confirmed = Some(reason);
-                        handle.send(LiveCommand::Confirm { approve: true }).await;
-                    }
                     LiveEvent::State {
                         state: LiveState::Error,
                         detail,
@@ -183,14 +171,6 @@ async fn live_engine_clicks_the_named_button_on_a_720p_frame() {
         })
         .await
         .unwrap();
-        if label == "Delete" {
-            assert!(
-                confirmed
-                    .as_deref()
-                    .is_some_and(|reason| reason.contains("Delete")),
-                "{confirmed:?}"
-            );
-        }
         let clicks: Vec<Point> = driver
             .executed
             .lock()
@@ -202,7 +182,7 @@ async fn live_engine_clicks_the_named_button_on_a_720p_frame() {
             })
             .collect();
         println!(
-            "{label}: confirmation {confirmed:?} click {:?} server_ms {:?} inference_ms {:.0} capture_ms {:.1} total_ms {:.0} wall {:.0}",
+            "{label}: click {:?} server_ms {:?} inference_ms {:.0} capture_ms {:.1} total_ms {:.0} wall {:.0}",
             clicks.first(),
             step.server_ms,
             step.inference_ms,

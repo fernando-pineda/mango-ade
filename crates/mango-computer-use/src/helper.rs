@@ -14,11 +14,11 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::driver::{
     AxSnapshot, AxUpdate, DesktopDriver, DriverError, DriverEvent, ExecAction, OverlayCommand,
-    PermissionKind, Permissions, SettlePlan,
+    PermissionKind, Permissions, SettlePlan, Settled,
 };
 use crate::frame::{Frame, TileHash};
 use crate::geometry::DisplayGeometry;
-use crate::voice::{VoiceEngine, VoiceModelStatus, VoiceSettings};
+use crate::voice::{Microphone, VoiceEngine, VoiceModelStatus, VoiceSettings};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -29,7 +29,9 @@ fn timeout_for(request: &HelperRequest) -> Duration {
         HelperRequest::Listen { .. } => Duration::from_secs(180),
         HelperRequest::CaptureStart { .. }
         | HelperRequest::VoiceModels
-        | HelperRequest::DownloadVoiceModel { .. } => Duration::from_secs(60),
+        | HelperRequest::DownloadVoiceModel { .. }
+        | HelperRequest::CancelVoiceModelDownload { .. }
+        | HelperRequest::DeleteVoiceModel { .. } => Duration::from_secs(60),
         HelperRequest::Settle { timeout_ms, .. } => {
             Duration::from_millis(*timeout_ms).saturating_add(TIMEOUT)
         }
@@ -89,9 +91,18 @@ pub enum HelperRequest {
         locale: Option<String>,
         vad_threshold_db: f32,
         silence_ms: u32,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        microphone: String,
     },
+    Microphones,
     VoiceModels,
     DownloadVoiceModel {
+        engine: VoiceEngine,
+    },
+    CancelVoiceModelDownload {
+        engine: VoiceEngine,
+    },
+    DeleteVoiceModel {
         engine: VoiceEngine,
     },
     Speak {
@@ -156,6 +167,10 @@ impl WireTiles {
 pub struct Hello {
     pub version: u32,
     pub os: String,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub default_browser: Option<String>,
 }
 
 pub fn encode(id: u64, request: &HelperRequest) -> String {
@@ -182,6 +197,8 @@ pub struct HelperDriver {
     events: broadcast::Sender<DriverEvent>,
     ax: Mutex<Option<AxSnapshot>>,
     dead: Arc<AtomicBool>,
+    language: Option<String>,
+    default_browser: Option<String>,
     _child: Option<tokio::process::Child>,
 }
 
@@ -215,6 +232,8 @@ impl HelperDriver {
                 hello.version
             )));
         }
+        driver.language = hello.language;
+        driver.default_browser = hello.default_browser;
         Ok(driver)
     }
 
@@ -274,6 +293,8 @@ impl HelperDriver {
             events,
             ax: Mutex::new(None),
             dead,
+            language: None,
+            default_browser: None,
             _child: None,
         }
     }
@@ -348,6 +369,14 @@ impl DesktopDriver for HelperDriver {
         !self.dead.load(Ordering::SeqCst) && !self.writer.is_closed()
     }
 
+    fn language(&self) -> Option<&str> {
+        self.language.as_deref()
+    }
+
+    fn default_browser(&self) -> Option<&str> {
+        self.default_browser.as_deref()
+    }
+
     fn subscribe(&self) -> broadcast::Receiver<DriverEvent> {
         self.events.subscribe()
     }
@@ -379,7 +408,7 @@ impl DesktopDriver for HelperDriver {
         &self,
         baseline: TileHash,
         plan: SettlePlan,
-    ) -> Result<Option<TileHash>, DriverError> {
+    ) -> Result<Option<Settled>, DriverError> {
         let millis =
             |duration: std::time::Duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
         let reply: WireTiles = self
@@ -390,7 +419,10 @@ impl DesktopDriver for HelperDriver {
                 timeout_ms: millis(plan.timeout),
             })
             .await?;
-        reply.hash().map(Some)
+        Ok(Some(Settled {
+            hash: reply.hash()?,
+            changed: reply.changed,
+        }))
     }
 
     async fn display(&self) -> Result<DisplayGeometry, DriverError> {
@@ -465,6 +497,7 @@ impl DesktopDriver for HelperDriver {
             locale: settings.language.locale().map(str::to_owned),
             vad_threshold_db: settings.vad_threshold_db(),
             silence_ms: settings.silence_ms(),
+            microphone: settings.microphone.clone(),
         })
         .await
     }
@@ -474,6 +507,10 @@ impl DesktopDriver for HelperDriver {
             text: text.to_owned(),
         })
         .await
+    }
+
+    async fn microphones(&self) -> Result<Vec<Microphone>, DriverError> {
+        self.call(HelperRequest::Microphones).await
     }
 
     async fn voice_models(&self) -> Vec<VoiceModelStatus> {
@@ -491,10 +528,29 @@ impl DesktopDriver for HelperDriver {
         self.unit(HelperRequest::DownloadVoiceModel { engine })
             .await
     }
+
+    async fn cancel_voice_model_download(&self, engine: VoiceEngine) -> Result<(), DriverError> {
+        self.unit(HelperRequest::CancelVoiceModelDownload { engine })
+            .await
+    }
+
+    async fn delete_voice_model(&self, engine: VoiceEngine) -> Result<(), DriverError> {
+        self.unit(HelperRequest::DeleteVoiceModel { engine }).await
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hello_reads_the_language_and_default_browser_the_helper_sends() {
+        let hello: Hello = serde_json::from_str(
+            r#"{"version":1,"os":"macOS 26","language":"es-MX","defaultBrowser":"Dia"}"#,
+        )
+        .unwrap();
+        assert_eq!(hello.language.as_deref(), Some("es-MX"));
+        assert_eq!(hello.default_browser.as_deref(), Some("Dia"));
+    }
+
     use super::*;
     use crate::geometry::Point;
     use crate::protocol::{AnnotationKind, MouseButton};
@@ -552,14 +608,15 @@ mod tests {
             9,
             &HelperRequest::Listen {
                 on: true,
-                engine: VoiceEngine::ParakeetTdtV3,
+                engine: VoiceEngine::WhisperLargeV3Turbo,
                 locale: Some("es-ES".into()),
                 vad_threshold_db: -45.0,
                 silence_ms: 600,
+                microphone: String::new(),
             },
         ))
         .unwrap();
-        assert_eq!(listen["engine"], "parakeet_tdt_v3");
+        assert_eq!(listen["engine"], "whisper_large_v3_turbo");
     }
 
     #[test]
@@ -578,6 +635,10 @@ mod tests {
             Some(Incoming::Event(DriverEvent::Speech(SpeechEvent::Partial {
                 text: "entra a mi correo".into()
             })))
+        );
+        assert_eq!(
+            decode(r#"{"event":"speech","kind":"began"}"#),
+            Some(Incoming::Event(DriverEvent::Speech(SpeechEvent::Began)))
         );
         assert_eq!(
             decode(r#"{"event":"user_input","at":{"x":1.0,"y":2.0}}"#),
@@ -708,7 +769,14 @@ mod tests {
             timeout: std::time::Duration::from_millis(1500),
             poll: std::time::Duration::from_millis(25),
         };
-        assert_eq!(driver.settle(expected, plan).await.unwrap(), Some(expected));
+        assert_eq!(
+            driver
+                .settle(expected, plan)
+                .await
+                .unwrap()
+                .map(|settled| settled.hash),
+            Some(expected)
+        );
         let first = driver.accessibility().await.unwrap();
         assert_eq!((first.token.as_str(), first.elements.len()), ("s1", 1));
         let second = driver.accessibility().await.unwrap();

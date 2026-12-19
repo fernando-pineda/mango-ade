@@ -22,6 +22,8 @@ pub struct AxElement {
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub focused: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub selected: bool,
 }
 
 fn enabled() -> bool {
@@ -40,6 +42,10 @@ pub struct AxSnapshot {
     pub app: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_id: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
     #[serde(default)]
     pub elements: Vec<AxElement>,
 }
@@ -92,6 +98,10 @@ pub struct AxUpdate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_id: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full: Option<Vec<AxElement>>,
     #[serde(default, rename = "+")]
     pub added: Vec<AxElement>,
@@ -119,6 +129,8 @@ impl AxUpdate {
             token: self.token,
             app: self.app,
             window_id: self.window_id,
+            window: self.window,
+            url: self.url,
             elements,
         })
     }
@@ -214,18 +226,19 @@ pub enum ExecAction {
     Menu {
         path: Vec<String>,
     },
+    QuitApp {
+        name: String,
+    },
+    Volume {
+        percent: u32,
+    },
+    Brightness {
+        percent: u32,
+    },
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum OverlayCommand {
-    Cursor {
-        at: Point,
-        #[serde(default)]
-        glide_ms: u32,
-    },
-    Ripple {
-        at: Point,
-    },
     Annotate {
         id: u64,
         kind: AnnotationKind,
@@ -267,6 +280,12 @@ pub enum DriverEvent {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Settled {
+    pub hash: TileHash,
+    pub changed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SettlePlan {
     pub quiet: std::time::Duration,
     pub no_change: std::time::Duration,
@@ -294,6 +313,12 @@ pub trait DesktopDriver: Send + Sync + 'static {
     fn alive(&self) -> bool {
         true
     }
+    fn language(&self) -> Option<&str> {
+        None
+    }
+    fn default_browser(&self) -> Option<&str> {
+        None
+    }
     fn subscribe(&self) -> broadcast::Receiver<DriverEvent>;
     async fn frame(&self) -> Result<Frame, DriverError>;
     async fn tiles(&self) -> Result<TileHash, DriverError> {
@@ -303,14 +328,14 @@ pub trait DesktopDriver: Send + Sync + 'static {
         &self,
         baseline: TileHash,
         plan: SettlePlan,
-    ) -> Result<Option<TileHash>, DriverError> {
+    ) -> Result<Option<Settled>, DriverError> {
         let mut detector = SettleDetector::new(baseline, plan.quiet, plan.no_change, plan.timeout);
         let started = tokio::time::Instant::now();
         loop {
             tokio::time::sleep(plan.poll).await;
             let hash = self.tiles().await?;
-            if let Settle::Settled { .. } = detector.feed(hash, started.elapsed()) {
-                return Ok(Some(hash));
+            if let Settle::Settled { changed } = detector.feed(hash, started.elapsed()) {
+                return Ok(Some(Settled { hash, changed }));
             }
         }
     }
@@ -330,6 +355,9 @@ pub trait DesktopDriver: Send + Sync + 'static {
         let _ = text;
         Err(DriverError::Unsupported("on-device speech output"))
     }
+    async fn microphones(&self) -> Result<Vec<crate::voice::Microphone>, DriverError> {
+        Ok(Vec::new())
+    }
     async fn voice_models(&self) -> Vec<VoiceModelStatus> {
         crate::voice::unavailable_everywhere("On-device voice needs the macOS helper")
     }
@@ -339,6 +367,20 @@ pub trait DesktopDriver: Send + Sync + 'static {
     ) -> Result<(), DriverError> {
         let _ = engine;
         Err(DriverError::Unsupported("voice model download"))
+    }
+    async fn cancel_voice_model_download(
+        &self,
+        engine: crate::voice::VoiceEngine,
+    ) -> Result<(), DriverError> {
+        let _ = engine;
+        Err(DriverError::Unsupported("voice model download"))
+    }
+    async fn delete_voice_model(
+        &self,
+        engine: crate::voice::VoiceEngine,
+    ) -> Result<(), DriverError> {
+        let _ = engine;
+        Err(DriverError::Unsupported("voice model removal"))
     }
     async fn register_hotkey(&self, keys: Vec<String>) -> Result<(), DriverError> {
         let _ = keys;
@@ -377,7 +419,27 @@ mod tests {
             secure: false,
             enabled: true,
             focused: false,
+            selected: false,
         }
+    }
+
+    #[test]
+    fn new_actions_reach_the_helper_by_name() {
+        let wire = |action: &ExecAction| serde_json::to_value(action).unwrap();
+        assert_eq!(
+            wire(&ExecAction::QuitApp {
+                name: "Spotify".into()
+            }),
+            serde_json::json!({"op": "quit_app", "name": "Spotify"})
+        );
+        assert_eq!(
+            wire(&ExecAction::Volume { percent: 30 }),
+            serde_json::json!({"op": "volume", "percent": 30})
+        );
+        assert_eq!(
+            wire(&ExecAction::Brightness { percent: 80 }),
+            serde_json::json!({"op": "brightness", "percent": 80})
+        );
     }
 
     #[test]
