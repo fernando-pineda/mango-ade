@@ -74,11 +74,31 @@ fn size(path: &Path) -> u64 {
     std::fs::metadata(path).map_or(u64::MAX, |meta| meta.len())
 }
 
+fn version(path: &Path) -> u32 {
+    path.file_name()
+        .and_then(|name| {
+            name.to_string_lossy()
+                .to_lowercase()
+                .strip_prefix(MODEL_PREFIX)
+                .map(str::to_owned)
+        })
+        .and_then(|rest| {
+            let digits: String = rest
+                .trim_start_matches(['-', '_'])
+                .strip_prefix('v')?
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            digits.parse().ok()
+        })
+        .unwrap_or(0)
+}
+
 fn model_in(folder: &Path) -> Option<PathBuf> {
     entries(folder)
         .into_iter()
         .filter(|path| is_model(path))
-        .min_by_key(|path| (size(path), path.clone()))
+        .min_by_key(|path| (std::cmp::Reverse(version(path)), size(path), path.clone()))
 }
 
 pub fn locate(search: &ModelSearch) -> Result<ModelFiles, LocateError> {
@@ -238,6 +258,20 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("mango-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         folder
+    }
+
+    #[test]
+    fn the_newest_mango_live_version_wins_over_a_smaller_older_one() {
+        let folder = folder("versions");
+        std::fs::write(folder.join("mango-live-v1-Q4_K_M.gguf"), vec![0; 32]).unwrap();
+        std::fs::write(folder.join("mango-live-v2-Q8_0.gguf"), vec![0; 96]).unwrap();
+        std::fs::write(folder.join("mango-live-v2-Q4_K_M.gguf"), vec![0; 48]).unwrap();
+        std::fs::write(folder.join("mango-live.gguf"), vec![0; 16]).unwrap();
+        assert_eq!(
+            model_in(&folder),
+            Some(folder.join("mango-live-v2-Q4_K_M.gguf"))
+        );
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
