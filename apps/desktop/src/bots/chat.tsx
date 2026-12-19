@@ -1,4 +1,4 @@
-import { RiAddLine, RiCloseLine, RiErrorWarningLine, RiSteering2Line, RiTimeLine } from "@remixicon/react"
+import { RiAddLine, RiErrorWarningLine } from "@remixicon/react"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 
@@ -20,24 +20,21 @@ import {
   PromptInputTools,
   type PromptInputMessage,
 } from "@/components/ai-elements/prompt-input"
-import { Button } from "@/components/base/buttons/button"
 import { Spinner } from "@/components/base/spinner/spinner"
 import { NoticeCard } from "@/components/notice-card"
 import type { PlaceId } from "@/lib/ipc"
 import { isConnected } from "@/lib/place-status"
 import { subscribeMobileForeground } from "@/mobile/mobile-lifecycle"
 import { placesStore } from "@/state/places"
-import { cx } from "@/utils/cx"
 
 import type { AvatarState } from "./avatar-model"
 import { PromptInputMentionField, useAgentSuggestions } from "./agent-mention-input"
-import { mentionLabels } from "./agent-mentions"
 import { BotAvatar } from "./bot-avatar"
 import { discardStaged, stagedUploads, uploadAttachments, uploadingNotice, type StagedAttachment } from "./attachment-transfer"
 import { latestBoundaryIndex, outgoingFrom, persistedId } from "./chat-model"
 import { highlightMessage, MessageAnchor, QuoteJumpContext, ReplyPreview, SwipeToReply } from "./chat-bubble"
 import { ChatEventNotice } from "./chat-notice"
-import { AssistantParts, UserParts } from "./chat-parts"
+import { AssistantParts } from "./chat-parts"
 import {
   attachChat,
   chatsStore,
@@ -46,19 +43,17 @@ import {
   EMPTY_CHAT,
   isChatBusy,
   loadChat,
-  queueChat,
-  queuesNext,
+  steerChat,
+  steersNext,
   resumeChat,
   sendChat,
   showChatError,
-  steerQueuedChat,
-  unqueueChat,
   watchChat,
   type BotChatState,
 } from "./chat-store"
 import { ComposerAttachmentTiles } from "./composer-attachments"
 import { getBotDraft, restoreBotDraftFiles, setBotDraft, setBotDraftFiles, useBotDraft, useBotDraftFiles } from "./drafts"
-import { stopBot, type Bot, type MessageDto, type Outgoing, type PartDto, type QueuedDto } from "./ipc"
+import { stopBot, type Bot, type MessageDto, type Outgoing } from "./ipc"
 import { BotModelMenu } from "./model-menu"
 import { getReplyTarget, replyTargetOf, setReplyTarget, startReply, useReplyTarget } from "./reply"
 import { botKey, botsStore } from "./store"
@@ -139,7 +134,7 @@ export function useChatActions(place: PlaceId, bot: number, decorate?: (outgoing
       const outgoing = decorate === undefined ? quoted : decorate(quoted)
       setReplyTarget(botKey(place, bot), undefined)
       try {
-        if (queuesNext(place, bot)) await queueChat(place, bot, outgoing, false)
+        if (steersNext(place, bot)) await steerChat(place, bot, outgoing)
         else await sendChat(place, bot, outgoing)
       } catch {
         await discardStaged(place, bot, stagedUploads(staged))
@@ -151,12 +146,6 @@ export function useChatActions(place: PlaceId, bot: number, decorate?: (outgoing
     edit: (messageId: number, text: string) => {
       followTranscript(botKey(place, bot))
       editChatMessage(place, bot, messageId, text).catch(() => undefined)
-    },
-    unqueue: (id: number) => {
-      void unqueueChat(place, bot, id)
-    },
-    steerQueued: (id: number) => {
-      void steerQueuedChat(place, bot, id)
     },
     stop: () => {
       stopBot(place, bot).catch((failure: unknown) => {
@@ -240,23 +229,6 @@ function MessageItem({
         )}
       </SwipeToReply>
     </MessageAnchor>
-  )
-}
-
-function pendingParts(item: QueuedDto): PartDto[] {
-  const files = item.attachments.map((name): PartDto => ({ type: "file", mimeType: "application/octet-stream", name, size: 0, attachmentId: "" }))
-  return item.text === "" ? files : [...files, { type: "text", text: item.text }]
-}
-
-function SideReplying({ place, bot, pending }: { place: PlaceId; bot: Bot; pending: readonly QueuedDto[] }) {
-  if (pending.length === 0) return null
-  return (
-    <div className="flex min-w-0 flex-col gap-3" data-side-replying="">
-      {pending.map((item) => (
-        <UserParts key={item.id} owner={{ place, bot: bot.id }} parts={pendingParts(item)} sentAtMs={item.queuedAtMs} />
-      ))}
-      <AgentThinking className="px-1" label={`${bot.spec.name} is answering`} variant="stars" />
-    </div>
   )
 }
 
@@ -380,7 +352,7 @@ export function ChatTranscript({ place, bot, chat, offline = false }: { place: P
     },
   }
   const busy = isChatBusy(chat)
-  const empty = chat.messages.length === 0 && chat.side.length === 0 && chat.live === null && chat.error === null && voiceLine === null
+  const empty = chat.messages.length === 0 && chat.live === null && chat.error === null && voiceLine === null
   if (chat.status === "loading" && chat.messages.length === 0) {
     return (
       <div className="flex min-h-0 flex-1 items-center justify-center" data-chat="loading">
@@ -410,10 +382,9 @@ export function ChatTranscript({ place, bot, chat, offline = false }: { place: P
             messages={chat.messages}
             place={place}
             scrollElement={viewport}
-            trailing={chat.live !== null || chat.queue.length > 0 || chat.side.length > 0 || voiceLine !== null}
+            trailing={chat.live !== null || voiceLine !== null}
           />
         )}
-        <SideReplying bot={bot} pending={chat.side} place={place} />
         {voiceLine === null ? null : <VoiceReply bot={bot.id} place={place} text={voiceLine} />}
         {chat.live === null ? null : chat.live.length === 0 ? (
           <AgentThinking className="px-1" label={`${bot.spec.name} is thinking`} variant="wave" />
@@ -439,75 +410,10 @@ export function ChatTranscript({ place, bot, chat, offline = false }: { place: P
   )
 }
 
-function queuedLabel(item: QueuedDto): string {
-  const attachments = item.attachments.length === 1 ? "1 attachment" : `${String(item.attachments.length)} attachments`
-  const text = mentionLabels(item.text)
-  if (item.attachments.length === 0) return text
-  return text === "" ? attachments : `${text} · ${attachments}`
-}
-
-export function QueuedMessages({
-  queue,
-  replying,
-  className,
-  onSteer,
-  onRemove,
-}: {
-  queue: readonly QueuedDto[]
-  replying: boolean
-  className?: string
-  onSteer: (id: number) => void
-  onRemove: (id: number) => void
-}) {
-  if (queue.length === 0) return null
-  return (
-    <div
-      aria-label="Queued messages"
-      className={cx("flex flex-col gap-0.5 rounded-2xl border border-separator-border bg-background-primary-default p-1.5 shadow-xs", className)}
-      data-chat-queue=""
-      role="list"
-    >
-      <p className="px-2 pt-0.5 pb-1 text-caption-1-medium text-text-tertiary">
-        {queue.length === 1 ? "1 message queued" : `${String(queue.length)} messages queued`} ·{" "}
-        {replying ? "sends when the reply finishes" : "paused, Steer sends one now"}
-      </p>
-      {queue.map((item) => (
-        <div key={item.id} className="flex min-w-0 items-center gap-2 rounded-xl py-0.5 pr-0.5 pl-2" data-queued-message={item.id} role="listitem">
-          <RiTimeLine aria-hidden className="size-4 shrink-0 text-foreground-icon-tertiary" />
-          <p className="min-w-0 flex-1 truncate text-body-2-medium text-text-primary">{queuedLabel(item)}</p>
-          <Button
-            data-queued-steer=""
-            leadingIcon={RiSteering2Line}
-            size="xs"
-            title="Stop the current reply and send this now"
-            variant="quiet"
-            onClick={() => {
-              onSteer(item.id)
-            }}
-          >
-            Steer
-          </Button>
-          <Button
-            iconOnly
-            aria-label="Remove queued message"
-            data-queued-remove=""
-            leadingIcon={RiCloseLine}
-            size="xs"
-            variant="quiet"
-            onClick={() => {
-              onRemove(item.id)
-            }}
-          />
-        </div>
-      ))}
-    </div>
-  )
-}
-
 export function DesktopComposer({ place, bot, chat }: { place: PlaceId; bot: Bot; chat: BotChatState }) {
   const draft = useBotDraft(place, bot.id)
   const draftFiles = useBotDraftFiles(place, bot.id)
-  const { submit, stop, setDraft, setFiles, unqueue, steerQueued } = useChatActions(place, bot.id)
+  const { submit, stop, setDraft, setFiles } = useChatActions(place, bot.id)
   const busy = isChatBusy(chat)
   const mentions = useAgentSuggestions(place, bot.id)
   const reply = useReplyTarget(botKey(place, bot.id))
@@ -525,7 +431,6 @@ export function DesktopComposer({ place, bot, chat }: { place: PlaceId; bot: Bot
           }}
         />
       )}
-      <QueuedMessages className="mb-2" queue={chat.queue} replying={busy} onRemove={unqueue} onSteer={steerQueued} />
       <VoiceHalo bot={bot.id} place={place} radius={28}>
         <PromptInput
           allowSubmitWhileBusy

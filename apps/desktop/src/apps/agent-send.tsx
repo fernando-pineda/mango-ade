@@ -2,7 +2,7 @@ import { RiSendPlaneLine } from "@remixicon/react"
 import { useEffect, useState } from "react"
 
 import { BotAvatar } from "@/bots/bot-avatar"
-import { listBots, queueBotMessage, type ListedBot } from "@/bots/ipc"
+import { listBots, steerBotMessage, type ListedBot } from "@/bots/ipc"
 import { Button } from "@/components/base/buttons/button"
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/base/modal/modal"
 import { Select, SelectItem } from "@/components/base/select/select"
@@ -103,7 +103,7 @@ function AgentSendForm({ request }: { request: AgentSendRequest }) {
   const send = () => {
     if (chosen === null) return
     setBusy(true)
-    queueBotMessage(request.place, chosen, { text: agentMessage(request.app, request.text), images: [], videos: [], files: [] }, false).then(
+    steerBotMessage(request.place, chosen, { text: agentMessage(request.app, request.text), images: [], videos: [], files: [] }).then(
       () => {
         request.settle(null)
       },

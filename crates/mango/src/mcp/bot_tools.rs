@@ -767,7 +767,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "bots",
-            description: "List all bots across this machine and connected peer machines, including place:id, name, provider, and status.",
+            description: "List all bots across this machine and connected peer machines, including place:id, name, provider, status and folder (folder_id and folder_name, null at the root), plus the folders on this machine.",
             input_schema: || object(json!({}), &[]),
             annotations: Annotations {
                 open_world_hint: true,
@@ -802,7 +802,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "groups",
-            description: "List the group chats on this machine that you belong to as JSON: id, target (place:id), name and the member agents (id, name).",
+            description: "List the group chats on this machine that you belong to as JSON: id, target (place:id), name, folder_id and folder_name (null at the root) and the member agents (id, name).",
             input_schema: || object(json!({}), &[]),
             annotations: READS,
             call: |arguments| {

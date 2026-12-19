@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use mango_protocol::bots::PeerBot;
+use mango_protocol::bots::{Folder, PeerBot};
 use serde::Deserialize;
 use sysinfo::System;
 
@@ -204,21 +204,37 @@ fn single_match<'a>(target: &str, matched: Vec<&'a PeerBot>) -> Result<&'a PeerB
     }
 }
 
-pub(crate) fn format_peer_bots(bots: &[PeerBot]) -> String {
+pub(crate) fn format_peer_bots(bots: &[PeerBot], local_folders: &[Folder]) -> String {
+    let folders = if local_folders.is_empty() {
+        "folders on this machine: none".to_owned()
+    } else {
+        let listed = local_folders
+            .iter()
+            .map(|folder| format!("{} (folder_id={})", folder.name, folder.id.0))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("folders on this machine: {listed}")
+    };
     if bots.is_empty() {
-        return "no bots".to_owned();
+        return format!("no bots\n{folders}");
     }
-    bots.iter()
+    let mut lines: Vec<String> = bots
+        .iter()
         .map(|bot| {
             let state = if bot.replying { "replying" } else { "idle" };
             let locality = if bot.local { "local" } else { "remote" };
+            let folder = match &bot.folder {
+                Some(folder) => format!("folder_id={} folder_name={}", folder.id.0, folder.name),
+                None => "folder_id=null folder_name=null".to_owned(),
+            };
             format!(
-                "{}:{}  {}  provider={}  state={}  ({})",
-                bot.place, bot.bot.0, bot.name, bot.provider, state, locality
+                "{}:{}  {}  provider={}  state={}  {}  ({})",
+                bot.place, bot.bot.0, bot.name, bot.provider, state, folder, locality
             )
         })
-        .collect::<Vec<_>>()
-        .join("\n")
+        .collect();
+    lines.push(folders);
+    lines.join("\n")
 }
 
 #[cfg(test)]
@@ -237,6 +253,7 @@ mod tests {
                 replying: false,
                 local: true,
                 avatar: None,
+                folder: None,
             },
             PeerBot {
                 place: "vps".to_owned(),
@@ -246,6 +263,7 @@ mod tests {
                 replying: true,
                 local: false,
                 avatar: None,
+                folder: None,
             },
             PeerBot {
                 place: "vps".to_owned(),
@@ -255,6 +273,7 @@ mod tests {
                 replying: false,
                 local: false,
                 avatar: None,
+                folder: None,
             },
         ]
     }
@@ -267,6 +286,33 @@ mod tests {
         assert_eq!(resolve_target(&bots, "local:1").unwrap().place, "mac");
         assert_eq!(resolve_target(&bots, "1").unwrap().place, "mac");
         assert_eq!(resolve_target(&bots, "Beta").unwrap().place, "vps");
+    }
+
+    #[test]
+    fn listed_bots_show_their_folder_and_the_local_folders() {
+        let mut bots = sample_bots();
+        bots[0].folder = Some(Folder {
+            id: mango_protocol::bots::FolderId(3),
+            name: "Ops".to_owned(),
+        });
+        let listed = format_peer_bots(
+            &bots,
+            &[Folder {
+                id: mango_protocol::bots::FolderId(3),
+                name: "Ops".to_owned(),
+            }],
+        );
+        let lines: Vec<&str> = listed.lines().collect();
+        assert!(lines[0].contains("folder_id=3 folder_name=Ops"), "{listed}");
+        assert!(
+            lines[1].contains("folder_id=null folder_name=null"),
+            "{listed}"
+        );
+        assert_eq!(lines[3], "folders on this machine: Ops (folder_id=3)");
+        assert_eq!(
+            format_peer_bots(&[], &[]),
+            "no bots\nfolders on this machine: none"
+        );
     }
 
     #[test]

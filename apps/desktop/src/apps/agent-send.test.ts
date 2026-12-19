@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 
-vi.mock("@/bots/ipc", () => ({ listBots: vi.fn(), queueBotMessage: vi.fn() }))
+vi.mock("@/bots/ipc", () => ({ listBots: vi.fn(), steerBotMessage: vi.fn() }))
 
 import {
   AGENT_SEND_DECLINED_MS,

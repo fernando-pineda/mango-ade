@@ -29,7 +29,8 @@ CREATE TABLE IF NOT EXISTS bots (
     turn_reminder TEXT NOT NULL DEFAULT '',
     workspace TEXT,
     extra_args TEXT NOT NULL DEFAULT '',
-    eyes TEXT
+    eyes TEXT,
+    orchestrate INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY,
@@ -165,7 +166,7 @@ const GENERATIVE_UI_KEY: &str = "composable_ui_enabled";
 const MANGO_VERSION_KEY: &str = "mango_version";
 const MANGO_INSTRUCTIONS_KEY: &str = "mango_instructions_digest";
 
-const BOT_COLUMNS: &str = "id, name, shape, color, provider, effort, soul, instructions, workspace, extra_args, acp_model, eyes";
+const BOT_COLUMNS: &str = "id, name, shape, color, provider, effort, soul, instructions, workspace, extra_args, acp_model, eyes, orchestrate";
 const TASK_COLUMNS: &str =
     "id, bot, name, prompt, schedule, enabled, anchor_ms, last_run_ms, last_status, last_output";
 const CUSTOM_COMPONENT_COLUMNS: &str = "slug, name, description, props, template, sample_data, enabled, created_by, created_at_ms, updated_at_ms";
@@ -211,8 +212,8 @@ impl Store {
         let connection = self.connection();
         connection
             .execute(
-                "INSERT INTO bots (name, shape, color, provider, effort, soul, instructions, workspace, extra_args, acp_model, eyes)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                "INSERT INTO bots (name, shape, color, provider, effort, soul, instructions, workspace, extra_args, acp_model, eyes, orchestrate)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 params![
                     spec.name,
                     spec.avatar.shape,
@@ -224,7 +225,8 @@ impl Store {
                     spec.workspace,
                     spec.extra_args,
                     spec.model,
-                    spec.avatar.eyes
+                    spec.avatar.eyes,
+                    spec.orchestrate
                 ],
             )
             .map_err(storage)?;
@@ -238,7 +240,7 @@ impl Store {
             .execute(
                 "UPDATE bots SET name = ?2, shape = ?3, color = ?4, provider = ?5,
                  effort = ?6, soul = ?7, instructions = ?8,
-                 workspace = ?9, extra_args = ?10, acp_model = ?11, eyes = ?12 WHERE id = ?1",
+                 workspace = ?9, extra_args = ?10, acp_model = ?11, eyes = ?12, orchestrate = ?13 WHERE id = ?1",
                 params![
                     id.0,
                     spec.name,
@@ -251,7 +253,8 @@ impl Store {
                     spec.workspace,
                     spec.extra_args,
                     spec.model,
-                    spec.avatar.eyes
+                    spec.avatar.eyes,
+                    spec.orchestrate
                 ],
             )
             .map_err(storage)?;
@@ -490,25 +493,6 @@ impl Store {
 
     pub(crate) fn add_message(&self, id: BotId, message: &ChatMessage) -> Result<u64, BotsError> {
         insert_message(&self.connection(), id, message)
-    }
-
-    pub(crate) fn add_messages(
-        &self,
-        id: BotId,
-        messages: &[&ChatMessage],
-    ) -> Result<Vec<u64>, BotsError> {
-        let mut connection = self.connection();
-        let transaction = connection.transaction().map_err(storage)?;
-        let ids = messages
-            .iter()
-            .map(|message| insert_message(&transaction, id, message))
-            .collect::<Result<Vec<_>, _>>()?;
-        transaction.commit().map_err(storage)?;
-        Ok(ids)
-    }
-
-    pub(crate) fn latest_clear(&self, id: BotId) -> Result<u64, BotsError> {
-        Ok(latest_id(&self.connection(), id, CLEAR)?.unsigned_abs())
     }
 
     pub(crate) fn editable_parts(
@@ -1546,6 +1530,12 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
     add_column_if_missing(
         connection,
         "bots",
+        "orchestrate",
+        "INTEGER NOT NULL DEFAULT 1",
+    )?;
+    add_column_if_missing(
+        connection,
+        "bots",
         "folder",
         "INTEGER REFERENCES bot_folders (id) ON DELETE SET NULL",
     )?;
@@ -1923,6 +1913,7 @@ fn bot(row: &Row<'_>) -> rusqlite::Result<Bot> {
             instructions: row.get(7)?,
             workspace: row.get(8)?,
             extra_args: row.get(9)?,
+            orchestrate: row.get(12)?,
         },
     })
 }
@@ -2283,6 +2274,7 @@ mod tests {
             instructions: String::new(),
             workspace: None,
             extra_args: String::new(),
+            orchestrate: true,
         }
     }
 
@@ -2324,6 +2316,7 @@ mod tests {
         let created = store
             .create(BotSpec {
                 extra_args: "--settings './a b.json'".to_owned(),
+                orchestrate: true,
                 ..spec("new")
             })
             .unwrap();
@@ -2457,6 +2450,36 @@ mod tests {
             store.bot(created.id).unwrap().spec.avatar.eyes.as_deref(),
             Some("happy")
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_database_without_orchestrate_migrates_to_on_and_the_switch_persists() {
+        let dir = std::env::temp_dir().join(format!(
+            "mango-bots-store-orchestrate-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bots.sqlite3");
+        let legacy = {
+            let store = Store::open(&path).unwrap();
+            let id = store.create(spec("Legacy")).unwrap().id;
+            store
+                .connection()
+                .execute_batch("ALTER TABLE bots DROP COLUMN orchestrate;")
+                .unwrap();
+            id
+        };
+        let store = Store::open(&path).unwrap();
+        assert!(store.bot(legacy).unwrap().spec.orchestrate);
+        let mut solo = spec("Solo");
+        solo.orchestrate = false;
+        let created = store.create(solo.clone()).unwrap();
+        assert!(!store.bot(created.id).unwrap().spec.orchestrate);
+        solo.orchestrate = true;
+        store.update(created.id, solo).unwrap();
+        assert!(store.bot(created.id).unwrap().spec.orchestrate);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

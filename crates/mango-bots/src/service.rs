@@ -16,12 +16,12 @@ use mango_protocol::bots::{
     Action, AttachmentKind, Avatar, BlockingPrompt, Bot, BotEvent, BotFile, BotId, BotImage,
     BotNotificationKind, BotSettings, BotSpec, BotVideo, Bots, BotsError, BotsRequest,
     BotsResponse, BrowserStep, ChatMessage, Computer, CustomComponent, CustomComponentSpec,
-    Feedback, FlowCommand, GeneratedImage, GenerationStatus, GroupId, ImageFormat, ImageGeneration,
-    Key, KeysSent, ListedBot, Login, MAX_SENT_KEYS, MAX_TRANSFER_CHUNK_BYTES, MediaKind,
-    MediaSource, Outcome, PageRequest, PageToolCall, Part, PeerBot, PromptKind, Provider,
-    ProviderStatus, QueuedMessage, Role, Schedule, ScheduledTask, ScheduledTaskSpec,
-    SessionOptions, TaskRunStatus, UiChartKind, UiComponent, UiDesignOption, UiMedia, UiNumber,
-    UiOptionPreview, UiPlace,
+    Feedback, FlowCommand, Folder, FolderId, GeneratedImage, GenerationStatus, Group, GroupId,
+    ImageFormat, ImageGeneration, Key, KeysSent, ListedBot, Login, MAX_SENT_KEYS,
+    MAX_TRANSFER_CHUNK_BYTES, MediaKind, MediaSource, Outcome, PageRequest, PageToolCall, Part,
+    PeerBot, PromptKind, Provider, ProviderStatus, Role, Schedule, ScheduledTask,
+    ScheduledTaskSpec, SessionOptions, TaskRunStatus, UiChartKind, UiComponent, UiDesignOption,
+    UiMedia, UiNumber, UiOptionPreview, UiPlace,
 };
 use mango_protocol::session::{OwnedSession, SessionId, SessionInfo};
 use serde::Deserialize;
@@ -41,7 +41,6 @@ use crate::provider_error::{is_transient_provider_error, sanitize_provider_error
 use crate::providers::{self, ProviderSpec};
 use crate::runners::{Runner, Runners};
 use crate::schedule::{self, Due};
-use crate::side_reply::{self, Classified};
 use crate::store::Store;
 use crate::tui_model;
 use crate::web_search;
@@ -55,7 +54,6 @@ const IDLE_STOP: Duration = Duration::from_secs(10 * 60);
 pub const DEFAULT_COMPACT_AFTER: Duration = Duration::from_secs(30 * 60);
 pub const DEFAULT_COMPACT_MIN_MESSAGES: usize = 4;
 pub const DEFAULT_TURN_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
-pub const DEFAULT_SIDE_REPLY_TIMEOUT: Duration = Duration::from_secs(15);
 pub const DEFAULT_MAX_WORKERS: usize = 8;
 const PROBE_LIMIT: Duration = Duration::from_secs(30);
 const AUTH_REQUIRED: i64 = -32000;
@@ -377,7 +375,6 @@ pub struct BotsConfig {
     pub compact_after: Duration,
     pub compact_min_messages: usize,
     pub turn_idle_timeout: Duration,
-    pub side_reply_timeout: Duration,
     pub max_workers: usize,
 }
 
@@ -391,7 +388,6 @@ struct BotsSection {
     max_workers: Option<usize>,
     idle_compact_minutes: Option<u64>,
     turn_idle_timeout_minutes: Option<u64>,
-    side_reply_timeout_seconds: Option<u64>,
 }
 
 fn read_bots_section(config_path: &Path) -> BotsSection {
@@ -422,12 +418,6 @@ pub fn read_turn_idle_timeout(config_path: &Path) -> Duration {
         .map_or(DEFAULT_TURN_IDLE_TIMEOUT, |minutes| {
             Duration::from_secs(minutes.saturating_mul(60))
         })
-}
-
-pub fn read_side_reply_timeout(config_path: &Path) -> Duration {
-    read_bots_section(config_path)
-        .side_reply_timeout_seconds
-        .map_or(DEFAULT_SIDE_REPLY_TIMEOUT, Duration::from_secs)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -461,7 +451,6 @@ struct Shared<H> {
     task_poll: Duration,
     runners: Runners,
     reports: broadcast::Sender<BotEvent>,
-    next_queued: AtomicU64,
     uploads: Mutex<HashMap<String, Upload>>,
     next_upload: AtomicU64,
 }
@@ -554,82 +543,7 @@ struct BotState {
     options: Option<SessionOptions>,
     generation: u64,
     running_task: Option<u64>,
-    queue: VecDeque<Queued>,
     steer: Option<MessageInput>,
-    paused: bool,
-    side: SideState,
-}
-
-impl BotState {
-    fn queued(&self) -> Vec<QueuedMessage> {
-        self.queue.iter().map(Queued::message).collect()
-    }
-}
-
-#[derive(Default)]
-struct SideState {
-    pending: VecDeque<Queued>,
-    working: bool,
-    session: Option<SideSession>,
-    cancel: CancellationToken,
-}
-
-impl SideState {
-    fn queued(&self) -> Vec<QueuedMessage> {
-        self.pending.iter().map(Queued::message).collect()
-    }
-}
-
-struct SideSession {
-    agent: Box<dyn AgentDriver>,
-    updates: mpsc::UnboundedReceiver<Value>,
-    session: String,
-    primed: bool,
-}
-
-struct SideJob {
-    id: u64,
-    text: String,
-    attachments: Vec<String>,
-    cancel: CancellationToken,
-    turn: Arc<Turn>,
-    queued: Vec<String>,
-}
-
-struct Acked {
-    reply: String,
-    rows: Vec<u64>,
-}
-
-struct Queued {
-    id: u64,
-    input: MessageInput,
-    queued_at_ms: u64,
-}
-
-impl Queued {
-    fn message(&self) -> QueuedMessage {
-        let input = &self.input;
-        let names = input
-            .images
-            .iter()
-            .map(|image| (&image.name, &image.mime_type))
-            .chain(
-                input
-                    .stored_images
-                    .iter()
-                    .chain(&input.videos)
-                    .chain(&input.files)
-                    .map(|item| (&item.name, &item.mime_type)),
-            )
-            .map(|(name, mime_type)| name.clone().unwrap_or_else(|| mime_type.clone()));
-        QueuedMessage {
-            id: self.id,
-            text: input.text.clone(),
-            attachments: names.collect(),
-            queued_at_ms: self.queued_at_ms,
-        }
-    }
 }
 
 enum TurnInput {
@@ -661,6 +575,7 @@ struct Running {
     primed: bool,
     system_delivered: bool,
     caps: PromptCaps,
+    organization: Option<String>,
 }
 
 #[derive(Clone)]
@@ -755,7 +670,7 @@ struct MessageInput {
     files: Vec<PersistedAttachment>,
     reply: Option<Box<Part>>,
     steered: bool,
-    acked: Option<Acked>,
+    earlier: Vec<String>,
 }
 
 impl MessageInput {
@@ -766,13 +681,6 @@ impl MessageInput {
             videos: &self.videos,
             files: &self.files,
         }
-    }
-
-    fn has_media(&self) -> bool {
-        !(self.images.is_empty()
-            && self.stored_images.is_empty()
-            && self.videos.is_empty()
-            && self.files.is_empty())
     }
 
     fn parts(&self) -> Vec<Part> {
@@ -813,9 +721,10 @@ impl MessageInput {
             }) => format!("{}\n{}", context::reply_line(author, excerpt), self.text),
             _ => self.text.clone(),
         };
-        let text = match &self.acked {
-            Some(acked) => context::side_acked(&acked.reply, &text),
-            None => text,
+        let text = if self.earlier.is_empty() {
+            text
+        } else {
+            context::unanswered(&self.earlier, &text)
         };
         if self.steered {
             context::steered(&text)
@@ -824,10 +733,30 @@ impl MessageInput {
         }
     }
 
-    fn discard(&self) {
-        if self.acked.is_some() {
-            return;
+    fn followed_by(mut self, next: MessageInput) -> MessageInput {
+        self.text = match (self.text.is_empty(), next.text.is_empty()) {
+            (_, true) => self.text,
+            (true, false) => next.text,
+            (false, false) => format!("{}\n\n{}", self.text, next.text),
+        };
+        self.images.extend(next.images);
+        self.stored_images.extend(next.stored_images);
+        self.videos.extend(next.videos);
+        self.files.extend(next.files);
+        self.reply = self.reply.or(next.reply);
+        self.earlier.extend(next.earlier);
+        self
+    }
+
+    fn after_unanswered(self, mut previous: MessageInput) -> MessageInput {
+        if !previous.text.is_empty() {
+            previous.earlier.push(std::mem::take(&mut previous.text));
         }
+        previous.steered = self.steered;
+        previous.followed_by(self)
+    }
+
+    fn discard(&self) {
         for item in self
             .stored_images
             .iter()
@@ -1180,7 +1109,6 @@ impl<H: Host> BotsService<H> {
             task_poll: poll_interval,
             runners: Runners::default(),
             reports: broadcast::channel(REPORT_BROADCAST_CAPACITY).0,
-            next_queued: AtomicU64::new(1),
             uploads: Mutex::new(HashMap::new()),
             next_upload: AtomicU64::new(1),
         });
@@ -1313,10 +1241,8 @@ impl<H: Host> Service for BotsService<H> {
                 videos,
                 files,
                 reply_to,
-            } => shared
-                .clone()
-                .enqueue(bot, text, images, videos, files, reply_to, false),
-            BotsRequest::Steer {
+            }
+            | BotsRequest::Steer {
                 bot,
                 text,
                 images,
@@ -1325,12 +1251,10 @@ impl<H: Host> Service for BotsService<H> {
                 reply_to,
             } => shared
                 .clone()
-                .enqueue(bot, text, images, videos, files, reply_to, true),
-            BotsRequest::Unqueue { bot, id } => shared.unqueue(bot, id).map(|queued| {
-                queued.input.discard();
-                BotsResponse::Accepted
-            }),
-            BotsRequest::SteerQueued { bot, id } => shared.clone().steer_queued(bot, id),
+                .steer(bot, text, images, videos, files, reply_to),
+            BotsRequest::Unqueue { bot, .. } | BotsRequest::SteerQueued { bot, .. } => {
+                shared.store.bot(bot).map(|_| BotsResponse::Accepted)
+            }
             BotsRequest::EditMessage {
                 bot,
                 message_id,
@@ -1658,7 +1582,6 @@ impl<H: Host> Shared<H> {
                 cwd: &probe,
                 runner: Runner::Probe,
                 restricted: true,
-                read_only: false,
             },
             &self.runners,
         )
@@ -1796,11 +1719,16 @@ impl<H: Host> Shared<H> {
     async fn delete(&self, bot: BotId) -> Result<BotsResponse, BotsError> {
         self.store.bot(bot)?;
         self.close_workers(bot).await.map_err(BotsError::Agent)?;
-        if let Some(state) = self.live().bots.get_mut(&bot) {
-            self.end_side(bot, state, false);
-        }
         self.store.delete(bot)?;
         self.forget_bot_in_groups(bot).await;
+        if let Some(steer) = self
+            .live()
+            .bots
+            .get_mut(&bot)
+            .and_then(|state| state.steer.take())
+        {
+            steer.discard();
+        }
         let turn = self.discard_agent(bot);
         if let Some(turn) = turn {
             turn.ended.cancelled().await;
@@ -1809,12 +1737,11 @@ impl<H: Host> Shared<H> {
         lock(&self.choices).remove(&bot);
         self.drop_uploads(|_, upload| upload.bot == bot);
         self.host.close_display(bot).await;
-        for dir in [self.workspace(bot), self.side_dir(bot)] {
-            match std::fs::remove_dir_all(&dir) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => eprintln!("bots cannot remove {}: {error}", dir.display()),
-            }
+        let dir = self.workspace(bot);
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => eprintln!("bots cannot remove {}: {error}", dir.display()),
         }
         Ok(BotsResponse::Accepted)
     }
@@ -1827,13 +1754,11 @@ impl<H: Host> Shared<H> {
         let replying = state
             .and_then(|state| state.turn.as_ref())
             .and_then(|turn| turn.active_parts());
-        let queue = state.map(BotState::queued).unwrap_or_default();
-        let side = state.map(|state| state.side.queued()).unwrap_or_default();
         Ok(BotsResponse::History {
             messages,
             replying,
-            queue,
-            side,
+            queue: Vec::new(),
+            side: Vec::new(),
         })
     }
 
@@ -1854,13 +1779,11 @@ impl<H: Host> Shared<H> {
     }
 
     async fn stop(&self, bot: BotId) -> BotsResponse {
-        let turn = self.live().bots.get_mut(&bot).and_then(|state| {
-            if let Some(steer) = state.steer.take() {
-                self.requeue(bot, state, steer);
-            }
-            self.end_side(bot, state, true);
-            state.turn.clone()
-        });
+        let turn = self
+            .live()
+            .bots
+            .get(&bot)
+            .and_then(|state| state.turn.clone());
         if let Some(turn) = turn {
             turn.stop.cancel();
             let _ =
@@ -2031,6 +1954,8 @@ impl<H: Host> Shared<H> {
     async fn all_peer_bots(&self) -> Result<Vec<PeerBot>, BotsError> {
         let local_place = self.host.place_name().await;
         let bots = self.store.bots()?;
+        let folders = self.store.folders()?;
+        let placed = self.store.bot_folders()?;
         let mut all: Vec<PeerBot> = {
             let live = self.live();
             bots.into_iter()
@@ -2045,6 +1970,10 @@ impl<H: Host> Shared<H> {
                     provider: bot.spec.provider,
                     local: true,
                     avatar: Some(bot.spec.avatar),
+                    folder: placed
+                        .get(&bot.id)
+                        .and_then(|id| folders.iter().find(|folder| folder.id == *id))
+                        .cloned(),
                 })
                 .collect()
         };
@@ -2153,16 +2082,10 @@ impl<H: Host> Shared<H> {
             let snapshot: Vec<BotEvent> = live
                 .bots
                 .iter()
-                .flat_map(|(bot, state)| {
-                    let turn = state.turn.is_some().then_some(BotEvent::Turn {
-                        bot: *bot,
-                        replying: true,
-                    });
-                    let queue = (!state.queue.is_empty()).then(|| BotEvent::Queue {
-                        bot: *bot,
-                        queue: state.queued(),
-                    });
-                    turn.into_iter().chain(queue)
+                .filter(|(_, state)| state.turn.is_some())
+                .map(|(bot, _)| BotEvent::Turn {
+                    bot: *bot,
+                    replying: true,
                 })
                 .chain(turn_events(&live))
                 .collect();
@@ -2283,7 +2206,6 @@ impl<H: Host> Shared<H> {
         let live = &mut *live;
         let state = live.bots.entry(bot).or_default();
         state.generation += 1;
-        self.end_side(bot, state, true);
         if state.turn.is_some() {
             state.refresh = true;
             state.pending_boundary = Some(Boundary::Clear);
@@ -2504,7 +2426,7 @@ impl<H: Host> Shared<H> {
             files,
             reply,
             steered: false,
-            acked: None,
+            earlier: Vec::new(),
         })
     }
 
@@ -2753,7 +2675,6 @@ impl<H: Host> Shared<H> {
             }
             state.idle += 1;
             state.turn = Some(turn.clone());
-            state.paused = false;
             self.publish(BotEvent::Turn {
                 bot: bot.id,
                 replying: true,
@@ -2854,7 +2775,7 @@ impl<H: Host> Shared<H> {
             files,
             reply,
             steered: false,
-            acked: None,
+            earlier: Vec::new(),
         })
     }
 
@@ -2882,11 +2803,12 @@ impl<H: Host> Shared<H> {
     ) -> Result<(Arc<Turn>, Vec<String>), BotsError> {
         for _ in 0..REWIND_ATTEMPTS {
             self.store.editable_parts(bot, message_id)?;
-            let running = self
-                .live()
-                .bots
-                .get(&bot)
-                .and_then(|state| state.turn.clone());
+            let running = self.live().bots.get_mut(&bot).and_then(|state| {
+                if let Some(steer) = state.steer.take() {
+                    steer.discard();
+                }
+                state.turn.clone()
+            });
             if let Some(turn) = running {
                 turn.discard.store(true, Ordering::Relaxed);
                 turn.stop.cancel();
@@ -2902,21 +2824,8 @@ impl<H: Host> Shared<H> {
                 continue;
             }
             let orphaned = self.store.rewind_user_message(bot, message_id)?;
-            self.end_side(bot, state, false);
-            let mut dropped = state
-                .queue
-                .drain(..)
-                .map(|queued| queued.input)
-                .collect::<Vec<_>>();
-            dropped.extend(state.steer.take());
-            if !dropped.is_empty() {
-                for input in &dropped {
-                    input.discard();
-                }
-                self.publish(BotEvent::Queue {
-                    bot,
-                    queue: Vec::new(),
-                });
+            if let Some(steer) = state.steer.take() {
+                steer.discard();
             }
             state.generation += 1;
             state.pending_boundary = state
@@ -2929,7 +2838,6 @@ impl<H: Host> Shared<H> {
             let turn = Arc::new(Turn::new());
             state.idle += 1;
             state.turn = Some(turn.clone());
-            state.paused = false;
             self.publish(BotEvent::Rewound {
                 bot,
                 from_id: message_id,
@@ -2964,8 +2872,7 @@ impl<H: Host> Shared<H> {
         tokio::spawn(self.run_turn(bot, TurnInput::Owner(input), turn));
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn enqueue(
+    fn steer(
         self: Arc<Self>,
         bot: BotId,
         text: String,
@@ -2973,420 +2880,46 @@ impl<H: Host> Shared<H> {
         videos: Vec<BotVideo>,
         files: Vec<BotFile>,
         reply_to: Option<u64>,
-        steer: bool,
     ) -> Result<BotsResponse, BotsError> {
         let bot = self.store.bot(bot)?;
         let reply = self.reply_part(&bot, reply_to)?;
         let input = self.owner_input(bot.id, text, images, videos, files, reply)?;
-        self.dispatch(bot, input, steer);
+        self.dispatch(bot, input);
         Ok(BotsResponse::Accepted)
     }
 
-    fn dispatch(self: Arc<Self>, bot: Bot, mut input: MessageInput, steer: bool) {
-        let mut ask = false;
+    fn dispatch(self: Arc<Self>, bot: Bot, mut input: MessageInput) {
         let (started, interrupt) = {
             let mut live = self.live();
             let state = live.bots.entry(bot.id).or_default();
-            state.paused = false;
             match state.turn.clone() {
                 None => {
                     let turn = Arc::new(Turn::new());
                     state.idle += 1;
                     state.turn = Some(turn.clone());
-                    let input = match state.queue.pop_front() {
-                        Some(first) if !steer => {
-                            state.queue.push_back(self.queued(input));
-                            self.publish(BotEvent::Queue {
-                                bot: bot.id,
-                                queue: state.queued(),
-                            });
-                            first.input
-                        }
-                        first => {
-                            if let Some(first) = first {
-                                state.queue.push_front(first);
-                            }
-                            input
-                        }
-                    };
                     self.publish(BotEvent::Turn {
                         bot: bot.id,
                         replying: true,
                     });
                     (Some((turn, input)), None)
                 }
-                Some(turn) if steer => {
+                Some(turn) => {
                     input.steered = true;
-                    if let Some(previous) = state.steer.replace(input) {
-                        self.requeue(bot.id, state, previous);
-                    }
-                    self.end_side(bot.id, state, true);
+                    let steer = match state.steer.take() {
+                        Some(previous) => previous.followed_by(input),
+                        None => input,
+                    };
+                    state.steer = Some(steer);
                     (None, Some(turn))
-                }
-                Some(_) if !self.config.side_reply_timeout.is_zero() => {
-                    state.side.pending.push_back(self.queued(input));
-                    self.publish(BotEvent::Side {
-                        bot: bot.id,
-                        pending: state.side.queued(),
-                    });
-                    ask = !std::mem::replace(&mut state.side.working, true);
-                    (None, None)
-                }
-                Some(_) => {
-                    state.queue.push_back(self.queued(input));
-                    self.publish(BotEvent::Queue {
-                        bot: bot.id,
-                        queue: state.queued(),
-                    });
-                    (None, None)
                 }
             }
         };
         if let Some(turn) = interrupt {
             turn.stop.cancel();
         }
-        if ask {
-            tokio::spawn(self.clone().side_worker(bot.id));
-        }
         if let Some((turn, input)) = started {
             tokio::spawn(self.run_turn(bot, TurnInput::Owner(input), turn));
         }
-    }
-
-    async fn side_worker(self: Arc<Self>, bot: BotId) {
-        loop {
-            let (job, mut session) = {
-                let mut live = self.live();
-                let Some(state) = live.bots.get_mut(&bot) else {
-                    return;
-                };
-                let (Some(turn), Some(front)) = (state.turn.clone(), state.side.pending.front())
-                else {
-                    state.side.working = false;
-                    return;
-                };
-                let job = SideJob {
-                    id: front.id,
-                    text: front.input.text.clone(),
-                    attachments: front.message().attachments,
-                    cancel: state.side.cancel.clone(),
-                    turn,
-                    queued: state
-                        .queue
-                        .iter()
-                        .map(|queued| queued.message().text)
-                        .collect(),
-                };
-                (job, state.side.session.take())
-            };
-            let reply = tokio::select! {
-                reply = tokio::time::timeout(
-                    self.config.side_reply_timeout,
-                    self.side_reply(bot, &mut session, &job),
-                ) => reply.unwrap_or_else(|_| Err("it did not answer in time".to_owned())),
-                () = job.cancel.cancelled() => Err("it was cancelled".to_owned()),
-            };
-            if let Err(error) = &reply {
-                eprintln!(
-                    "bots side reply of bot {} fell back to the queue: {error}",
-                    bot.0
-                );
-                session = None;
-            }
-            self.commit_side(
-                bot,
-                &job,
-                session,
-                reply.ok().and_then(|reply| side_reply::parse(&reply)),
-            );
-        }
-    }
-
-    async fn side_reply(
-        &self,
-        bot: BotId,
-        session: &mut Option<SideSession>,
-        job: &SideJob,
-    ) -> Result<String, String> {
-        let record = self.store.bot(bot).map_err(|error| describe(&error))?;
-        let workers = self.workers(bot).await.unwrap_or_default();
-        if session
-            .as_ref()
-            .is_none_or(|running| running.agent.is_stopped())
-        {
-            *session = None;
-            *session = Some(self.start_side(&record).await?);
-        }
-        let Some(running) = session.as_mut() else {
-            return Err("the side session did not start".to_owned());
-        };
-        let recent = if running.primed {
-            None
-        } else {
-            Some(
-                self.store
-                    .history(bot, context::RECENT_MESSAGES)
-                    .map_err(|error| describe(&error))?,
-            )
-        };
-        let parts = job.turn.snapshot_parts();
-        let prompt = side_reply::prompt(&side_reply::Snapshot {
-            bot: &record,
-            recent: recent.as_deref(),
-            request: job.turn.request.get().map(String::as_str),
-            parts: &parts,
-            workers: &workers,
-            queued: &job.queued,
-            text: &job.text,
-            attachments: &job.attachments,
-        });
-        running.primed = true;
-        let request = running.agent.request(
-            "session/prompt",
-            json!({
-                "sessionId": running.session,
-                "prompt": [{ "type": "text", "text": prompt }],
-            }),
-        );
-        tokio::pin!(request);
-        let mut said = String::new();
-        let result = loop {
-            tokio::select! {
-                Some(update) = running.updates.recv() => side_text(&mut said, &update)?,
-                result = &mut request => break result,
-            }
-        };
-        result.map_err(|error| error.to_string())?;
-        while let Ok(update) = running.updates.try_recv() {
-            side_text(&mut said, &update)?;
-        }
-        Ok(said)
-    }
-
-    async fn start_side(&self, bot: &Bot) -> Result<SideSession, String> {
-        let Usable { spec, program, env } = self
-            .usable_provider(&bot.spec.provider)
-            .await
-            .map_err(|error| describe(&error))?;
-        let extra = providers::split_args(&bot.spec.extra_args)?;
-        let dir = self.side_dir(bot.id);
-        private_dir(&dir).map_err(|error| describe(&storage(error)))?;
-        let args = spec.launch_args(&[]);
-        let (agent, updates) = acp::spawn_driver(
-            spec.transport,
-            Launch {
-                mango: &self.config.mango_program,
-                program: &program,
-                args: &args,
-                env,
-                cwd: &dir,
-                runner: Runner::Probe,
-                restricted: true,
-                read_only: true,
-            },
-            &self.runners,
-        )
-        .map_err(|error| error.to_string())?;
-        agent
-            .initialize()
-            .await
-            .map_err(|error| error.to_string())?;
-        let mut params = json!({ "cwd": dir, "mcpServers": [] });
-        if let Some(meta) = spec.session_meta(
-            true,
-            spec.extra_args_meta
-                .as_ref()
-                .map_or(&[], |_| extra.as_slice()),
-        )? {
-            params["_meta"] = meta;
-        }
-        let mut options = agent
-            .request("session/new", params)
-            .await
-            .map_err(|error| error.to_string())?;
-        let session = options
-            .get("sessionId")
-            .and_then(Value::as_str)
-            .ok_or("the agent returned no session")?
-            .to_owned();
-        if spec.restricted_meta.is_none() && !context::offers_read_only_mode(&options) {
-            return Err("the provider offers no read-only mode".to_owned());
-        }
-        let mode = context::read_only_mode_choice(&options, &session);
-        let (fast, _) = side_reply::fast_choices(&context::session_options(&options));
-        let model = fast.or_else(|| bot.spec.model.clone()).and_then(|model| {
-            let offered = context::session_options(&options);
-            (offered.model.as_ref() != Some(&model) && offered.models.iter().any(|m| m.id == model))
-                .then(|| context::model_choice(&options, &session, &model))
-                .flatten()
-        });
-        for (method, params) in mode.into_iter().chain(model) {
-            let reply = agent
-                .request(method, params.clone())
-                .await
-                .map_err(|error| error.to_string())?;
-            context::record_choice(&mut options, method, &params, &reply);
-        }
-        if let (_, Some(effort)) = side_reply::fast_choices(&context::session_options(&options))
-            && let Some((method, params)) = context::effort_choice(&options, &session, &effort)
-        {
-            agent
-                .request(method, params)
-                .await
-                .map_err(|error| error.to_string())?;
-        }
-        Ok(SideSession {
-            agent,
-            updates,
-            session,
-            primed: false,
-        })
-    }
-
-    fn commit_side(
-        &self,
-        bot: BotId,
-        job: &SideJob,
-        session: Option<SideSession>,
-        classified: Option<Classified>,
-    ) {
-        let mut live = self.live();
-        let Some(state) = live.bots.get_mut(&bot) else {
-            return;
-        };
-        if state.side.pending.front().map(|queued| queued.id) != Some(job.id) {
-            return;
-        }
-        state.side.session = session;
-        let Some(mut queued) = state.side.pending.pop_front() else {
-            return;
-        };
-        let stored = classified.and_then(|classified| {
-            let (answer, reply) = match classified {
-                Classified::Answer(reply) => (!queued.input.has_media(), reply),
-                Classified::Queue(reply) => (false, reply),
-            };
-            let ask = ChatMessage {
-                id: 0,
-                role: Role::SideAsk,
-                parts: queued.input.parts(),
-                sent_at_ms: queued.queued_at_ms,
-            };
-            let said = ChatMessage {
-                id: 0,
-                role: Role::SideReply,
-                parts: vec![Part::Text(reply.clone())],
-                sent_at_ms: now_ms(),
-            };
-            let rows = self
-                .store
-                .add_messages(bot, &[&ask, &said])
-                .inspect_err(|error| {
-                    eprintln!("bots cannot store a side reply of bot {}: {error:?}", bot.0);
-                })
-                .ok()?;
-            self.publish(BotEvent::Message {
-                bot,
-                message: ChatMessage { id: rows[0], ..ask },
-            });
-            self.publish(BotEvent::Message {
-                bot,
-                message: ChatMessage {
-                    id: rows[1],
-                    ..said
-                },
-            });
-            Some((answer, reply, rows))
-        });
-        self.publish(BotEvent::Side {
-            bot,
-            pending: state.side.queued(),
-        });
-        match stored {
-            Some((true, _, _)) => {}
-            stored => {
-                if let Some((_, reply, rows)) = stored {
-                    queued.input.acked = Some(Acked { reply, rows });
-                }
-                state.queue.push_back(queued);
-                self.publish(BotEvent::Queue {
-                    bot,
-                    queue: state.queued(),
-                });
-            }
-        }
-    }
-
-    fn end_side(&self, bot: BotId, state: &mut BotState, requeue: bool) {
-        let side = &mut state.side;
-        side.cancel.cancel();
-        side.cancel = CancellationToken::new();
-        side.session = None;
-        if side.pending.is_empty() {
-            return;
-        }
-        let pending = std::mem::take(&mut side.pending);
-        self.publish(BotEvent::Side {
-            bot,
-            pending: Vec::new(),
-        });
-        if requeue {
-            state.queue.extend(pending);
-            self.publish(BotEvent::Queue {
-                bot,
-                queue: state.queued(),
-            });
-        } else {
-            for queued in pending {
-                queued.input.discard();
-            }
-        }
-    }
-
-    fn side_dir(&self, bot: BotId) -> PathBuf {
-        self.config.state_dir.join("side").join(bot.0.to_string())
-    }
-
-    fn requeue(&self, bot: BotId, state: &mut BotState, mut input: MessageInput) {
-        input.steered = false;
-        state.queue.push_front(self.queued(input));
-        self.publish(BotEvent::Queue {
-            bot,
-            queue: state.queued(),
-        });
-    }
-
-    fn queued(&self, input: MessageInput) -> Queued {
-        Queued {
-            id: self.next_queued.fetch_add(1, Ordering::Relaxed),
-            input,
-            queued_at_ms: now_ms(),
-        }
-    }
-
-    fn unqueue(&self, bot: BotId, id: u64) -> Result<Queued, BotsError> {
-        self.store.bot(bot)?;
-        let mut live = self.live();
-        let state = live.bots.get_mut(&bot);
-        let queued = state.and_then(|state| {
-            let position = state.queue.iter().position(|queued| queued.id == id)?;
-            let queued = state.queue.remove(position)?;
-            self.publish(BotEvent::Queue {
-                bot,
-                queue: state.queued(),
-            });
-            Some(queued)
-        });
-        queued.ok_or_else(|| {
-            BotsError::Refused("that queued message was already sent or removed".to_owned())
-        })
-    }
-
-    fn steer_queued(self: Arc<Self>, bot: BotId, id: u64) -> Result<BotsResponse, BotsError> {
-        let record = self.store.bot(bot)?;
-        let queued = self.unqueue(bot, id)?;
-        self.dispatch(record, queued.input, true);
-        Ok(BotsResponse::Accepted)
     }
 
     fn read_attachment(&self, bot: BotId, id: &str) -> Result<BotsResponse, BotsError> {
@@ -3483,38 +3016,14 @@ impl<H: Host> Shared<H> {
     async fn run_turn(self: Arc<Self>, mut bot: Bot, mut input: TurnInput, mut turn: Arc<Turn>) {
         loop {
             self.apply_pending_boundary(&mut self.live(), bot.id);
-            if let TurnInput::Owner(MessageInput {
-                acked: Some(acked), ..
-            }) = &mut input
-                && let Ok(cleared) = self.store.latest_clear(bot.id)
-                && acked.rows.iter().any(|row| *row <= cleared)
-            {
-                acked.rows.clear();
-            }
-            let recent = self
-                .store
-                .history(bot.id, context::RECENT_MESSAGES)
-                .map(|mut recent| {
-                    if let TurnInput::Owner(MessageInput {
-                        acked: Some(acked), ..
-                    }) = &input
-                    {
-                        recent.retain(|message| !acked.rows.contains(&message.id));
-                    }
-                    recent
-                });
+            let recent = self.store.history(bot.id, context::RECENT_MESSAGES);
             if let TurnInput::Task(task) = &input {
                 self.begin_task(task);
             }
             if let TurnInput::Owner(message) = &input {
                 let _ = turn.request.set(message.text.clone());
             }
-            if let TurnInput::Owner(message) = &input
-                && message
-                    .acked
-                    .as_ref()
-                    .is_none_or(|acked| acked.rows.is_empty())
-            {
+            if let TurnInput::Owner(message) = &input {
                 let user = ChatMessage {
                     id: 0,
                     role: Role::User,
@@ -3536,7 +3045,7 @@ impl<H: Host> Shared<H> {
                 let turn = turn.clone();
                 tokio::spawn(async move { turn.watch_inactivity(timeout).await })
             });
-            let (unseen, mut outcome) = match recent {
+            let (mut unseen, mut outcome) = match recent {
                 Ok(recent) => {
                     let unseen = self.take_unseen_reports(bot.id);
                     let outcome = self.reply(&bot, &input, &recent, &unseen, &turn).await;
@@ -3618,48 +3127,40 @@ impl<H: Host> Shared<H> {
                 live.bots.get_mut(&bot.id).map(|state| {
                     state.idle += 1;
                     state.running_task = None;
-                    if matches!(input, TurnInput::Reports) && outcome.is_err() {
-                        state.unseen_reports.clear();
+                    let unanswered = !turn.has_output();
+                    if unanswered {
+                        unseen.append(&mut state.unseen_reports);
+                        state.unseen_reports = std::mem::take(&mut unseen);
                     }
-                    state.paused |= stopped_by_owner || discarded || outcome.is_err();
-                    let warm = state.side.session.take();
-                    self.end_side(bot.id, state, true);
-                    let steer = match state.steer.take() {
-                        Some(steer) if discarded => {
-                            self.requeue(bot.id, state, steer);
-                            None
+                    let owner = match state.steer.take() {
+                        Some(steer) if unanswered && stopped_by_owner && !discarded => {
+                            Some(match std::mem::replace(&mut input, TurnInput::Reports) {
+                                TurnInput::Owner(previous) => steer.after_unanswered(previous),
+                                _ => steer,
+                            })
                         }
                         steer => steer,
                     };
-                    let owner = match steer {
-                        Some(steer) => Some(steer),
-                        None if state.paused => None,
-                        None => state.queue.pop_front().map(|queued| {
-                            self.publish(BotEvent::Queue {
-                                bot: bot.id,
-                                queue: state.queued(),
-                            });
-                            queued.input
-                        }),
-                    };
-                    if owner.is_some() {
-                        state.paused = false;
-                    }
-                    let chained = if let Some(owner) = owner {
-                        Some((TurnInput::Owner(owner), bot.clone()))
-                    } else if !stopped_or_discarded
-                        && outcome.is_ok()
-                        && !state.unseen_reports.is_empty()
-                    {
-                        Some((TurnInput::Reports, bot.clone()))
-                    } else {
-                        self.next_task(bot.id, state)
+                    let chained = match (owner, self.store.bot(bot.id).ok()) {
+                        (Some(owner), Some(record)) => Some((TurnInput::Owner(owner), record)),
+                        (None, Some(record))
+                            if !stopped_or_discarded
+                                && outcome.is_ok()
+                                && !state.unseen_reports.is_empty() =>
+                        {
+                            Some((TurnInput::Reports, record))
+                        }
+                        (owner, _) => {
+                            if let Some(owner) = owner {
+                                owner.discard();
+                            }
+                            self.next_task(bot.id, state)
+                        }
                     };
                     match chained {
                         Some((input, bot)) => {
                             let chained = Arc::new(Turn::new());
                             state.turn = Some(chained.clone());
-                            state.side.session = warm;
                             if let TurnInput::Task(task) = &input {
                                 state.running_task = Some(task.id);
                             }
@@ -4034,7 +3535,14 @@ impl<H: Host> Shared<H> {
                 Attached::default(),
             ),
         };
-        let body = context::with_turn_reminder(&body);
+        let place = self.host.place_name().await;
+        let body = match self.with_organization(&mut running, &place, body) {
+            Ok(body) => context::with_turn_reminder(&body, spec.orchestrate),
+            Err(error) => {
+                self.live().keys.remove(&running.key);
+                return Err(ReplyError::Fatal(describe(&error)));
+            }
+        };
         let prompt_text = if running.primed {
             body
         } else {
@@ -4533,7 +4041,6 @@ impl<H: Host> Shared<H> {
                 cwd: &workspace,
                 runner: Runner::Bot(bot.id),
                 restricted: spec.restricted,
-                read_only: false,
             },
             &self.runners,
         )
@@ -4607,7 +4114,43 @@ impl<H: Host> Shared<H> {
             primed: false,
             system_delivered: mode.is_some(),
             caps,
+            organization: None,
         })
+    }
+
+    fn with_organization(
+        &self,
+        running: &mut Running,
+        place: &str,
+        body: String,
+    ) -> Result<String, BotsError> {
+        let folders = self.store.folders()?;
+        let folder_of = |id: Option<FolderId>| {
+            id.and_then(|id| folders.iter().find(|folder| folder.id == id).cloned())
+        };
+        let own = folder_of(self.store.bot_folders()?.get(&running.bot).copied());
+        let groups: Vec<(Group, Option<Folder>)> = self
+            .store
+            .groups()?
+            .into_iter()
+            .filter(|group| {
+                group
+                    .spec
+                    .members
+                    .iter()
+                    .any(|member| member.bot == running.bot)
+            })
+            .map(|group| {
+                let folder = folder_of(group.folder);
+                (group, folder)
+            })
+            .collect();
+        let note = context::organization(place, own.as_ref(), &groups);
+        if running.organization.as_ref() == Some(&note) {
+            return Ok(body);
+        }
+        running.organization = Some(note.clone());
+        Ok(format!("{note}\n\n{body}"))
     }
 
     fn apply(&self, bot: BotId, turn: &Turn, update: &Value) -> Option<ImageImport> {
@@ -5556,7 +5099,8 @@ impl<H: Host> Shared<H> {
                     .all_peer_bots()
                     .await
                     .map_err(|error| describe(&error))?;
-                Ok(Outcome::Text(format_peer_bots(&bots)))
+                let folders = self.store.folders().map_err(|error| describe(&error))?;
+                Ok(Outcome::Text(format_peer_bots(&bots, &folders)))
             }
             Action::MessageBot { target, text } => {
                 let sender = self.store.bot(bot).map_err(|error| describe(&error))?;
@@ -6731,20 +6275,6 @@ fn store_image(dir: &Path, image: Result<Image, String>) -> Result<StoredImage, 
     })
 }
 
-fn side_text(said: &mut String, update: &Value) -> Result<(), String> {
-    let update = &update["update"];
-    match update["sessionUpdate"].as_str() {
-        Some("agent_message_chunk") => {
-            said.push_str(update["content"]["text"].as_str().unwrap_or_default());
-            Ok(())
-        }
-        Some("tool_call" | "tool_call_update") => {
-            Err("the side reply tried to use a tool".to_owned())
-        }
-        _ => Ok(()),
-    }
-}
-
 fn private_dir(path: &std::path::Path) -> io::Result<()> {
     DirBuilder::new().recursive(true).mode(0o700).create(path)
 }
@@ -7082,22 +6612,6 @@ mod tests {
         assert_eq!(missing, DEFAULT_TURN_IDLE_TIMEOUT);
         assert_eq!(unset, DEFAULT_TURN_IDLE_TIMEOUT);
         assert_eq!(fifteen, Duration::from_secs(15 * 60));
-        assert_eq!(disabled, Duration::ZERO);
-    }
-
-    #[test]
-    fn the_side_reply_timeout_comes_from_the_bots_section_and_zero_disables_it() {
-        let dir = std::env::temp_dir().join(format!("mango-side-timeout-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let config = dir.join("config.toml");
-        let missing = read_side_reply_timeout(&config);
-        std::fs::write(&config, "[bots]\nside_reply_timeout_seconds = 8\n").unwrap();
-        let eight = read_side_reply_timeout(&config);
-        std::fs::write(&config, "[bots]\nside_reply_timeout_seconds = 0\n").unwrap();
-        let disabled = read_side_reply_timeout(&config);
-        std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(missing, DEFAULT_SIDE_REPLY_TIMEOUT);
-        assert_eq!(eight, Duration::from_secs(8));
         assert_eq!(disabled, Duration::ZERO);
     }
 
@@ -7611,6 +7125,7 @@ mod tests {
             instructions: String::new(),
             workspace: Some("  ".to_owned()),
             extra_args: String::new(),
+            orchestrate: true,
         };
         prepare_spec(&mut spec).unwrap();
         assert_eq!(spec.workspace, None);

@@ -466,6 +466,7 @@ fn spec_with_effort(effort: Option<&str>) -> BotSpec {
         instructions: "be brief".to_owned(),
         workspace: None,
         extra_args: String::new(),
+        orchestrate: true,
     }
 }
 
@@ -3137,7 +3138,8 @@ async fn image_attachments_deliver_native_blocks_or_workspace_fallback_and_persi
     let first_reply = said(&seen);
     assert!(
         first_reply.starts_with("images=1 mimes=image/png text=<mango-reminder>\n")
-            && first_reply.ends_with("\n</mango-reminder>\n\ninspect"),
+            && first_reply.contains("\n</mango-reminder>\n\n<mango-organization>\n")
+            && first_reply.ends_with("\n</mango-organization>\n\ninspect"),
         "{first_reply}"
     );
 
@@ -4573,6 +4575,7 @@ async fn a_group_session_sends_the_system_prompt_only_in_session_new() {
             instructions: String::new(),
             workspace: None,
             extra_args: String::new(),
+            orchestrate: true,
         }))
         .await
     else {
@@ -4673,6 +4676,7 @@ async fn the_daemon_base_prompt_and_hidden_reminder_inject_and_custom_instructio
         instructions: String::new(),
         workspace: None,
         extra_args: String::new(),
+        orchestrate: true,
     };
     let BotsResponse::Bot(created) = host
         .request(BotsRequest::Create(default_spec.clone()))
@@ -4815,6 +4819,7 @@ async fn the_daemon_base_prompt_and_hidden_reminder_inject_and_custom_instructio
             instructions: String::new(),
             workspace: None,
             extra_args: String::new(),
+            orchestrate: true,
         }))
         .await
     else {
@@ -4984,6 +4989,7 @@ async fn create_in(host: &Host, workspace: &Path) -> BotId {
         .request(BotsRequest::Create(BotSpec {
             workspace: Some(workspace.to_string_lossy().into_owned()),
             extra_args: String::new(),
+            orchestrate: true,
             ..spec()
         }))
         .await;
@@ -5077,6 +5083,7 @@ async fn a_bot_refuses_a_project_folder_that_is_not_a_directory() {
         .request(BotsRequest::Create(BotSpec {
             workspace: Some(missing.to_string_lossy().into_owned()),
             extra_args: String::new(),
+            orchestrate: true,
             ..spec()
         }))
         .await;

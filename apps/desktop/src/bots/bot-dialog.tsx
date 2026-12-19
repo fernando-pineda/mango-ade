@@ -6,6 +6,7 @@ import { PendingGlyph } from "@/components/pending-glyph"
 import { Input } from "@/components/base/input/input"
 import { Modal, ModalBody, ModalFooter, ModalHeader, useModalClose } from "@/components/base/modal/modal"
 import { Select, SelectItem } from "@/components/base/select/select"
+import { Switch } from "@/components/base/switch/switch"
 import { Textarea } from "@/components/base/textarea/textarea"
 import { DirectoryField, usePlaceHome } from "@/dialogs/directory-field"
 import type { PlaceId } from "@/lib/ipc"
@@ -25,6 +26,7 @@ export type BotFormFields = {
   soul: string
   workspace: string
   extraArgs: string
+  orchestrate: boolean
 }
 
 export function botSpecFromForm(editing: Bot | null, fields: BotFormFields): BotSpec {
@@ -39,6 +41,7 @@ export function botSpecFromForm(editing: Bot | null, fields: BotFormFields): Bot
     instructions: editing?.spec.instructions ?? "",
     workspace: fields.workspace === "" ? null : fields.workspace,
     extra_args: fields.extraArgs.trim(),
+    orchestrate: fields.orchestrate,
   }
 }
 
@@ -51,7 +54,8 @@ export function specChanged(saved: BotSpec, next: BotSpec): boolean {
     saved.provider !== next.provider ||
     saved.soul !== next.soul ||
     (saved.workspace ?? null) !== next.workspace ||
-    saved.extra_args !== next.extra_args
+    saved.extra_args !== next.extra_args ||
+    (saved.orchestrate ?? true) !== next.orchestrate
   )
 }
 
@@ -132,6 +136,7 @@ export function BotForm({
   const [soul, setSoul] = useState(editing?.spec.soul ?? "")
   const [workspace, setWorkspace] = useState(editing?.spec.workspace ?? "")
   const [extraArgs, setExtraArgs] = useState(editing?.spec.extra_args ?? "")
+  const [orchestrate, setOrchestrate] = useState(editing?.spec.orchestrate ?? true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const close = useModalClose()
@@ -140,7 +145,7 @@ export function BotForm({
   const home = usePlaceHome(place)
   const chosen = providers.find((candidate) => candidate.id === provider)
   const listed = providers.filter((candidate) => candidate.status.state === "ready" || candidate.id === editing?.spec.provider)
-  const spec = botSpecFromForm(editing, { name, shape, color, eyes, provider, soul, workspace, extraArgs })
+  const spec = botSpecFromForm(editing, { name, shape, color, eyes, provider, soul, workspace, extraArgs, orchestrate })
   const changed = editing === null || specChanged(editing.spec, spec)
   const ready = name.trim() !== "" && chosen?.status.state === "ready" && changed && !busy
 
@@ -225,6 +230,14 @@ export function BotForm({
                 )}
               </div>
               <FieldHint>The agent works here, and its memory, wiki and new workers default to this folder.</FieldHint>
+            </div>
+            <div className="flex flex-col gap-1.5" data-bot-field="orchestrate">
+              <Switch isSelected={orchestrate} name="orchestrate" size="sm" onChange={setOrchestrate}>
+                <span className="text-body-medium text-text-primary">Orchestrate workers</span>
+              </Switch>
+              <FieldHint>
+                {orchestrate ? "The agent hands coding and implementation work to worker sessions it launches." : "The agent does every task directly itself, without launching workers."}
+              </FieldHint>
             </div>
             <Textarea label="Soul" name="soul" placeholder="Cheerful, curious, never wordy." rows={2} value={soul} onChange={setSoul} />
             <Input

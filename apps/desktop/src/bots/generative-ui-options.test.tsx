@@ -3,12 +3,12 @@ import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-const mocks = vi.hoisted(() => ({ sendChat: vi.fn(), queueChat: vi.fn(), isChatBusy: vi.fn() }))
+const mocks = vi.hoisted(() => ({ sendChat: vi.fn(), steerChat: vi.fn(), isChatBusy: vi.fn() }))
 
 vi.mock("./ipc", () => ({ botAttachmentRange: vi.fn() }))
 vi.mock("./chat-store", async () => {
   const { createStore } = await import("@/lib/store")
-  return { chatsStore: createStore(new Map()), isChatBusy: mocks.isChatBusy, queueChat: mocks.queueChat, sendChat: mocks.sendChat }
+  return { chatsStore: createStore(new Map()), isChatBusy: mocks.isChatBusy, steerChat: mocks.steerChat, sendChat: mocks.sendChat }
 })
 
 import { chatsStore } from "./chat-store"
@@ -49,7 +49,7 @@ beforeEach(() => {
     },
   )
   mocks.sendChat.mockReset().mockResolvedValue(undefined)
-  mocks.queueChat.mockReset()
+  mocks.steerChat.mockReset()
   mocks.isChatBusy.mockReset().mockReturnValue(false)
   chatsStore.set(new Map())
   OPTIONS = { ...SAMPLE }
@@ -119,40 +119,24 @@ describe("ui_options card", () => {
     expect(host.querySelector("[data-chosen]")?.getAttribute("data-ui-option")).toBe("compact")
   })
 
-  it("queues the choice while the agent is busy", async () => {
+  it("steers the running reply with the choice while the agent is busy and keeps it shown", async () => {
     mocks.isChatBusy.mockReturnValue(true)
-    mocks.queueChat.mockResolvedValue(undefined)
+    mocks.steerChat.mockResolvedValue(undefined)
     history([{ role: "assistant", parts: [{ type: "ui", component: OPTIONS }], sentAtMs: 1 }])
     await show()
     act(() => {
       chooseButtons()[1]?.click()
     })
     expect(mocks.sendChat).not.toHaveBeenCalled()
-    expect(mocks.queueChat).toHaveBeenCalledWith("host", 1, { text: '[Selected UI option "Photo" (photo)]', images: [], videos: [], files: [] }, false)
+    expect(mocks.steerChat).toHaveBeenCalledWith("host", 1, { text: '[Selected UI option "Photo" (photo)]', images: [], videos: [], files: [] })
+    expect(host.querySelector("[data-chosen]")?.getAttribute("data-ui-option")).toBe("photo")
     const card = { role: "assistant" as const, parts: [{ type: "ui" as const, component: OPTIONS }], sentAtMs: 1 }
+    const pick = { role: "user" as const, parts: [{ type: "text" as const, text: '[Selected UI option "Photo" (photo)]' }], sentAtMs: 2 }
     await act(async () => {
-      chatsStore.set(new Map([[botKey("host", 1), { messages: [card], queue: [{ id: 7, text: '[Selected UI option "Photo" (photo)]', attachments: [], queuedAtMs: 2 }] } as never]]))
+      chatsStore.set(new Map([[botKey("host", 1), { messages: [card, pick] } as never]]))
       await Promise.resolve()
     })
     expect(host.querySelector("[data-chosen]")?.getAttribute("data-ui-option")).toBe("photo")
-    act(() => {
-      chatsStore.set(new Map([[botKey("host", 1), { messages: [card], queue: [] } as never]]))
-    })
-    expect(chooseButtons().every((button) => !button.disabled)).toBe(true)
-  })
-
-  it("follows a queued pick, and unlocks when the owner removes it from the queue", async () => {
-    const queued = { id: 7, text: '[Selected UI option "Photo" (photo)]', attachments: [], queuedAtMs: 2 }
-    const card = { role: "assistant" as const, parts: [{ type: "ui" as const, component: OPTIONS }], sentAtMs: 1 }
-    chatsStore.set(new Map([[botKey("host", 1), { messages: [card], queue: [queued] } as never]]))
-    await show()
-    expect(host.querySelector("[data-chosen]")?.getAttribute("data-ui-option")).toBe("photo")
-    expect(chooseButtons().every((button) => button.disabled)).toBe(true)
-    act(() => {
-      chatsStore.set(new Map([[botKey("host", 1), { messages: [card], queue: [] } as never]]))
-    })
-    expect(host.querySelector("[data-chosen]")).toBeNull()
-    expect(chooseButtons().every((button) => !button.disabled)).toBe(true)
   })
 
   it("previews a mockup large with forced theme and mobile width", async () => {

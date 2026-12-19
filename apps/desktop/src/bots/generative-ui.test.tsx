@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
   sendChat: vi.fn(),
-  queueChat: vi.fn(),
+  steerChat: vi.fn(),
   isChatBusy: vi.fn(),
   questionnaire: vi.fn(),
 }))
@@ -14,7 +14,7 @@ vi.mock("./chat-store", async () => {
   return {
     chatsStore: createStore(new Map()),
     isChatBusy: mocks.isChatBusy,
-    queueChat: mocks.queueChat,
+    steerChat: mocks.steerChat,
     sendChat: mocks.sendChat,
   }
 })
@@ -57,7 +57,7 @@ const QUESTIONS: Extract<UiComponent, { kind: "questionnaire" }>["questions"] = 
 describe("GenerativeUi", () => {
   beforeEach(() => {
     mocks.sendChat.mockReset()
-    mocks.queueChat.mockReset()
+    mocks.steerChat.mockReset()
     mocks.isChatBusy.mockReset()
     mocks.questionnaire.mockReset()
     chatsStore.set(new Map())
@@ -180,15 +180,15 @@ describe("GenerativeUi", () => {
     expect(html).toContain("Which parts should change?")
     complete(component)
     expect(mocks.sendChat).toHaveBeenCalledWith("host", 1, ANSWERS)
-    expect(mocks.queueChat).not.toHaveBeenCalled()
+    expect(mocks.steerChat).not.toHaveBeenCalled()
   })
 
-  it("queues the answers when the agent is still replying", () => {
+  it("steers the running reply with the answers when the agent is still replying", () => {
     mocks.isChatBusy.mockReturnValue(true)
-    mocks.queueChat.mockResolvedValue(undefined)
-    chatsStore.set(new Map([[botKey("host", 1), { messages: [], live: [], status: "streaming", error: null, queue: [], side: [], stale: false }]]))
+    mocks.steerChat.mockResolvedValue(undefined)
+    chatsStore.set(new Map([[botKey("host", 1), { messages: [], live: [], status: "streaming", error: null, stale: false }]]))
     complete({ kind: "questionnaire", questions: QUESTIONS })
-    expect(mocks.queueChat).toHaveBeenCalledWith("host", 1, ANSWERS, false)
+    expect(mocks.steerChat).toHaveBeenCalledWith("host", 1, ANSWERS)
     expect(mocks.sendChat).not.toHaveBeenCalled()
   })
 
@@ -196,9 +196,9 @@ describe("GenerativeUi", () => {
     const component = { kind: "questionnaire", title: "Plan", questions: QUESTIONS } as const
     const asked: MessageDto = { role: "assistant", parts: [{ type: "ui", component }], sentAtMs: 1 }
     const reply: MessageDto = { role: "user", parts: [{ type: "text", text: "API" }], sentAtMs: 2 }
-    chatsStore.set(new Map([[botKey("host", 1), { messages: [asked], live: null, status: "idle", error: null, queue: [], side: [], stale: false }]]))
+    chatsStore.set(new Map([[botKey("host", 1), { messages: [asked], live: null, status: "idle", error: null, stale: false }]]))
     expect(render(component)).toContain("Which parts should change?")
-    chatsStore.set(new Map([[botKey("host", 1), { messages: [asked, reply], live: null, status: "idle", error: null, queue: [], side: [], stale: false }]]))
+    chatsStore.set(new Map([[botKey("host", 1), { messages: [asked, reply], live: null, status: "idle", error: null, stale: false }]]))
     const html = render(component)
     expect(html).toContain("Your answers went back to the agent.")
     expect(html).not.toContain("Which parts should change?")

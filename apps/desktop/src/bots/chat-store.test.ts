@@ -6,9 +6,7 @@ const mocks = vi.hoisted(() => ({
   subscribeBot: vi.fn(),
   stopBot: vi.fn(),
   clearBot: vi.fn(),
-  queueBotMessage: vi.fn(),
-  unqueueBotMessage: vi.fn(),
-  steerQueuedBotMessage: vi.fn(),
+  steerBotMessage: vi.fn(),
   editBotMessage: vi.fn(),
 }))
 
@@ -21,7 +19,7 @@ vi.mock("./ipc", () => ({
   setBotProviderEnabled: vi.fn(),
 }))
 
-import { attachChat, chatsStore, editChatMessage, forgetChat, loadChat, queueChat, receiveReport, resumeChat, sendChat, steerQueuedChat, unqueueChat, watchChat } from "./chat-store"
+import { attachChat, chatsStore, editChatMessage, forgetChat, loadChat, steerChat, receiveReport, resumeChat, sendChat, watchChat } from "./chat-store"
 import { botActivityStore, botsStore, subscribeBotNotices, type BotNotice } from "./store"
 import type { ChunkDto, HistoryDto } from "./ipc"
 
@@ -446,50 +444,15 @@ describe("bot chat store", () => {
     expect(botActivityStore.get()["host:1"]).toBeGreaterThan(0)
   })
 
-  it("keeps the queue from the history and from live queue updates", async () => {
-    const waiting = { id: 3, text: "after this", attachments: [], queuedAtMs: 1 }
-    mocks.botHistory.mockResolvedValue({ ...EMPTY, queue: [waiting] })
+  it("ignores legacy queue and side events and keeps historical side messages in order", async () => {
     await loadChat("host", 1)
-    expect(chat()?.queue).toEqual([waiting])
-    receiveReport({ type: "queue", place: "host", bot: 1, queue: [] })
-    expect(chat()?.queue).toEqual([])
-  })
-
-  it("shows side replies that land while the main reply streams without touching the live reply", async () => {
-    const pending = { id: 7, text: "how is it going?", attachments: [], queuedAtMs: 30 }
-    mocks.botHistory.mockResolvedValue({ ...EMPTY, side: [pending] })
-    await loadChat("host", 1)
-    expect(chat()?.side).toEqual([pending])
-    mocks.subscribeBot.mockResolvedValue(true)
-    mocks.botHistory.mockResolvedValue({ ...EMPTY, replying: [], side: [pending] })
-    await attachChat("host", 1)
-    const emit = mocks.subscribeBot.mock.calls[0]?.[2] as OnChunk
-    emit({ type: "text", delta: "Working on the hero" })
-    const live = chat()?.live
-    receiveReport({ type: "side", place: "host", bot: 1, pending: [pending, { ...pending, id: 8, queuedAtMs: 31 }] })
-    expect(chat()?.side.map((item) => item.id)).toEqual([7, 8])
+    receiveReport({ type: "queue", place: "host", bot: 1, queue: [{ id: 3, text: "after this", attachments: [], queuedAtMs: 1 }] })
+    receiveReport({ type: "side", place: "host", bot: 1, pending: [{ id: 7, text: "how is it going?", attachments: [], queuedAtMs: 30 }] })
+    expect(chat()).not.toHaveProperty("queue")
+    expect(chat()).not.toHaveProperty("side")
     const asked = { id: 4, role: "user" as const, parts: [{ type: "text" as const, text: "how is it going?" }], sentAtMs: 30, side: true }
-    const answered = { id: 5, role: "assistant" as const, parts: [{ type: "text" as const, text: "Hero is half done." }], sentAtMs: 32, side: true }
     receiveReport({ type: "message", place: "host", bot: 1, message: asked })
-    receiveReport({ type: "message", place: "host", bot: 1, message: answered })
-    receiveReport({ type: "message", place: "host", bot: 1, message: { id: 6, role: "assistant", parts: [{ type: "text", text: "Main reply" }], sentAtMs: 33 } })
-    expect(chat()?.messages).toEqual([asked, answered])
-    expect(chat()?.side.map((item) => item.id)).toEqual([8])
-    expect(chat()?.live).toBe(live)
-    expect(chat()?.status).toBe("streaming")
-    receiveReport({ type: "side", place: "host", bot: 1, pending: [] })
-    expect(chat()?.side).toEqual([])
-  })
-
-  it("settles only the answered pending side question when two share a timestamp, also on an idle chat", async () => {
-    await loadChat("host", 1)
-    const first = { id: 1, text: "first?", attachments: [], queuedAtMs: 40 }
-    const second = { id: 2, text: "second?", attachments: [], queuedAtMs: 40 }
-    receiveReport({ type: "side", place: "host", bot: 1, pending: [first, second] })
-    expect(chat()?.status).toBe("idle")
-    receiveReport({ type: "message", place: "host", bot: 1, message: { id: 9, role: "user", parts: [{ type: "text", text: "second?" }], sentAtMs: 40, side: true } })
-    expect(chat()?.side).toEqual([first])
-    expect(chat()?.messages.map((message) => message.id)).toEqual([9])
+    expect(chat()?.messages).toEqual([asked])
   })
 
   it("loads the stored owner message when it attaches to a reply another device started", async () => {
@@ -501,24 +464,16 @@ describe("bot chat store", () => {
     expect(chat()).toMatchObject({ status: "streaming", messages: [asked] })
   })
 
-  it("queues, steers, removes and promotes messages through the daemon and reports failures", async () => {
+  it("sends a message to the running agent through the daemon and reports failures", async () => {
     const outgoing = { text: "next", images: [], videos: [], files: [] }
-    mocks.queueBotMessage.mockResolvedValue(undefined)
-    await queueChat("host", 1, outgoing, false)
-    await queueChat("host", 1, outgoing, true)
-    expect(mocks.queueBotMessage.mock.calls).toEqual([
-      ["host", 1, outgoing, false],
-      ["host", 1, outgoing, true],
-    ])
-    await unqueueChat("host", 1, 4)
-    await steerQueuedChat("host", 1, 5)
-    expect(mocks.unqueueBotMessage).toHaveBeenCalledWith("host", 1, 4)
-    expect(mocks.steerQueuedBotMessage).toHaveBeenCalledWith("host", 1, 5)
+    mocks.steerBotMessage.mockResolvedValue(undefined)
+    await steerChat("host", 1, outgoing)
+    expect(mocks.steerBotMessage.mock.calls).toEqual([["host", 1, outgoing]])
 
     await loadChat("host", 1)
-    mocks.queueBotMessage.mockRejectedValue("offline")
-    await expect(queueChat("host", 1, outgoing, true)).rejects.toBe("offline")
-    expect(chat()?.error).toBe("Could not steer: offline")
+    mocks.steerBotMessage.mockRejectedValue("offline")
+    await expect(steerChat("host", 1, outgoing)).rejects.toBe("offline")
+    expect(chat()?.error).toBe("Could not send: offline")
   })
 
   it("keeps a synced message that lands while an older history snapshot is still loading", async () => {

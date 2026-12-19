@@ -494,6 +494,7 @@ impl<H: Host> Shared<H> {
     }
 
     fn groups_of(&self, bot: BotId, place: &str) -> Result<String, String> {
+        let folders = self.store.folders().map_err(|error| describe(&error))?;
         let mut listed = Vec::new();
         for group in self.store.groups().map_err(|error| describe(&error))? {
             if !group.spec.members.iter().any(|member| member.bot == bot) {
@@ -506,10 +507,15 @@ impl<H: Host> Shared<H> {
                 .filter_map(|member| self.store.bot(member.bot).ok())
                 .map(|member| serde_json::json!({ "id": member.id.0, "name": member.spec.name }))
                 .collect();
+            let folder = group
+                .folder
+                .and_then(|id| folders.iter().find(|folder| folder.id == id));
             listed.push(serde_json::json!({
                 "id": group.id.0,
                 "target": format!("{place}:{}", group.id.0),
                 "name": group.spec.name,
+                "folder_id": folder.map(|folder| folder.id.0),
+                "folder_name": folder.map(|folder| folder.name.clone()),
                 "members": members,
             }));
         }
@@ -971,7 +977,7 @@ impl<H: Host> Shared<H> {
             .filter_map(|member| self.store.bot(member.bot).ok())
             .collect();
         let place = self.host.place_name().await;
-        let body = context::with_turn_reminder(&groups::with_worker_reports(
+        let body = groups::with_worker_reports(
             groups::prompt(
                 &group.spec.name,
                 &members,
@@ -982,7 +988,11 @@ impl<H: Host> Shared<H> {
                 round,
             ),
             &reports,
-        ));
+        );
+        let body = match self.with_organization(&mut running, &place, body) {
+            Ok(body) => context::with_turn_reminder(&body, spec.orchestrate),
+            Err(error) => return Err(fatal(self, &running, describe(&error))),
+        };
         let prompt_text = if fresh {
             let (memory, settings) = match (self.store.memory(bot.id), self.store.settings()) {
                 (Ok(memory), Ok(settings)) => (memory, settings),

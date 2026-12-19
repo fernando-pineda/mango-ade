@@ -273,8 +273,6 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::send_to_bot,
             commands::edit_bot_message,
             commands::queue_bot_message,
-            commands::unqueue_bot_message,
-            commands::steer_queued_bot_message,
             commands::subscribe_bot,
             commands::stop_bot,
             commands::clear_bot,

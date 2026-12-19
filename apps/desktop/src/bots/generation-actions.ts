@@ -3,7 +3,7 @@ import type { PlaceId } from "@/lib/ipc"
 
 import { acquireAttachmentUrl, releaseAttachmentUrl } from "./attachment-url"
 import { outgoingFrom, withFeedback } from "./chat-model"
-import { applyGeneration, applyGenerationRemoved, queueChat, queuesNext, sendChat, showChatError } from "./chat-store"
+import { applyGeneration, applyGenerationRemoved, steerChat, steersNext, sendChat, showChatError } from "./chat-store"
 import { deleteBotGeneration, rateBotGeneration, type Feedback, type GenerationDto } from "./ipc"
 import { followTranscript } from "./stick-to-bottom"
 import { botKey } from "./store"
@@ -36,7 +36,7 @@ export function imageFileName(generation: GenerationDto): string {
 export function sendImagePrompt(place: PlaceId, bot: number, text: string): Promise<void> {
   followTranscript(botKey(place, bot))
   const outgoing = outgoingFrom(text, [])
-  return (queuesNext(place, bot) ? queueChat(place, bot, outgoing, false) : sendChat(place, bot, outgoing)).catch(() => undefined)
+  return (steersNext(place, bot) ? steerChat(place, bot, outgoing) : sendChat(place, bot, outgoing)).catch(() => undefined)
 }
 
 export async function rateGeneration(place: PlaceId, bot: number, generation: GenerationDto, feedback: Feedback | null): Promise<void> {

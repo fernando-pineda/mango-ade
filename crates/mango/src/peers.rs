@@ -189,25 +189,32 @@ async fn fetch_peer_bots<I: IdentitySource>(
     let mut client = Client::connect_quic(identity, peer.address, credential)
         .await
         .map_err(|error| error.to_string())?;
-    match client
+    let BotsResponse::Bots(listed) = client
         .request::<Bots>(BotsRequest::List)
         .await
         .map_err(|error| error.to_string())?
-    {
-        BotsResponse::Bots(listed) => Ok(listed
-            .into_iter()
-            .map(|item| PeerBot {
-                place: peer.name.clone(),
-                bot: item.bot.id,
-                name: item.bot.spec.name,
-                provider: item.bot.spec.provider,
-                replying: item.replying,
-                local: false,
-                avatar: Some(item.bot.spec.avatar),
-            })
-            .collect()),
-        _ => Err("unexpected bots response".to_owned()),
-    }
+    else {
+        return Err("unexpected bots response".to_owned());
+    };
+    let folders = match client.request::<Bots>(BotsRequest::Organization).await {
+        Ok(BotsResponse::Organization { folders, .. }) => folders,
+        _ => Vec::new(),
+    };
+    Ok(listed
+        .into_iter()
+        .map(|item| PeerBot {
+            place: peer.name.clone(),
+            bot: item.bot.id,
+            name: item.bot.spec.name,
+            provider: item.bot.spec.provider,
+            replying: item.replying,
+            local: false,
+            avatar: Some(item.bot.spec.avatar),
+            folder: item
+                .folder
+                .and_then(|id| folders.iter().find(|folder| folder.id == id).cloned()),
+        })
+        .collect())
 }
 
 fn merge_peer(peers: &mut Vec<PeerEndpoint>, candidate: PeerEndpoint) {
