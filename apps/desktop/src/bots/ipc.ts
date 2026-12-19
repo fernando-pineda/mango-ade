@@ -18,6 +18,7 @@ const specSchema = v.object({
   workspace: v.optional(v.nullable(v.string())),
   extra_args: v.string(),
   orchestrate: v.optional(v.boolean()),
+  notifications: v.optional(v.boolean()),
 })
 
 const botSchema = v.object({ id: v.number(), spec: specSchema })
