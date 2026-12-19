@@ -89,6 +89,14 @@ fn member(bot: BotId, reply_without_mention: bool) -> GroupMember {
     GroupMember {
         bot,
         reply_without_mention,
+        supervise_agents: false,
+    }
+}
+
+fn supervisor(bot: BotId) -> GroupMember {
+    GroupMember {
+        supervise_agents: true,
+        ..member(bot, false)
     }
 }
 
@@ -1386,6 +1394,328 @@ async fn removing_a_member_mid_turn_drops_its_reply_and_a_re_added_member_answer
             (Some(ada), "ok: User: @Ada back".to_owned()),
         ]
     );
+
+    daemon.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn started(group: GroupId, bot: BotId) -> impl Fn(&BotEvent) -> bool {
+    move |event| {
+        *event
+            == BotEvent::GroupTurn {
+                group,
+                bot,
+                replying: true,
+            }
+    }
+}
+
+async fn one_ends(
+    events: &mut Events<'_, Bots>,
+    group: GroupId,
+    bots: &[BotId],
+    seen: &mut Vec<BotEvent>,
+) -> BotId {
+    let mut done = None;
+    seen.extend(
+        until(events, |event| match event {
+            BotEvent::GroupTurn {
+                group: id,
+                bot,
+                replying: false,
+            } if *id == group && bots.contains(bot) => {
+                done = Some(*bot);
+                true
+            }
+            _ => false,
+        })
+        .await,
+    );
+    done.unwrap()
+}
+
+#[tokio::test]
+async fn a_supervisor_wakes_once_after_a_parallel_fan_out_then_runs_an_executor_and_wraps_up() {
+    let dir = scratch("fanout");
+    let daemon = open(&dir).await;
+    let ada = daemon.create_bot("Ada").await;
+    let mut analysts = Vec::new();
+    for name in ["Bob", "Cy", "Dee", "Fay"] {
+        analysts.push(daemon.create_bot(name).await);
+    }
+    let eve = daemon.create_bot("Eve").await;
+    let group = create_group(
+        &daemon,
+        "Trading",
+        [supervisor(ada)]
+            .into_iter()
+            .chain(analysts.iter().map(|bot| member(*bot, false)))
+            .chain([member(eve, false)])
+            .collect(),
+    )
+    .await;
+    let mut phone = Client::connect_unix(&daemon.socket).await.unwrap();
+    let mut events = watch(&mut phone).await;
+
+    send(&daemon, group, &format!("{} plan hold", tag("Ada", ada))).await;
+    daemon.agent.wait_commands(1).await;
+    let fan_out = format!(
+        "{} {} {} {} analyze hold",
+        tag("Bob", analysts[0]),
+        tag("Cy", analysts[1]),
+        tag("Dee", analysts[2]),
+        tag("Fay", analysts[3])
+    );
+    daemon.agent.release_saying(&fan_out);
+    daemon.agent.wait_commands(5).await;
+    let mut seen = Vec::new();
+    let mut left = analysts.clone();
+    for answer in [
+        "BTC up".to_owned(),
+        "[NO_REPLY]".to_owned(),
+        "fail".to_owned(),
+        format!(
+            "SOL flat say: {} execute",
+            tag("Eve", eve).replacen("[@", "<@", 1)
+        ),
+    ] {
+        daemon.agent.release_saying(&answer);
+        let done = one_ends(&mut events, group, &left, &mut seen).await;
+        left.retain(|bot| *bot != done);
+    }
+    let mut ada_ends = seen.iter().filter(|event| ended(group, ada)(event)).count();
+    seen.extend(
+        until(&mut events, |event| {
+            ada_ends += usize::from(ended(group, ada)(event));
+            ada_ends == 3
+        })
+        .await,
+    );
+    let (messages, replying) = history(&daemon, group).await;
+    assert!(replying.is_empty(), "{replying:?}");
+    assert_eq!(notices(&messages), 0, "{messages:?}");
+    let posted: Vec<(Option<BotId>, String)> = messages
+        .iter()
+        .skip(1)
+        .map(|message| (author(message), text(message)))
+        .collect();
+    assert_eq!(posted[0], (Some(ada), fan_out.clone()));
+    assert_eq!(posted.len(), 7, "{posted:?}");
+    assert_eq!(posted[1].1, "BTC up");
+    assert!(posted[2].1.contains("task exploded"), "{posted:?}");
+    assert!(posted[3].1.starts_with("SOL flat"));
+    assert_eq!(
+        posted[4],
+        (Some(ada), format!("{} execute", tag("Eve", eve)))
+    );
+    assert_eq!(posted[5], (Some(eve), "ok: Ada: @Eve execute".to_owned()));
+    assert_eq!(
+        posted[6],
+        (Some(ada), "ok: Eve: ok: Ada: @Eve execute".to_owned())
+    );
+
+    let ada_starts: Vec<usize> = seen
+        .iter()
+        .enumerate()
+        .filter(|(_, event)| started(group, ada)(event))
+        .map(|(index, _)| index)
+        .collect();
+    let last_analyst_end = seen
+        .iter()
+        .rposition(|event| analysts.iter().any(|bot| ended(group, *bot)(event)))
+        .unwrap();
+    assert_eq!(ada_starts.len(), 3, "{seen:?}");
+    assert!(ada_starts[1] > last_analyst_end, "{seen:?}");
+
+    let prompts = prompts_of(&daemon, &sessions_in(&daemon, ada)[0]);
+    assert_eq!(prompts.len(), 3, "{prompts:?}");
+    let fan_in = &prompts[1];
+    assert!(fan_in.contains("BTC up"), "{fan_in}");
+    assert!(fan_in.contains("task exploded"), "{fan_in}");
+    assert!(fan_in.contains("SOL flat"), "{fan_in}");
+    assert!(
+        fan_in.contains(
+            "Triggered by: other agents' messages, without a mention (agent handoff 2 of 4)"
+        ),
+        "{fan_in}"
+    );
+    assert!(
+        prompts[2].contains("(agent handoff 4 of 4)"),
+        "{}",
+        prompts[2]
+    );
+    assert!(prompts[2].contains("Final handoff in this round"));
+    let executor = prompts_of(&daemon, &sessions_in(&daemon, eve)[0]);
+    assert!(
+        executor[0].contains("Triggered by: Ada (agent handoff 3 of 4)"),
+        "{executor:?}"
+    );
+    assert!(
+        executor[0].contains("Group supervisor: Ada."),
+        "{executor:?}"
+    );
+
+    daemon.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_supervisor_tagged_back_wakes_once_and_ping_pong_still_stops_at_the_pair_cap() {
+    let dir = scratch("supervised-pair");
+    let daemon = open(&dir).await;
+    let ada = daemon.create_bot("Ada").await;
+    let bob = daemon.create_bot("Bob").await;
+    let group = create_group(&daemon, "Launch", vec![supervisor(ada), member(bob, false)]).await;
+    let mut phone = Client::connect_unix(&daemon.socket).await.unwrap();
+    let mut events = watch(&mut phone).await;
+    send(
+        &daemon,
+        group,
+        &format!("{} chain: Bob>Ada>Bob>Ada>Bob", tag("Ada", ada)),
+    )
+    .await;
+    let notice = |event: &BotEvent| matches!(event, BotEvent::GroupMessage { message, .. } if message.role == Role::Notice);
+    if !quiet(&mut events, group).await.iter().any(notice) {
+        until(&mut events, notice).await;
+    }
+    let (messages, _) = history(&daemon, group).await;
+    assert_eq!(speakers(&messages), [ada, bob, ada], "{messages:?}");
+    assert_eq!(notices(&messages), 1);
+    assert_eq!(prompts_of(&daemon, &sessions_in(&daemon, ada)[0]).len(), 2);
+    daemon.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_runaway_chain_through_a_supervisor_still_stops_at_the_depth_cap() {
+    let dir = scratch("supervised-chain");
+    let daemon = open(&dir).await;
+    let mut bots = Vec::new();
+    for name in ["Ada", "Bob", "Cy", "Dee"] {
+        bots.push(daemon.create_bot(name).await);
+    }
+    let group = create_group(
+        &daemon,
+        "Launch",
+        [supervisor(bots[0])]
+            .into_iter()
+            .chain(bots[1..].iter().map(|bot| member(*bot, false)))
+            .collect(),
+    )
+    .await;
+    let mut phone = Client::connect_unix(&daemon.socket).await.unwrap();
+    let mut events = watch(&mut phone).await;
+    send(
+        &daemon,
+        group,
+        &format!("{} chain: Bob>Cy>Dee>Ada>Bob>Cy", tag("Ada", bots[0])),
+    )
+    .await;
+    let notice = |event: &BotEvent| matches!(event, BotEvent::GroupMessage { message, .. } if message.role == Role::Notice);
+    if !quiet(&mut events, group).await.iter().any(notice) {
+        until(&mut events, notice).await;
+    }
+    let (messages, replying) = history(&daemon, group).await;
+    assert!(replying.is_empty());
+    assert_eq!(
+        speakers(&messages),
+        [bots[0], bots[1], bots[2], bots[3], bots[0]],
+        "{messages:?}"
+    );
+    assert_eq!(notices(&messages), 1);
+    assert_eq!(
+        prompts_of(&daemon, &sessions_in(&daemon, bots[0])[0]).len(),
+        2
+    );
+    daemon.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_supervisor_that_answers_no_reply_posts_nothing_and_wakes_nobody() {
+    let dir = scratch("supervised-silent");
+    let daemon = open(&dir).await;
+    let ada = daemon.create_bot("Ada").await;
+    let bob = daemon.create_bot("Bob").await;
+    let group = create_group(&daemon, "Launch", vec![supervisor(ada), member(bob, false)]).await;
+    let mut phone = Client::connect_unix(&daemon.socket).await.unwrap();
+    let mut events = watch(&mut phone).await;
+
+    send(
+        &daemon,
+        group,
+        &format!("{} say: thanks say: [NO_REPLY]", tag("Bob", bob)),
+    )
+    .await;
+    until(&mut events, ended(group, ada)).await;
+    let (messages, replying) = history(&daemon, group).await;
+    assert!(replying.is_empty(), "{replying:?}");
+    assert_eq!(
+        messages
+            .iter()
+            .map(|message| (author(message), text(message)))
+            .collect::<Vec<_>>(),
+        [
+            (
+                None,
+                format!("{} say: thanks say: [NO_REPLY]", tag("Bob", bob))
+            ),
+            (Some(bob), "thanks say: [NO_REPLY]".to_owned()),
+        ]
+    );
+    let prompts = prompts_of(&daemon, &sessions_in(&daemon, ada)[0]);
+    assert_eq!(prompts.len(), 1);
+    assert!(
+        prompts[0].contains(
+            "Triggered by: other agents' messages, without a mention (agent handoff 1 of 4)"
+        ),
+        "{prompts:?}"
+    );
+    assert_eq!(daemon.agent.commands().len(), 2);
+
+    daemon.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn clearing_the_chat_during_a_fan_out_drops_the_pending_supervisor_wake() {
+    let dir = scratch("supervised-clear");
+    let daemon = open(&dir).await;
+    let ada = daemon.create_bot("Ada").await;
+    let bob = daemon.create_bot("Bob").await;
+    let cy = daemon.create_bot("Cy").await;
+    let group = create_group(
+        &daemon,
+        "Launch",
+        vec![supervisor(ada), member(bob, false), member(cy, false)],
+    )
+    .await;
+    let mut phone = Client::connect_unix(&daemon.socket).await.unwrap();
+    let mut events = watch(&mut phone).await;
+
+    send(&daemon, group, &format!("{} plan hold", tag("Ada", ada))).await;
+    daemon.agent.wait_commands(1).await;
+    daemon
+        .agent
+        .release_saying(&format!("{} {} look hold", tag("Bob", bob), tag("Cy", cy)));
+    daemon.agent.wait_commands(3).await;
+    daemon.agent.release_saying("BTC up");
+    let mut seen = Vec::new();
+    one_ends(&mut events, group, &[bob, cy], &mut seen).await;
+    let (_, replying) = history(&daemon, group).await;
+    assert_eq!(replying.len(), 1, "{replying:?}");
+    assert!(!replying.contains(&ada));
+
+    daemon.agent.release_saying("hang");
+    assert_eq!(
+        daemon.request(BotsRequest::ClearGroup(group)).await,
+        BotsResponse::Accepted
+    );
+    let (messages, replying) = history(&daemon, group).await;
+    assert!(messages.is_empty(), "{messages:?}");
+    assert!(replying.is_empty(), "{replying:?}");
+    assert_eq!(prompts_of(&daemon, &sessions_in(&daemon, ada)[0]).len(), 1);
+    assert_eq!(daemon.agent.commands().len(), 3);
 
     daemon.stop().await;
     let _ = std::fs::remove_dir_all(dir);

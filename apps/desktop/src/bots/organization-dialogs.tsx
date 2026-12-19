@@ -238,8 +238,8 @@ export function toggleMember(members: readonly GroupMember[], bot: number, on: b
   return [...members, { bot, reply_without_mention: false }]
 }
 
-export function setReplyWithoutMention(members: readonly GroupMember[], bot: number, on: boolean): GroupMember[] {
-  return members.map((member) => (member.bot === bot ? { ...member, reply_without_mention: on } : member))
+export function setMemberSwitch(members: readonly GroupMember[], bot: number, key: "reply_without_mention" | "supervise_agents", on: boolean): GroupMember[] {
+  return members.map((member) => (member.bot === bot ? { ...member, [key]: on } : member))
 }
 
 export function GroupMembersField({
@@ -258,7 +258,7 @@ export function GroupMembersField({
       {bots.map(({ bot }) => {
         const member = members.find((candidate) => candidate.bot === bot.id)
         return (
-          <div key={bot.id} className="flex min-h-11 items-center gap-3 rounded-xl px-1" data-group-member={bot.id}>
+          <div key={bot.id} className="flex min-h-11 items-center gap-3 rounded-xl px-1 py-1.5" data-group-member={bot.id}>
             <Checkbox
               aria-label={`Add ${bot.spec.name}`}
               isSelected={member !== undefined}
@@ -268,23 +268,37 @@ export function GroupMembersField({
             />
             <BotAvatar avatar={bot.spec.avatar} size={24} />
             <span className="min-w-0 flex-1 truncate text-body-medium text-text-primary">{bot.spec.name}</span>
-            <Switch
-              aria-label={`${bot.spec.name} replies without @mention`}
-              data-reply-without-mention={bot.id}
-              isDisabled={member === undefined}
-              isSelected={member?.reply_without_mention ?? false}
-              size="sm"
-              onChange={(on) => {
-                onChange(setReplyWithoutMention(members, bot.id, on))
-              }}
-            >
-              <span className="text-body-2-regular text-text-secondary">Reply without @mention</span>
-            </Switch>
+            <div className="flex flex-col items-start gap-1">
+              <Switch
+                aria-label={`${bot.spec.name} replies without @mention`}
+                data-reply-without-mention={bot.id}
+                isDisabled={member === undefined}
+                isSelected={member?.reply_without_mention ?? false}
+                size="sm"
+                onChange={(on) => {
+                  onChange(setMemberSwitch(members, bot.id, "reply_without_mention", on))
+                }}
+              >
+                <span className="text-body-2-regular text-text-secondary">Reply without @mention</span>
+              </Switch>
+              <Switch
+                aria-label={`${bot.spec.name} supervises agents`}
+                data-supervise-agents={bot.id}
+                isDisabled={member === undefined}
+                isSelected={member?.supervise_agents ?? false}
+                size="sm"
+                onChange={(on) => {
+                  onChange(setMemberSwitch(members, bot.id, "supervise_agents", on))
+                }}
+              >
+                <span className="text-body-2-regular text-text-secondary">Supervise agents</span>
+              </Switch>
+            </div>
           </div>
         )
       })}
       <p className="pt-1 text-body-2-regular text-text-tertiary">
-        Agents answer your messages only when you @mention them, unless they reply without @mention. Agents talk to each other only by @mentioning one another.
+        Agents answer your messages only when you @mention them, unless they reply without @mention. Agents talk to each other only by @mentioning one another. A supervisor also reads other agents' replies and steps in once they have all finished.
       </p>
     </div>
   )

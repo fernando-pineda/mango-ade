@@ -17,8 +17,8 @@ use super::{
 };
 use crate::context;
 use crate::groups::{
-    self, AGENT_ROUND_REFILL, HOP_NOTICE, MAX_AGENT_HOPS, MAX_AGENT_ROUNDS_BETWEEN_OWNER_MSGS,
-    MAX_AGENT_TURNS_PER_USER_MSG, MAX_PAIR_HANDOFFS_PER_USER_MSG,
+    self, AGENT_ROUND_REFILL, HOP_NOTICE, MAX_AGENT_DEPTH, MAX_AGENT_ROUNDS_BETWEEN_OWNER_MSGS,
+    MAX_PAIR_HANDOFFS_PER_USER_MSG,
 };
 
 const MAX_NAME_BYTES: usize = 128;
@@ -28,21 +28,42 @@ const NEW_MESSAGES_LIMIT: u32 = 200;
 #[derive(Default)]
 pub(super) struct GroupState {
     members: HashMap<BotId, MemberState>,
-    hops: u32,
+    reached: u32,
+    paused: bool,
     capped: bool,
     epoch: u64,
     turns: HashMap<BotId, u32>,
     pairs: HashMap<(u64, u64), u32>,
+    pending: HashMap<BotId, (BotId, u32)>,
     agent_rounds: u32,
     agent_round_at: Option<Instant>,
 }
 
+type Wake = (BotId, (BotId, u32), bool);
+
 impl GroupState {
     fn new_round(&mut self) {
-        self.hops = 0;
+        self.reached = 0;
+        self.paused = false;
         self.capped = false;
         self.turns.clear();
         self.pairs.clear();
+    }
+
+    fn pause(&mut self) {
+        self.paused = true;
+        self.capped = true;
+        self.pending.clear();
+    }
+
+    fn depth(&self, bot: BotId) -> u32 {
+        self.members.get(&bot).map_or(0, |member| {
+            member.by.map_or(member.floor, |(_, depth)| depth)
+        })
+    }
+
+    fn turns_left(&self, spec: &GroupSpec, bot: BotId) -> bool {
+        self.turns.get(&bot).copied().unwrap_or(0) < groups::turn_cap(spec, bot)
     }
 
     fn owner_round(&mut self) {
@@ -51,7 +72,7 @@ impl GroupState {
         self.agent_round_at = None;
     }
 
-    fn agent_round(&mut self) {
+    fn agent_round(&mut self) -> bool {
         if self
             .agent_round_at
             .is_none_or(|at| at.elapsed() >= AGENT_ROUND_REFILL)
@@ -62,21 +83,69 @@ impl GroupState {
             self.agent_rounds += 1;
             self.agent_round_at = Some(Instant::now());
             self.new_round();
+            return true;
         }
+        false
     }
 
-    fn admit(&mut self, from: BotId, targets: Vec<BotId>) -> (Vec<(BotId, u32)>, bool) {
+    fn admit(
+        &mut self,
+        spec: &GroupSpec,
+        from: BotId,
+        depth: u32,
+        targets: Vec<BotId>,
+    ) -> (Vec<Wake>, bool) {
+        let next = depth + 1;
         let mut admitted = Vec::new();
         let mut blocked = false;
         for target in targets {
             let pair = (from.0.min(target.0), from.0.max(target.0));
-            let allowed = self.hops < MAX_AGENT_HOPS
-                && self.turns.get(&target).copied().unwrap_or(0) < MAX_AGENT_TURNS_PER_USER_MSG
+            let allowed = !self.paused
+                && next <= MAX_AGENT_DEPTH
+                && self.turns_left(spec, target)
                 && self.pairs.get(&pair).copied().unwrap_or(0) < MAX_PAIR_HANDOFFS_PER_USER_MSG;
             if allowed {
-                self.hops += 1;
                 *self.pairs.entry(pair).or_default() += 1;
-                admitted.push((target, self.hops));
+                self.reached = self.reached.max(next);
+                self.pending.remove(&target);
+                admitted.push((target, (from, next), false));
+            } else {
+                blocked = true;
+            }
+        }
+        (admitted, blocked)
+    }
+
+    fn supervise(&mut self, spec: &GroupSpec, from: BotId, depth: u32, mentioned: &[BotId]) {
+        for supervisor in groups::supervisors(spec, from, mentioned) {
+            let pending = self.pending.entry(supervisor).or_insert((from, depth + 1));
+            if depth + 1 >= pending.1 {
+                *pending = (from, depth + 1);
+            }
+        }
+    }
+
+    fn settle(&mut self, spec: &GroupSpec) -> (Vec<Wake>, bool) {
+        let ready: Vec<BotId> = self
+            .pending
+            .keys()
+            .filter(|supervisor| {
+                !self
+                    .members
+                    .iter()
+                    .any(|(bot, member)| bot != *supervisor && member.turn.is_some())
+            })
+            .copied()
+            .collect();
+        let mut admitted = Vec::new();
+        let mut blocked = false;
+        for supervisor in ready {
+            let Some((from, depth)) = self.pending.remove(&supervisor) else {
+                continue;
+            };
+            if !self.paused && depth <= MAX_AGENT_DEPTH && self.turns_left(spec, supervisor) {
+                self.reached = self.reached.max(depth);
+                admitted.push((supervisor, (from, depth), true));
             } else {
                 blocked = true;
             }
@@ -91,6 +160,8 @@ struct MemberState {
     turn: Option<Arc<Turn>>,
     again: bool,
     by: Option<(BotId, u32)>,
+    floor: u32,
+    supervised: bool,
     reports: Vec<ChatMessage>,
     inflight: Vec<ChatMessage>,
     seen: u64,
@@ -194,10 +265,10 @@ pub(super) fn refresh_group_sessions(live: &mut Live, bot: BotId) {
 }
 
 fn drop_member(live: &mut Live, group: GroupId, bot: BotId) -> Option<Arc<Turn>> {
-    let member = live
-        .groups
-        .get_mut(&group)
-        .and_then(|state| state.members.remove(&bot))?;
+    let member = live.groups.get_mut(&group).and_then(|state| {
+        state.pending.remove(&bot);
+        state.members.remove(&bot)
+    })?;
     if let Some(running) = member.agent {
         forget_key(live, &running.key);
     }
@@ -389,9 +460,16 @@ impl<H: Host> Shared<H> {
         state: &mut GroupState,
         bot: BotId,
         by: Option<(BotId, u32)>,
+        supervised: bool,
     ) -> Option<(BotId, Arc<Turn>)> {
         let member = state.members.entry(bot).or_default();
-        member.by = by;
+        let queued = member.turn.is_some() && member.again;
+        let deeper = matches!((member.by, by), (Some((_, kept)), Some((_, next))) if member.turn.is_some() && kept > next);
+        if !deeper {
+            member.by = by;
+        }
+        member.floor = 0;
+        member.supervised = supervised && (!queued || member.supervised);
         if member.turn.is_some() {
             member.again = true;
             return None;
@@ -411,14 +489,39 @@ impl<H: Host> Shared<H> {
         &self,
         group: GroupId,
         state: &mut GroupState,
-        from: BotId,
+        spec: &GroupSpec,
+        from: (BotId, u32),
         targets: Vec<BotId>,
     ) -> (Vec<(BotId, Arc<Turn>)>, bool) {
-        let (admitted, blocked) = state.admit(from, targets);
+        let (bot, depth) = from;
+        state.supervise(spec, bot, depth, &targets);
+        let (admitted, blocked) = state.admit(spec, bot, depth, targets);
+        self.launch(group, state, admitted, blocked)
+    }
+
+    fn settle(
+        &self,
+        group: GroupId,
+        state: &mut GroupState,
+        spec: &GroupSpec,
+    ) -> (Vec<(BotId, Arc<Turn>)>, bool) {
+        let (admitted, blocked) = state.settle(spec);
+        self.launch(group, state, admitted, blocked)
+    }
+
+    fn launch(
+        &self,
+        group: GroupId,
+        state: &mut GroupState,
+        admitted: Vec<Wake>,
+        blocked: bool,
+    ) -> (Vec<(BotId, Arc<Turn>)>, bool) {
         let notice = blocked && !std::mem::replace(&mut state.capped, true);
         let started = admitted
             .into_iter()
-            .filter_map(|(target, handoff)| self.wake(group, state, target, Some((from, handoff))))
+            .filter_map(|(target, by, supervised)| {
+                self.wake(group, state, target, Some(by), supervised)
+            })
             .collect();
         (started, notice)
     }
@@ -481,10 +584,18 @@ impl<H: Host> Shared<H> {
         let (started, notice) = {
             let mut live = self.live();
             let state = live.groups.entry(group).or_default();
-            if from != Some(group) {
-                state.agent_round();
-            }
-            self.hand_off(group, state, bot, targets)
+            let depth = if from == Some(group) {
+                state.depth(bot)
+            } else if state.agent_round() {
+                0
+            } else {
+                state.reached
+            };
+            let (mut started, notice) =
+                self.hand_off(group, state, &record.spec, (bot, depth), targets);
+            let (settled, settled_notice) = self.settle(group, state, &record.spec);
+            started.extend(settled);
+            (started, notice || settled_notice)
         };
         if notice {
             self.post_hop_notice(group);
@@ -570,7 +681,7 @@ impl<H: Host> Shared<H> {
             state.owner_round();
             targets
                 .into_iter()
-                .filter_map(|bot| self.wake(group, state, bot, None))
+                .filter_map(|bot| self.wake(group, state, bot, None, false))
                 .collect()
         };
         self.spawn_group_turns(group, started);
@@ -595,9 +706,15 @@ impl<H: Host> Shared<H> {
         let started = {
             let mut live = self.live();
             let state = live.groups.entry(group.id).or_default();
-            state.agent_round();
+            let floor = if state.agent_round() {
+                0
+            } else {
+                state.reached
+            };
             state.members.entry(bot.id).or_default().reports.push(entry);
-            self.wake(group.id, state, bot.id, None)
+            let started = self.wake(group.id, state, bot.id, None, false);
+            state.members.entry(bot.id).or_default().floor = floor;
+            started
         };
         self.spawn_group_turns(group.id, started.into_iter().collect());
         Ok(BotsResponse::Accepted)
@@ -609,8 +726,7 @@ impl<H: Host> Shared<H> {
             let Some(state) = live.groups.get_mut(&group) else {
                 return;
             };
-            state.hops = MAX_AGENT_HOPS;
-            state.capped = true;
+            state.pause();
             state
                 .members
                 .values_mut()
@@ -661,11 +777,11 @@ impl<H: Host> Shared<H> {
 
     async fn run_group_turn(self: Arc<Self>, group: GroupId, bot: BotId, mut turn: Arc<Turn>) {
         loop {
-            let epoch = self
+            let (epoch, depth) = self
                 .live()
                 .groups
                 .get(&group)
-                .map_or(0, |state| state.epoch);
+                .map_or((0, 0), |state| (state.epoch, state.depth(bot)));
             let timeout = self.config.turn_idle_timeout;
             let watchdog = (!timeout.is_zero()).then(|| {
                 let turn = turn.clone();
@@ -724,18 +840,19 @@ impl<H: Host> Shared<H> {
                 _ => None,
             };
             let counted = posted.is_some();
-            let targets = match (&outcome, posted, self.store.group(group)) {
-                (Ok(()), Some(message), Ok(record)) if !stopped => {
+            let record = self.store.group(group).ok();
+            let targets = match (&outcome, posted, &record) {
+                (Ok(()), Some(message), Some(record)) if !stopped => {
                     let place = self.host.place_name().await;
-                    groups::triggered(
+                    Some(groups::triggered(
                         &record.spec,
                         Some(bot),
                         &groups::reply_text(&message.parts),
                         None,
                         &place,
-                    )
+                    ))
                 }
-                _ => Vec::new(),
+                _ => None,
             };
             let (next, started, notice, idle, rescued) = {
                 let mut live = self.live();
@@ -757,7 +874,12 @@ impl<H: Host> Shared<H> {
                         rescued.append(&mut member.reports);
                     }
                 }
-                let (started, notice) = self.hand_off(group, state, bot, targets);
+                let (mut started, notice) = match (&record, targets) {
+                    (Some(record), Some(targets)) => {
+                        self.hand_off(group, state, &record.spec, (bot, depth), targets)
+                    }
+                    _ => (Vec::new(), false),
+                };
                 let mut owner = state.members.get_mut(&bot).filter(|member| {
                     member
                         .turn
@@ -785,7 +907,12 @@ impl<H: Host> Shared<H> {
                     }
                     None => (None, None),
                 };
-                (next, started, notice, idle, rescued)
+                let (settled, settled_notice) = match &record {
+                    Some(record) => self.settle(group, state, &record.spec),
+                    None => (Vec::new(), false),
+                };
+                started.extend(settled);
+                (next, started, notice || settled_notice, idle, rescued)
             };
             if !rescued.is_empty()
                 && let Ok(record) = self.store.bot(bot)
@@ -890,8 +1017,9 @@ impl<H: Host> Shared<H> {
                 return Ok(());
             };
             let used = state.turns.get(&bot.id).copied().unwrap_or(0);
-            let exhausted =
-                state.hops >= MAX_AGENT_HOPS || used + 1 >= MAX_AGENT_TURNS_PER_USER_MSG;
+            let exhausted = state.paused
+                || state.depth(bot.id) >= MAX_AGENT_DEPTH
+                || used + 1 >= groups::turn_cap(&group.spec, bot.id);
             let Some(member) = state.members.get_mut(&bot.id) else {
                 return Ok(());
             };
@@ -899,6 +1027,7 @@ impl<H: Host> Shared<H> {
                 by: member.by,
                 last: member.by.is_some() && exhausted,
                 worker: !member.reports.is_empty(),
+                supervised: member.supervised,
             };
             let reports = member.reports.clone();
             let stale = std::mem::take(&mut member.refresh);
@@ -979,7 +1108,7 @@ impl<H: Host> Shared<H> {
         let place = self.host.place_name().await;
         let body = groups::with_worker_reports(
             groups::prompt(
-                &group.spec.name,
+                &group.spec,
                 &members,
                 &place,
                 bot.id,
@@ -1047,26 +1176,53 @@ impl<H: Host> Shared<H> {
 
 #[cfg(test)]
 mod tests {
+    use mango_protocol::bots::GroupMember;
+
     use super::*;
+
+    fn spec(members: &[(u64, bool)]) -> GroupSpec {
+        GroupSpec {
+            name: "Trading".to_owned(),
+            members: members
+                .iter()
+                .map(|(bot, supervise_agents)| GroupMember {
+                    bot: BotId(*bot),
+                    reply_without_mention: false,
+                    supervise_agents: *supervise_agents,
+                })
+                .collect(),
+        }
+    }
+
+    fn running(state: &mut GroupState, bots: &[u64]) {
+        for bot in bots {
+            state.members.entry(BotId(*bot)).or_default().turn = Some(Arc::new(Turn::new()));
+        }
+    }
+
+    fn finish(state: &mut GroupState, bot: u64) {
+        state.members.entry(BotId(bot)).or_default().turn = None;
+        *state.turns.entry(BotId(bot)).or_default() += 1;
+    }
 
     #[test]
     fn agents_can_restart_the_round_only_a_couple_of_times_between_owner_messages() {
         let mut state = GroupState::default();
         for _ in 0..MAX_AGENT_ROUNDS_BETWEEN_OWNER_MSGS {
-            state.hops = MAX_AGENT_HOPS;
+            state.reached = MAX_AGENT_DEPTH;
             state.capped = true;
-            state.agent_round();
-            assert_eq!((state.hops, state.capped), (0, false));
+            assert!(state.agent_round());
+            assert_eq!((state.reached, state.capped), (0, false));
         }
-        state.hops = MAX_AGENT_HOPS;
+        state.reached = MAX_AGENT_DEPTH;
         state.capped = true;
-        state.agent_round();
-        assert_eq!((state.hops, state.capped), (MAX_AGENT_HOPS, true));
+        assert!(!state.agent_round());
+        assert_eq!((state.reached, state.capped), (MAX_AGENT_DEPTH, true));
 
         state.owner_round();
-        state.hops = MAX_AGENT_HOPS;
-        state.agent_round();
-        assert_eq!(state.hops, 0);
+        state.reached = MAX_AGENT_DEPTH;
+        assert!(state.agent_round());
+        assert_eq!(state.reached, 0);
     }
 
     #[test]
@@ -1074,10 +1230,92 @@ mod tests {
         let mut state = GroupState {
             agent_rounds: MAX_AGENT_ROUNDS_BETWEEN_OWNER_MSGS,
             agent_round_at: Instant::now().checked_sub(AGENT_ROUND_REFILL),
-            hops: MAX_AGENT_HOPS,
+            reached: MAX_AGENT_DEPTH,
             ..GroupState::default()
         };
-        state.agent_round();
-        assert_eq!(state.hops, 0);
+        assert!(state.agent_round());
+        assert_eq!(state.reached, 0);
+    }
+
+    #[test]
+    fn a_parallel_fan_out_costs_one_depth_level_and_the_chain_stops_past_the_cap() {
+        let group = spec(&[(1, true), (2, false), (3, false), (4, false), (5, false)]);
+        let mut state = GroupState::default();
+        let (admitted, blocked) =
+            state.admit(&group, BotId(1), 0, vec![BotId(2), BotId(3), BotId(4)]);
+        assert!(!blocked);
+        assert_eq!(
+            admitted,
+            [2, 3, 4].map(|bot| (BotId(bot), (BotId(1), 1), false))
+        );
+        assert_eq!(state.reached, 1);
+        let (admitted, blocked) = state.admit(&group, BotId(1), 2, vec![BotId(5)]);
+        assert_eq!(admitted, [(BotId(5), (BotId(1), 3), false)]);
+        assert!(!blocked);
+        let (admitted, blocked) = state.admit(&group, BotId(5), MAX_AGENT_DEPTH, vec![BotId(2)]);
+        assert!(admitted.is_empty());
+        assert!(blocked);
+    }
+
+    #[test]
+    fn a_supervisor_waits_for_every_running_sibling_and_wakes_once_at_the_deepest_level() {
+        let group = spec(&[(1, true), (2, false), (3, false), (4, false)]);
+        let mut state = GroupState::default();
+        running(&mut state, &[2, 3, 4]);
+        state.members.entry(BotId(2)).or_default().by = Some((BotId(1), 1));
+
+        finish(&mut state, 2);
+        state.supervise(&group, BotId(2), 1, &[]);
+        assert_eq!(state.settle(&group), (Vec::new(), false));
+        finish(&mut state, 3);
+        assert_eq!(state.settle(&group), (Vec::new(), false));
+        finish(&mut state, 4);
+        state.supervise(&group, BotId(4), 1, &[]);
+        assert_eq!(
+            state.settle(&group),
+            (vec![(BotId(1), (BotId(4), 2), true)], false)
+        );
+        assert!(state.pending.is_empty());
+        assert_eq!(state.settle(&group), (Vec::new(), false));
+    }
+
+    #[test]
+    fn a_supervisor_is_not_woken_for_its_own_message_twice_when_tagged_or_after_a_stop() {
+        let group = spec(&[(1, true), (2, false)]);
+        let mut state = GroupState::default();
+        state.supervise(&group, BotId(1), 0, &[]);
+        state.supervise(&group, BotId(2), 0, &[BotId(1)]);
+        assert!(state.pending.is_empty());
+
+        state.supervise(&group, BotId(2), 1, &[]);
+        state.pause();
+        assert!(state.pending.is_empty());
+        state.supervise(&group, BotId(2), 1, &[]);
+        assert_eq!(state.settle(&group), (Vec::new(), true));
+    }
+
+    #[test]
+    fn a_member_woken_without_a_handoff_starts_from_its_floor() {
+        let mut state = GroupState::default();
+        state.members.entry(BotId(1)).or_default().floor = 3;
+        assert_eq!(state.depth(BotId(1)), 3);
+        state.members.entry(BotId(1)).or_default().by = Some((BotId(2), 1));
+        assert_eq!(state.depth(BotId(1)), 1);
+        assert_eq!(state.depth(BotId(9)), 0);
+    }
+
+    #[test]
+    fn a_supervisor_gets_one_more_turn_per_round_than_other_members() {
+        let group = spec(&[(1, true), (2, false)]);
+        let mut state = GroupState::default();
+        for _ in 0..groups::MAX_SUPERVISOR_TURNS_PER_USER_MSG {
+            assert!(state.turns_left(&group, BotId(1)));
+            finish(&mut state, 1);
+        }
+        assert!(!state.turns_left(&group, BotId(1)));
+        for _ in 0..groups::MAX_AGENT_TURNS_PER_USER_MSG {
+            finish(&mut state, 2);
+        }
+        assert!(!state.turns_left(&group, BotId(2)));
     }
 }
