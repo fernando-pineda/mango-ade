@@ -60,7 +60,7 @@ export function Composer({ targets, pin, theme, label }: { targets: readonly str
   const bot = author?.bot.id ?? chosen
   const send = () => {
     if (body.trim() === "" || busy) return
-    void submitComment({ targetNodeIds: [...targets], pin: pin === null ? null : { ...pin, theme }, body: body.trim() }, theme, bot, (author ?? agentOf(agents, chosen))?.bot.spec.name ?? null)
+    void submitComment({ targetNodeIds: [...targets], pin: pin === null ? null : { ...pin, theme }, body: body.trim() }, bot)
   }
   return (
     <form
@@ -99,7 +99,7 @@ export function Composer({ targets, pin, theme, label }: { targets: readonly str
       <footer>
         <AgentField agents={agents} chosen={chosen} onChoose={setChosen} />
         <button className="ujr-control ujr-send" data-send-comment="" disabled={body.trim() === "" || busy} type="submit">
-          {bot === null ? "Save" : "Send"}
+          Save
         </button>
       </footer>
     </form>

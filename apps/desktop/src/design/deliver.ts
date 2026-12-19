@@ -1,4 +1,5 @@
 import { chatsStore, steerChat, steersNext, sendChat } from "@/bots/chat-store"
+import { MAX_IMAGES, reviewMessageText, type ReviewComment } from "@/bots/design-review-message"
 import type { MediaInput, Outgoing } from "@/bots/ipc"
 import { botKey } from "@/bots/store"
 import type { PlaceId } from "@/lib/ipc"
@@ -8,7 +9,6 @@ import { applyComment, designStore, frameTitle, notify, reportError, update } fr
 import { allNodes, screenOf, variantFor } from "./view"
 import type { DesignComment, Journey, NewComment, Theme } from "./types"
 
-const MAX_IMAGES = 8
 const EXTENSIONS: Readonly<Record<string, string>> = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" }
 
 export type FrameShot = { nodeId: string; title: string; theme: Theme; missing: boolean; assetId: string; mime: string }
@@ -23,40 +23,54 @@ export function frameShots(journey: Journey, nodeIds: readonly string[], theme: 
   })
 }
 
-function percent(value: number): string {
-  return `${String(Math.round(value))}%`
+function extension(shot: FrameShot): string {
+  return EXTENSIONS[shot.mime] ?? "png"
 }
 
-function attachable(shots: readonly FrameShot[]): FrameShot[] {
-  return shots.filter((shot, index) => shots.findIndex((other) => other.assetId === shot.assetId) === index).slice(0, MAX_IMAGES)
+function fileOf(shot: FrameShot): string {
+  return `${shot.nodeId}-${shot.theme}.${extension(shot)}`
 }
 
-export function unattached(shots: readonly FrameShot[]): string[] {
-  const kept = new Set(attachable(shots).map((shot) => shot.assetId))
-  return shots.filter((shot) => !kept.has(shot.assetId)).map((shot) => shot.nodeId)
-}
-
-export function agentMessage(journey: Journey, comment: DesignComment, theme: Theme, missing: readonly string[] = []): string {
-  const frames = comment.targetNodeIds.map((id) => `- "${frameTitle(journey, id)}" (node ${id})`)
-  const lines = [`Mango Design review comment #${String(comment.number)} on journey "${journey.title}" (journey ${String(journey.id)}, comment ${String(comment.id)}).`]
-  if (comment.pin !== null) {
-    lines.push(`Frame: "${frameTitle(journey, comment.pin.nodeId)}" (node ${comment.pin.nodeId}), pin at x ${percent(comment.pin.xPct)}, y ${percent(comment.pin.yPct)} of the screenshot, ${comment.pin.theme} theme.`)
-  } else {
-    lines.push(`Frames (${String(frames.length)}, ${theme} theme):`, ...frames)
+function reviewComment(journey: Journey, comment: DesignComment, theme: Theme): ReviewComment {
+  const pin = comment.pin
+  return {
+    number: comment.number,
+    id: comment.id,
+    theme: pin?.theme ?? theme,
+    frames: comment.targetNodeIds.map((nodeId) => ({ nodeId, title: frameTitle(journey, nodeId) })),
+    pin: pin === null ? null : { nodeId: pin.nodeId, title: frameTitle(journey, pin.nodeId), xPct: pin.xPct, yPct: pin.yPct },
+    body: comment.body,
   }
-  lines.push("", comment.body, "")
-  if (missing.length > 0) lines.push(`Screenshots are attached for the first ${String(MAX_IMAGES)} captures only; ${String(missing.length)} more frames have none: ${missing.join(", ")}.`, "")
-  lines.push(
-    `The attached screenshots show the frames as the owner saw them. Change the real UI, re-capture the changed screens, publish them with design_update_journey {"journey": ${String(journey.id)}} and then resolve it with design_resolve_comment {"journey": ${String(journey.id)}, "comment": ${String(comment.id)}} (or reply with design_reply_comment if something is unclear).`,
-  )
-  return lines.join("\n")
+}
+
+export type Review = { text: string; shots: FrameShot[] }
+
+export function buildReview(journey: Journey, comments: readonly DesignComment[], theme: Theme): Review {
+  const groups = new Map<string, { shot: FrameShot; comments: number[] }>()
+  for (const comment of comments) {
+    for (const shot of frameShots(journey, comment.targetNodeIds, comment.pin?.theme ?? theme)) {
+      const group = groups.get(shot.assetId) ?? { shot, comments: [] }
+      if (!group.comments.includes(comment.number)) group.comments.push(comment.number)
+      groups.set(shot.assetId, group)
+    }
+  }
+  const ordered = [...groups.values()]
+  const kept = ordered.slice(0, MAX_IMAGES)
+  const label = ({ shot, comments: numbers }: { shot: FrameShot; comments: number[] }) => ({ nodeId: shot.nodeId, title: shot.title, theme: shot.theme, comments: numbers })
+  const text = reviewMessageText({
+    journey: { id: journey.id, title: journey.title },
+    comments: comments.map((comment) => reviewComment(journey, comment, theme)),
+    attached: kept.map((group) => ({ ...label(group), file: fileOf(group.shot) })),
+    notAttached: ordered.slice(MAX_IMAGES).map(label),
+  })
+  return { text, shots: kept.map((group) => group.shot) }
 }
 
 export async function frameImages(place: PlaceId, journey: Journey, shots: readonly FrameShot[]): Promise<MediaInput[]> {
   return Promise.all(
-    attachable(shots).map(async (shot) => {
+    shots.map(async (shot) => {
       const data = await ipc.getAsset(place, journey.id, shot.assetId)
-      return { mimeType: data.asset.mime, name: `${shot.nodeId}-${shot.theme}.${EXTENSIONS[data.asset.mime] ?? "png"}`, dataBase64: data.bytes }
+      return { mimeType: data.asset.mime, name: fileOf(shot), dataBase64: data.bytes }
     }),
   )
 }
@@ -76,20 +90,28 @@ export async function sendToAgent(place: PlaceId, bot: number, outgoing: Outgoin
   return accepted(place, bot, sendChat(place, bot, outgoing))
 }
 
-async function deliver(place: PlaceId, journey: Journey, comment: DesignComment, theme: Theme, bot: number, agentName: string | null) {
-  const shots = frameShots(journey, comment.targetNodeIds, theme)
-  const images = await frameImages(place, journey, shots)
-  await sendToAgent(place, bot, { text: agentMessage(journey, comment, theme, unattached(shots)), images, videos: [], files: [] })
-  applyComment(await ipc.markDelivered(place, journey.id, comment.id))
-  notify(`Sent to ${agentName ?? "the agent"}`)
+export function pendingUpdates(comments: readonly DesignComment[]): DesignComment[] {
+  return comments.filter((comment) => comment.status === "open" && comment.author === "owner" && comment.deliveredAtMs === null).sort((a, b) => a.number - b.number)
 }
 
-export async function resendComment(comment: DesignComment, theme: Theme, bot: number, agentName: string | null): Promise<void> {
+async function deliver(place: PlaceId, journey: Journey, comments: readonly DesignComment[], theme: Theme, bot: number, agentName: string | null) {
+  const { text, shots } = buildReview(journey, comments, theme)
+  const images = await frameImages(place, journey, shots)
+  await sendToAgent(place, bot, { text, images, videos: [], files: [] })
+  await Promise.all(comments.map(async (comment) => { applyComment(await ipc.markDelivered(place, journey.id, comment.id)) }))
+  notify(comments.length === 1 ? `Sent to ${agentName ?? "the agent"}` : `Sent ${String(comments.length)} updates to ${agentName ?? "the agent"}`)
+}
+
+export async function sendUpdates(comments: readonly DesignComment[], theme: Theme, bot: number | null, agentName: string | null): Promise<void> {
   const { place, journey } = designStore.get()
-  if (place === null || journey === null) return
+  if (place === null || journey === null || comments.length === 0) return
+  if (bot === null) {
+    reportError(new Error("Pick an agent in a comment before sending updates."))
+    return
+  }
   update(() => ({ busy: true }))
   try {
-    await deliver(place, journey, comment, comment.pin?.theme ?? theme, bot, agentName)
+    await deliver(place, journey, comments, theme, bot, agentName)
   } catch (error) {
     reportError(error)
   } finally {
@@ -97,24 +119,19 @@ export async function resendComment(comment: DesignComment, theme: Theme, bot: n
   }
 }
 
-export async function submitComment(input: NewComment, theme: Theme, bot: number | null, agentName: string | null): Promise<DesignComment | null> {
+export async function submitComment(input: NewComment, bot: number | null): Promise<DesignComment | null> {
   const { place, journey } = designStore.get()
   if (place === null || journey === null) return null
   update(() => ({ busy: true }))
   try {
-    let current = journey
     if (bot !== null && journey.authorBotId !== bot) {
-      current = await ipc.updateJourney(place, journey.id, { authorBotId: bot })
+      const current = await ipc.updateJourney(place, journey.id, { authorBotId: bot })
       update(() => ({ journey: current }))
     }
     const comment = await ipc.addComment(place, journey.id, input)
     applyComment(comment)
     update(() => ({ draft: null, selection: input.pin === null ? [] : designStore.get().selection }))
-    if (bot === null) {
-      notify("Comment saved. Pick an agent to send it to.")
-      return comment
-    }
-    await deliver(place, current, comment, theme, bot, agentName)
+    notify(bot === null ? "Comment saved. Pick an agent, then send updates." : "Comment saved. Send updates to share it.")
     return comment
   } catch (error) {
     reportError(error)
@@ -122,4 +139,8 @@ export async function submitComment(input: NewComment, theme: Theme, bot: number
   } finally {
     update(() => ({ busy: false }))
   }
+}
+
+export function resendComment(comment: DesignComment, theme: Theme, bot: number, agentName: string | null): Promise<void> {
+  return sendUpdates([comment], theme, bot, agentName)
 }
