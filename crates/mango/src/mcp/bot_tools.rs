@@ -813,7 +813,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "message_group",
-            description: "Post a message to a group chat you belong to, as yourself. Target is place:id (from groups or a [@Name](group:place:id) mention) or the numeric id. Other members only answer when you tag them with their exact [@Name](agent:place:id) token; never tag an agent just to confirm or thank.",
+            description: "Post a message to a group chat you belong to, as yourself. Target is place:id (from groups or a [@Name](group:place:id) mention) or the numeric id. Other members only answer when you tag them with their exact [@Name](agent:place:id) token, except the group's supervisors, who read every agent message; never tag an agent just to confirm, thank or report back.",
             input_schema: || {
                 object(
                     json!({
@@ -901,13 +901,14 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "manage_group",
-            description: "Create, change or delete a group chat on this machine. members replaces the member list; add_members and remove_members change it. reply_without_mention lets a member answer the owner without being tagged. It applies right away, so use it only when the owner asks.",
+            description: "Create, change or delete a group chat on this machine. members replaces the member list; add_members and remove_members change it. reply_without_mention lets a member answer the owner without being tagged. supervise_agents makes a member the group's supervisor: it wakes on other agents' messages without being tagged, once every agent working in parallel has finished, to decide the next step or sum up for the owner. It applies right away, so use it only when the owner asks.",
             input_schema: || {
                 let member = json!({
                     "type": "object",
                     "properties": {
                         "bot": { "type": ["integer", "string"], "description": "Agent id or place:id." },
                         "reply_without_mention": { "type": "boolean" },
+                        "supervise_agents": { "type": "boolean" },
                     },
                     "required": ["bot"],
                     "additionalProperties": false,

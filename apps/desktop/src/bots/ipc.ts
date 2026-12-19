@@ -27,7 +27,7 @@ const listedSchema = v.object({ bot: botSchema, replying: v.boolean(), folder: v
 
 const folderSchema = v.object({ id: v.number(), name: v.string() })
 
-const groupMemberSchema = v.object({ bot: v.number(), reply_without_mention: v.boolean() })
+const groupMemberSchema = v.object({ bot: v.number(), reply_without_mention: v.boolean(), supervise_agents: v.optional(v.boolean()) })
 
 const groupSpecSchema = v.object({ name: v.string(), members: v.array(groupMemberSchema) })
 

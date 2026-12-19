@@ -84,6 +84,8 @@ pub struct Folder {
 pub struct GroupMember {
     pub bot: BotId,
     pub reply_without_mention: bool,
+    #[serde(default)]
+    pub supervise_agents: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2560,6 +2562,7 @@ mod tests {
             members: vec![GroupMember {
                 bot: BotId(1),
                 reply_without_mention: true,
+                supervise_agents: true,
             }],
         };
         for (request, index) in [

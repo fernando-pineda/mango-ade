@@ -4,8 +4,9 @@ use mango_protocol::bots::{Bot, BotId, ChatMessage, GroupId, GroupSpec, Role};
 
 use crate::context;
 
-pub(crate) const MAX_AGENT_HOPS: u32 = 4;
+pub(crate) const MAX_AGENT_DEPTH: u32 = 4;
 pub(crate) const MAX_AGENT_TURNS_PER_USER_MSG: u32 = 2;
+pub(crate) const MAX_SUPERVISOR_TURNS_PER_USER_MSG: u32 = 3;
 pub(crate) const MAX_PAIR_HANDOFFS_PER_USER_MSG: u32 = 2;
 pub(crate) const MAX_AGENT_ROUNDS_BETWEEN_OWNER_MSGS: u32 = 2;
 pub(crate) const AGENT_ROUND_REFILL: std::time::Duration = std::time::Duration::from_secs(300);
@@ -18,6 +19,7 @@ pub(crate) struct Round {
     pub(crate) by: Option<(BotId, u32)>,
     pub(crate) last: bool,
     pub(crate) worker: bool,
+    pub(crate) supervised: bool,
 }
 
 pub(crate) fn mention_token(name: &str, place: &str, bot: BotId) -> String {
@@ -139,6 +141,30 @@ pub(crate) fn triggered(
         .collect()
 }
 
+pub(crate) fn supervises(spec: &GroupSpec, bot: BotId) -> bool {
+    spec.members
+        .iter()
+        .any(|member| member.bot == bot && member.supervise_agents)
+}
+
+pub(crate) fn supervisors(spec: &GroupSpec, author: BotId, woken: &[BotId]) -> Vec<BotId> {
+    spec.members
+        .iter()
+        .filter(|member| {
+            member.supervise_agents && member.bot != author && !woken.contains(&member.bot)
+        })
+        .map(|member| member.bot)
+        .collect()
+}
+
+pub(crate) fn turn_cap(spec: &GroupSpec, bot: BotId) -> u32 {
+    if supervises(spec, bot) {
+        MAX_SUPERVISOR_TURNS_PER_USER_MSG
+    } else {
+        MAX_AGENT_TURNS_PER_USER_MSG
+    }
+}
+
 pub(crate) fn reply_text(parts: &[mango_protocol::bots::Part]) -> String {
     parts
         .iter()
@@ -203,7 +229,7 @@ pub(crate) fn is_no_reply(parts: &[mango_protocol::bots::Part]) -> bool {
 }
 
 pub(crate) fn prompt(
-    name: &str,
+    group: &GroupSpec,
     members: &[Bot],
     place: &str,
     me: BotId,
@@ -226,9 +252,10 @@ pub(crate) fn prompt(
         .join(", ");
     writeln!(
         prompt,
-        "<mango-group>\nYou are {own}, answering in the group chat \"{name}\" with the owner and other agents. \
+        "<mango-group>\nYou are {own}, answering in the group chat \"{}\" with the owner and other agents. \
 This group chat is separate from your one-to-one chat with the owner: keep your soul, instructions, \
-workspace, tools and memory, but answer here for this group.\nMembers: {names}"
+workspace, tools and memory, but answer here for this group.\nMembers: {names}",
+        group.name
     )
     .ok();
     let others: Vec<&Bot> = members.iter().filter(|bot| bot.id != me).collect();
@@ -257,6 +284,26 @@ If you were woken and have nothing genuinely new or necessary to add (for exampl
 Your reply is posted to the group as it is."
     )
     .ok();
+    if supervises(group, me) {
+        writeln!(
+            prompt,
+            "You supervise this group: you also wake on other agents' messages without a mention, once every agent working in parallel has finished. Tag an agent only to give it a new task; when the round is done, sum it up for the owner without tagging anyone."
+        )
+        .ok();
+    }
+    let supervisors: Vec<&str> = members
+        .iter()
+        .filter(|bot| bot.id != me && supervises(group, bot.id))
+        .map(|bot| bot.spec.name.as_str())
+        .collect();
+    if !supervisors.is_empty() {
+        writeln!(
+            prompt,
+            "Group supervisor: {}. A supervisor reads every agent message, so post your result without tagging a supervisor back unless you urgently need to escalate.",
+            supervisors.join(", ")
+        )
+        .ok();
+    }
     match round.by {
         None if round.worker => {
             writeln!(
@@ -265,6 +312,10 @@ Your reply is posted to the group as it is."
             )
         }
         None => writeln!(prompt, "Triggered by: User"),
+        Some((_, handoff)) if round.supervised => writeln!(
+            prompt,
+            "Triggered by: other agents' messages, without a mention (agent handoff {handoff} of {MAX_AGENT_DEPTH}). Check whether the round needs a next step or a final synthesis for the owner. If the messages are only confirmations or thanks, or need no action, reply with ONLY {NO_REPLY}."
+        ),
         Some((agent, handoff)) => {
             let by = members
                 .iter()
@@ -272,7 +323,7 @@ Your reply is posted to the group as it is."
                 .map_or("an agent", |bot| bot.spec.name.as_str());
             writeln!(
                 prompt,
-                "Triggered by: {by} (agent handoff {handoff} of {MAX_AGENT_HOPS})"
+                "Triggered by: {by} (agent handoff {handoff} of {MAX_AGENT_DEPTH})"
             )
         }
     }
@@ -320,6 +371,7 @@ mod tests {
                 .map(|(bot, reply_without_mention)| GroupMember {
                     bot: BotId(*bot),
                     reply_without_mention: *reply_without_mention,
+                    supervise_agents: false,
                 })
                 .collect(),
         }
@@ -458,7 +510,7 @@ mod tests {
             message(Role::Notice, HOP_NOTICE),
         ];
         let prompt = prompt(
-            "Launch",
+            &spec(&[(1, false), (2, false)]),
             &[bot(1, "Ada"), bot(2, "Bob")],
             "studio",
             BotId(1),
@@ -478,7 +530,7 @@ mod tests {
         );
         assert!(!prompt.contains(HOP_NOTICE));
         let later = super::prompt(
-            "Launch",
+            &spec(&[(1, false)]),
             &[bot(1, "Ada")],
             "studio",
             BotId(1),
@@ -526,7 +578,7 @@ mod tests {
         };
         let members = [bot(1, "Ada"), bot(2, "Bob")];
         let prompt = prompt(
-            "Launch",
+            &spec(&[(1, false), (2, false)]),
             &members,
             "studio",
             BotId(2),
@@ -546,6 +598,99 @@ mod tests {
         assert!(prompt.contains("Final handoff in this round"));
         assert!(!prompt.contains("- Bob:"));
         assert!(prompt.contains("- Ada: [@Ada](agent:studio:1)\n"));
+    }
+
+    #[test]
+    fn supervisors_wake_on_other_agents_messages_unless_they_wrote_or_were_tagged_in_it() {
+        let mut group = spec(&[(1, false), (2, false), (3, false)]);
+        group.members[0].supervise_agents = true;
+        assert!(triggered(&group, Some(BotId(2)), "BTC is up", None, "studio").is_empty());
+        assert_eq!(supervisors(&group, BotId(2), &[]), [BotId(1)]);
+        assert!(supervisors(&group, BotId(1), &[]).is_empty());
+        assert!(supervisors(&group, BotId(2), &[BotId(1)]).is_empty());
+        assert!(supervisors(&spec(&[(1, true), (2, false)]), BotId(2), &[]).is_empty());
+        assert_eq!(
+            turn_cap(&group, BotId(1)),
+            MAX_SUPERVISOR_TURNS_PER_USER_MSG
+        );
+        assert_eq!(turn_cap(&group, BotId(2)), MAX_AGENT_TURNS_PER_USER_MSG);
+    }
+
+    #[test]
+    fn the_prompt_tells_members_who_supervises_and_lets_a_supervisor_stay_silent() {
+        let bot = |id: u64, name: &str| Bot {
+            id: BotId(id),
+            spec: BotSpec {
+                name: name.to_owned(),
+                avatar: Avatar {
+                    shape: "circle".to_owned(),
+                    color: "blue".to_owned(),
+                    eyes: None,
+                },
+                provider: "claude".to_owned(),
+                model: None,
+                effort: None,
+                soul: String::new(),
+                instructions: String::new(),
+                workspace: None,
+                extra_args: String::new(),
+                orchestrate: true,
+                notifications: true,
+            },
+        };
+        let mut group = spec(&[(1, false), (2, false)]);
+        group.members[0].supervise_agents = true;
+        let members = [bot(1, "Ada"), bot(2, "Bob")];
+        let analyst = prompt(
+            &group,
+            &members,
+            "studio",
+            BotId(2),
+            &[],
+            false,
+            Round {
+                by: Some((BotId(1), 1)),
+                ..Round::default()
+            },
+        );
+        assert!(
+            analyst.contains("Group supervisor: Ada. A supervisor reads every agent message, so post your result without tagging a supervisor back"),
+            "{analyst}"
+        );
+        assert!(analyst.contains("Triggered by: Ada (agent handoff 1 of 4)"));
+        assert!(!analyst.contains("You supervise this group"));
+        let supervisor = prompt(
+            &group,
+            &members,
+            "studio",
+            BotId(1),
+            &[],
+            false,
+            Round {
+                by: Some((BotId(2), 2)),
+                supervised: true,
+                ..Round::default()
+            },
+        );
+        assert!(
+            supervisor.contains("You supervise this group"),
+            "{supervisor}"
+        );
+        assert!(!supervisor.contains("Group supervisor:"));
+        assert!(supervisor.contains(
+            "Triggered by: other agents' messages, without a mention (agent handoff 2 of 4)."
+        ));
+        assert!(supervisor.contains("reply with ONLY [NO_REPLY]"));
+        let plain = prompt(
+            &spec(&[(1, false), (2, false)]),
+            &members,
+            "studio",
+            BotId(2),
+            &[],
+            false,
+            Round::default(),
+        );
+        assert!(!plain.contains("supervis"), "{plain}");
     }
 
     #[test]
@@ -600,7 +745,7 @@ mod tests {
             sent_at_ms: 0,
         };
         let prompt = prompt(
-            "Launch",
+            &spec(&[]),
             &[],
             "studio",
             BotId(2),

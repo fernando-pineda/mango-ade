@@ -459,7 +459,13 @@ impl FakeAgent {
     }
 
     pub fn release(&self) {
-        std::fs::write(self.dir.join("release"), "").unwrap();
+        self.release_saying("");
+    }
+
+    pub fn release_saying(&self, text: &str) {
+        let staged = self.dir.join("release.staged");
+        std::fs::write(&staged, text).unwrap();
+        std::fs::rename(staged, self.dir.join("release")).unwrap();
     }
 
     pub fn hold_starts(&self) {
@@ -663,13 +669,23 @@ for line in sys.stdin:
         command = lines[-1] if lines else ""
         word = command.rsplit(" ", 1)[-1]
         log("prompts.jsonl", {"session": session, "text": text, "command": command, "pid": os.getpid()})
+        released = ""
         if word == "hold":
             release = os.path.join(DIR, "release")
+            claimed = f"{release}.{os.getpid()}"
             deadline = time.time() + 20
-            while not os.path.exists(release) and time.time() < deadline:
-                time.sleep(0.02)
-            if os.path.exists(release):
-                os.remove(release)
+            while time.time() < deadline:
+                try:
+                    os.rename(release, claimed)
+                except FileNotFoundError:
+                    time.sleep(0.02)
+                    continue
+                with open(claimed, encoding="utf-8") as fh:
+                    released = fh.read()
+                os.remove(claimed)
+                break
+            if released in ("hang", "fail"):
+                command = word = released
         if command == "chatter":
             for _ in range(12):
                 time.sleep(0.1)
@@ -698,6 +714,8 @@ for line in sys.stdin:
             said = text.split("report-say: ", 1)[1].splitlines()[0]
         elif "chain: " in command:
             said = relay(text, command)
+        elif released:
+            said = released
         else:
             said = command.split("say: ", 1)[1].replace("<@", "[@") if "say: " in command else f"ok: {command}"
         send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": said}}}})

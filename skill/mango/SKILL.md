@@ -263,7 +263,7 @@ Persistent agents manage the agents, folders and group chats of their own machin
 |---|---|
 | `manage_bot` | `create` (`name`, `provider`, optional `model`, `effort`, `soul`, `instructions`, `workspace`, `extra_args`, `orchestrate`, `avatar`, `folder`), `update` (any subset of those; `bot` defaults to yourself), `delete` (never yourself), `add_memory` / `update_memory` / `delete_memory` (`text`, 1-based `index`) |
 | `manage_folder` | `create`, `rename`, `delete` (its agents and groups go back to the root), `move_bot`, `move_group` (`folder` id or `"root"`) |
-| `manage_group` | `create` (`name`, `members` of `{bot, reply_without_mention}`, optional `folder`), `update` (`group`, `name`, `members`, `add_members`, `remove_members`, `folder`), `delete` |
+| `manage_group` | `create` (`name`, `members` of `{bot, reply_without_mention, supervise_agents}`, optional `folder`), `update` (`group`, `name`, `members`, `add_members`, `remove_members`, `folder`), `delete` |
 
 `orchestrate` (on by default) makes an agent delegate implementation work to workers; off, it does the work itself.
 

@@ -112,6 +112,7 @@ CREATE TABLE IF NOT EXISTS bot_group_members (
     bot INTEGER NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
     position INTEGER NOT NULL,
     reply_without_mention INTEGER NOT NULL DEFAULT 0,
+    supervise_agents INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (group_id, bot)
 );
 CREATE TABLE IF NOT EXISTS bot_worker_groups (
@@ -1548,6 +1549,12 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
         "folder",
         "INTEGER REFERENCES bot_folders (id) ON DELETE SET NULL",
     )?;
+    add_column_if_missing(
+        connection,
+        "bot_group_members",
+        "supervise_agents",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
     add_column_if_missing(connection, "messages", "agent_session", "INTEGER")?;
     add_column_if_missing(connection, "messages", "agent_name", "TEXT")?;
     add_column_if_missing(connection, "messages", "agent_program", "TEXT")?;
@@ -1787,7 +1794,7 @@ fn group_row(row: &Row<'_>) -> rusqlite::Result<Group> {
 fn group_members(connection: &Connection, id: GroupId) -> Result<Vec<GroupMember>, BotsError> {
     let mut statement = connection
         .prepare(
-            "SELECT bot, reply_without_mention FROM bot_group_members WHERE group_id = ?1 ORDER BY position",
+            "SELECT bot, reply_without_mention, supervise_agents FROM bot_group_members WHERE group_id = ?1 ORDER BY position",
         )
         .map_err(storage)?;
     let rows = statement
@@ -1795,6 +1802,7 @@ fn group_members(connection: &Connection, id: GroupId) -> Result<Vec<GroupMember
             Ok(GroupMember {
                 bot: BotId(row.get(0)?),
                 reply_without_mention: row.get(1)?,
+                supervise_agents: row.get(2)?,
             })
         })
         .map_err(storage)?;
@@ -1809,8 +1817,14 @@ fn insert_members(
     for (position, member) in members.iter().enumerate() {
         connection
             .execute(
-                "INSERT INTO bot_group_members (group_id, bot, position, reply_without_mention) VALUES (?1, ?2, ?3, ?4)",
-                params![id.0, member.bot.0, position, member.reply_without_mention],
+                "INSERT INTO bot_group_members (group_id, bot, position, reply_without_mention, supervise_agents) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    id.0,
+                    member.bot.0,
+                    position,
+                    member.reply_without_mention,
+                    member.supervise_agents
+                ],
             )
             .map_err(|error| match error.sqlite_error_code() {
                 Some(rusqlite::ErrorCode::ConstraintViolation) => BotsError::NotFound(member.bot),
@@ -2684,6 +2698,7 @@ mod tests {
                 members: vec![GroupMember {
                     bot,
                     reply_without_mention: true,
+                    supervise_agents: false,
                 }],
             })
             .unwrap();
@@ -2713,6 +2728,51 @@ mod tests {
             store.add_group_message(group.id, &reply),
             Err(BotsError::Refused(_))
         ));
+        drop(store);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn group_members_from_before_supervision_do_not_supervise_until_switched_on() {
+        let dir =
+            std::env::temp_dir().join(format!("mango-bots-store-supervise-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bots.sqlite3");
+        {
+            let connection = Connection::open(&path).unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TABLE bots (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, shape TEXT NOT NULL, color TEXT NOT NULL, provider TEXT NOT NULL, soul TEXT NOT NULL, instructions TEXT NOT NULL);
+                     INSERT INTO bots (name, shape, color, provider, soul, instructions) VALUES ('lead', 'circle', '#ff6a1a', 'claude', '', '');
+                     CREATE TABLE bot_groups (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, folder INTEGER);
+                     INSERT INTO bot_groups (name) VALUES ('Trading');
+                     CREATE TABLE bot_group_members (group_id INTEGER NOT NULL REFERENCES bot_groups (id) ON DELETE CASCADE, bot INTEGER NOT NULL REFERENCES bots (id) ON DELETE CASCADE, position INTEGER NOT NULL, reply_without_mention INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (group_id, bot));
+                     INSERT INTO bot_group_members (group_id, bot, position, reply_without_mention) VALUES (1, 1, 0, 1);",
+                )
+                .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let group = store.group(GroupId(1)).unwrap();
+        assert_eq!(
+            group.spec.members,
+            [GroupMember {
+                bot: BotId(1),
+                reply_without_mention: true,
+                supervise_agents: false,
+            }]
+        );
+        let supervised = GroupSpec {
+            members: vec![GroupMember {
+                supervise_agents: true,
+                ..group.spec.members[0]
+            }],
+            ..group.spec
+        };
+        store.update_group(group.id, &supervised).unwrap();
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.group(group.id).unwrap().spec, supervised);
         drop(store);
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -60,6 +60,8 @@ struct MemberInput {
     bot: Value,
     #[serde(default)]
     reply_without_mention: bool,
+    #[serde(default)]
+    supervise_agents: bool,
 }
 
 #[derive(Deserialize)]
@@ -222,6 +224,7 @@ impl<H: Host> Shared<H> {
                     "id": member.bot.0,
                     "name": self.store.bot(member.bot).ok().map(|bot| bot.spec.name),
                     "reply_without_mention": member.reply_without_mention,
+                    "supervise_agents": member.supervise_agents,
                 })
             })
             .collect();
@@ -505,6 +508,7 @@ impl<H: Host> Shared<H> {
                 Ok(GroupMember {
                     bot,
                     reply_without_mention: member.reply_without_mention,
+                    supervise_agents: member.supervise_agents,
                 })
             })
             .collect()

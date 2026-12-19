@@ -4592,6 +4592,7 @@ async fn a_group_session_sends_the_system_prompt_only_in_session_new() {
             members: vec![GroupMember {
                 bot: bot.id,
                 reply_without_mention: true,
+                supervise_agents: false,
             }],
         }))
         .await

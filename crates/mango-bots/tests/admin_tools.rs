@@ -374,7 +374,7 @@ async fn manage_folder_and_manage_group_organize_this_machine_and_folders_never_
         json!({
             "action": "create",
             "name": "Launch",
-            "members": [{ "bot": ada.0 }, { "bot": format!("{PLACE}:{}", bob.0), "reply_without_mention": true }],
+            "members": [{ "bot": ada.0, "supervise_agents": true }, { "bot": format!("{PLACE}:{}", bob.0), "reply_without_mention": true }],
             "folder": ops,
         }),
     )
@@ -385,6 +385,13 @@ async fn manage_folder_and_manage_group_organize_this_machine_and_folders_never_
     assert_eq!(
         created["created"]["members"][1]["reply_without_mention"],
         true
+    );
+    assert_eq!(
+        (
+            created["created"]["members"][0]["supervise_agents"].as_bool(),
+            created["created"]["members"][1]["supervise_agents"].as_bool()
+        ),
+        (Some(true), Some(false))
     );
     let mine: Value = match daemon
         .act(
@@ -439,6 +446,7 @@ async fn manage_folder_and_manage_group_organize_this_machine_and_folders_never_
     assert_eq!(updated["updated"]["name"], "Ship");
     assert_eq!(updated["updated"]["folder_id"], Value::Null);
     assert_eq!(updated["updated"]["members"].as_array().unwrap().len(), 1);
+    assert_eq!(updated["updated"]["members"][0]["supervise_agents"], true);
     call(
         &daemon,
         ada,
