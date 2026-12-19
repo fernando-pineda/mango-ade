@@ -2,6 +2,22 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## v2.10.2 (2026-12-19)
+
+### Features
+
+- **bots**: per-agent `Notifications` switch (default on, SQLite column, `manage_bot` field and a dialog toggle next to `Orchestrate workers`) gating that agent's desktop OS/in-app alerts and iOS push, re-read at turn end so a `manage_bot` update silences the running turn (#315)
+- **bots**: group supervisors (`GroupMember.supervise_agents`, default off and separate from `reply_without_mention`, set with `manage_group` or the "Supervise agents" toggle in the Group Editor) wake on other members' posted messages without a tag; fan-out coalescing wakes a supervisor once after every in-flight sibling turn ends so it reads all new replies together (a sibling that errors or answers `[NO_REPLY]` still releases the wake, Stop, Clear chat and member removal drop it); chain depth replaces flat hops (`MAX_AGENT_DEPTH = 4`, tagging several agents in one message costs one level, fan-out stays 1 level, the per-pair cap of 2 and the per-turn cap still apply, supervisors get 3 turns per round and others 2) (#318)
+
+### Fixes
+
+- **groups**: group chats show a compact working indicator above the composer on desktop and mobile (stacked glowing avatars with `<Name> is working...` or `<First> + <N> more are working...`) instead of the inline thinking bubble; the transcript renders no live bubble until an agent streams non-empty visible text, then only the text parts (#316)
+- **bots**: a user message that is exactly a `[Selected UI option "<title>" (<id>)]` reply no longer renders in the 1:1 chat transcript on desktop and mobile; it stays in history so the agent still receives the pick and the card keeps `Chosen` after a reload (#317)
+
+### Changes
+
+- **protocol**: Bots protocol 30 -> 31 (`BotSpec.notifications` and `GroupMember.supervise_agents` appended), so desktop, mobile and daemons update together; Voice protocol 1 unchanged; `@mango-ade/tools` stays 0.7.0
+
 ## v2.10.1 (2026-12-18)
 
 ### Features
