@@ -12,6 +12,7 @@ pub mod mock;
 pub mod narration;
 pub mod protocol;
 pub mod speech;
+pub mod startup;
 pub mod voice;
 
 pub use cerebras::{
@@ -31,3 +32,4 @@ pub use local::LocalPlanner;
 pub use narration::Narration;
 pub use protocol::{Action, Annotation, AnnotationKind, Mode, ModelReply, Target};
 pub use speech::{Decision, IncrementalDispatcher, SpeechEvent};
+pub use startup::{LoadStage, Startup};

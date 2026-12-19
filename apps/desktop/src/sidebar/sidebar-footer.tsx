@@ -60,7 +60,7 @@ function keepAwakeTitle({ active, issue }: KeepAwake): string {
   return active ? "Keep awake (on)" : "Keep awake (off)"
 }
 
-export type LiveToggle = { enabled: boolean; pending: boolean; error: string | null }
+export type LiveToggle = { enabled: boolean; pending: boolean; detail: string | null; error: string | null }
 
 function FooterDot({ error, data }: { error: boolean; data: string }) {
   return (
@@ -71,8 +71,9 @@ function FooterDot({ error, data }: { error: boolean; data: string }) {
   )
 }
 
-function liveTitle({ enabled, error }: LiveToggle): string {
+function liveTitle({ enabled, pending, detail, error }: LiveToggle): string {
   if (error) return `Live Control (${error})`
+  if (pending && detail) return `Live Control (${detail})`
   return enabled ? "Live Control (on)" : "Live Control (off)"
 }
 
