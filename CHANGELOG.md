@@ -2,6 +2,25 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## v2.10.1 (2026-12-18)
+
+### Features
+
+- **bots**: expose each agent's folder and group chats in a `<mango-organization>` note (resent only when changed) plus `folder_id`/`folder_name` in `bots` and `groups`; add `manage_bot`, `manage_folder` and `manage_group` tools (validated up front, applied immediately without an approval step, live events, no secrets returned, refused on restricted providers and other machines); add a per-agent `Orchestrate workers` switch (default on, SQLite column and dialog toggle) (#313)
+- **car**: opt-in Apple CarPlay (`IOS_CARPLAY=1`) and Android Auto (`ANDROID_AUTO=1`) support showing real Agents (`Needs you`, `Pinned`, `Recent`) and Channels (groups) up to 3 screens deep, reusing Voice Mode for Talk with expiring Approve/Hold actions; default builds stay unchanged (see `docs/car-mode.md`) (#312)
+- **live-control**: show real model loading stages before listening (#308)
+
+### Fixes
+
+- **bots**: always steer running turns immediately instead of queueing or spawning a read-only side ACP session; rapid steers merge in order, survive Stop and settings edits (only edit/rewind or delete drops them), and turns that end without output restore taken worker reports and carry unanswered owner text and attachments into the next prompt (#313)
+- **voice**: gate and coalesce agent replies (up to 8, 350 ms settle, 15 s cap) so they are delivered only when the model and owner are idle, send `Steer` for `Role::Bot`, remove `withdraw`/`Unqueue`/`Status.queued`, and speak in first person with `[Chat reply]` and `[Delivery failed]` (#310)
+- **live-control**: feed session history into the local planner (#309)
+
+### Changes
+
+- **live-control**: remove the Cerebras cloud engine and its settings/IPC/UI while keeping the local planner and legacy TOML config loading intact (#311)
+- **protocol**: Bots protocol 29 -> 30 (`BotSpec.orchestrate` and `PeerBot.folder` appended), so desktop, mobile and daemons update together; Voice protocol 1 unchanged; `@mango-ade/tools` stays 0.7.0
+
 ## v2.10.0 (2026-12-18)
 
 ### Features
