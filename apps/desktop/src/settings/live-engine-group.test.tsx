@@ -15,17 +15,10 @@ beforeEach(() => {
 })
 
 describe("Settings > Live Control > Engine", () => {
-  it("offers the local model first, with its status", () => {
-    const html = renderToStaticMarkup(<LiveEngineGroup save={vi.fn()} settings={SETTINGS} />)
+  it("offers the local model with its status", () => {
+    const html = renderToStaticMarkup(<LiveEngineGroup settings={SETTINGS} />)
     expect(html).toContain("data-live-engine")
-    expect(html).toContain("On this Mac")
-    expect(html).toContain("Cerebras")
     expect(html).toContain("Local model")
-  })
-
-  it("hides the local rows when Cerebras plans", () => {
-    const html = renderToStaticMarkup(<LiveEngineGroup save={vi.fn()} settings={{ ...SETTINGS, engine: "cerebras" }} />)
-    expect(html).not.toContain("Local model")
   })
 
   it("summarizes where the model is", () => {

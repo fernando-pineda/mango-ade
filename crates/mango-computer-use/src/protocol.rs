@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -229,132 +228,10 @@ pub struct ModelReply {
     pub look: bool,
 }
 
-#[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
-pub enum ReplyError {
-    #[error("the model reply is not JSON: {0}")]
-    NotJson(String),
-    #[error("the model reply has no actions")]
-    Empty,
-}
-
 pub const OCR_BASE: u32 = 9000;
 
 pub fn ocr_token(id: u32) -> Option<String> {
     id.checked_sub(OCR_BASE).map(|index| format!("@v{index}"))
-}
-
-fn element_id(value: &Value) -> Option<Value> {
-    let text = value.as_str()?.trim();
-    if let Some(index) = text.strip_prefix("@v") {
-        return index
-            .parse::<u32>()
-            .ok()
-            .map(|index| Value::from(OCR_BASE + index));
-    }
-    text.trim_start_matches(['#', 'e'])
-        .parse::<u32>()
-        .ok()
-        .map(Value::from)
-}
-
-pub fn parse_reply(raw: &str) -> Result<ModelReply, ReplyError> {
-    let body = strip_fences(raw);
-    let value: Value =
-        serde_json::from_str(body).map_err(|error| ReplyError::NotJson(error.to_string()))?;
-    let mut look = false;
-    let (say, items) = match value {
-        Value::Array(items) => (None, items),
-        Value::Object(mut object) => {
-            look = object
-                .remove("look")
-                .and_then(|value| value.as_bool())
-                .unwrap_or(false);
-            let say = object
-                .remove("say")
-                .or_else(|| object.remove("thought"))
-                .and_then(|value| value.as_str().map(str::to_owned));
-            match object.remove("actions") {
-                Some(Value::Array(items)) => (say, items),
-                Some(single @ Value::Object(_)) => (say, vec![single]),
-                _ if object.contains_key("type") => (say, vec![Value::Object(object)]),
-                _ => (say, Vec::new()),
-            }
-        }
-        _ => return Err(ReplyError::Empty),
-    };
-    let mut reply = ModelReply {
-        say,
-        look,
-        ..ModelReply::default()
-    };
-    for item in items {
-        match serde_json::from_value::<Action>(normalize(item)) {
-            Ok(action) => reply.actions.push(action),
-            Err(_) => reply.rejected += 1,
-        }
-    }
-    if reply.actions.is_empty() && reply.say.is_none() && !reply.look {
-        return Err(ReplyError::Empty);
-    }
-    Ok(reply)
-}
-
-fn strip_fences(raw: &str) -> &str {
-    let trimmed = raw.trim();
-    let Some(rest) = trimmed.strip_prefix("```") else {
-        return trimmed;
-    };
-    let rest = rest.trim_start_matches(|character: char| character.is_ascii_alphabetic());
-    rest.strip_suffix("```").unwrap_or(rest).trim()
-}
-
-fn normalize(mut item: Value) -> Value {
-    let Some(object) = item.as_object_mut() else {
-        return item;
-    };
-    if let Some(Value::String(kind)) = object.get("type") {
-        let kind = kind.to_ascii_lowercase().replace(['-', ' '], "_");
-        let kind = match kind.as_str() {
-            "double_click" => {
-                object.insert("count".into(), Value::from(2));
-                "click".to_owned()
-            }
-            "key" | "keypress" | "press" => "hotkey".to_owned(),
-            "open" | "launch" => "open_app".to_owned(),
-            "navigate" | "goto" => "open_url".to_owned(),
-            other => other.to_owned(),
-        };
-        object.insert("type".into(), Value::String(kind));
-    }
-    for key in ["point", "point_2d", "x"] {
-        if let Some(Value::Array(pair)) = object.get(key).cloned()
-            && let [x, y] = pair.as_slice()
-        {
-            object.insert("x".into(), x.clone());
-            object.insert("y".into(), y.clone());
-            if key != "x" {
-                object.remove(key);
-            }
-        }
-    }
-    if let Some(id) = object.get("element").and_then(element_id) {
-        object.insert("element".into(), id);
-    }
-    if let Some(Value::String(path)) = object.get("path").cloned() {
-        let split = path
-            .split(['>', '/'])
-            .map(|item| Value::String(item.trim().to_owned()))
-            .collect();
-        object.insert("path".into(), Value::Array(split));
-    }
-    if let Some(Value::String(keys)) = object.get("keys").cloned() {
-        let split = keys
-            .split('+')
-            .map(|key| Value::String(key.trim().to_owned()))
-            .collect();
-        object.insert("keys".into(), Value::Array(split));
-    }
-    item
 }
 
 #[cfg(test)]
@@ -362,88 +239,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_batched_macro_actions() {
-        let reply = parse_reply(
-            r#"{"say":"Opening mail","actions":[
-                {"type":"open_url","url":"https://mail.google.com"},
-                {"type":"click","element":7},
-                {"type":"type","text":"prioridades","method":"paste"},
-                {"type":"hotkey","keys":["cmd","enter"]},
-                {"type":"annotate","kind":"circle","x":500,"y":420,"label":"Inbox"},
-                {"type":"done","summary":"ok"}]}"#,
-        )
-        .unwrap();
-        assert_eq!(reply.say.as_deref(), Some("Opening mail"));
-        assert_eq!(reply.actions.len(), 6);
-        assert_eq!(
-            reply.actions[1],
-            Action::Click {
-                target: Target::element(7),
-                button: MouseButton::Left,
-                count: 1
-            }
-        );
-        let Action::Annotate(annotation) = &reply.actions[4] else {
-            panic!("annotation expected");
-        };
-        assert_eq!(annotation.kind, AnnotationKind::Circle);
-        assert_eq!(annotation.target, Target::at(500.0, 420.0));
-    }
-
-    #[test]
-    fn accepts_fences_arrays_aliases_and_coordinate_pairs() {
-        let reply = parse_reply(
-            "```json\n[{\"type\":\"double_click\",\"x\":[640,115]},{\"type\":\"key\",\"keys\":\"cmd+l\"},{\"type\":\"teleport\"}]\n```",
-        )
-        .unwrap();
-        assert_eq!(
-            reply.actions,
-            vec![
-                Action::Click {
-                    target: Target::at(640.0, 115.0),
-                    button: MouseButton::Left,
-                    count: 2
-                },
-                Action::Hotkey {
-                    keys: vec!["cmd".into(), "l".into()]
-                }
-            ]
-        );
-        assert_eq!(reply.rejected, 1);
-    }
-
-    #[test]
-    fn single_action_object_and_errors() {
-        let reply = parse_reply(r#"{"type":"open_app","name":"Mail"}"#).unwrap();
-        assert_eq!(
-            reply.actions,
-            vec![Action::OpenApp {
-                name: "Mail".into()
-            }]
-        );
-        assert!(matches!(parse_reply("nope"), Err(ReplyError::NotJson(_))));
-        assert_eq!(parse_reply(r#"{"actions":[]}"#), Err(ReplyError::Empty));
-    }
-
-    #[test]
-    fn ocr_and_string_element_references_resolve() {
-        let reply = parse_reply(
-            r##"[{"type":"click","element":"@v3"},{"type":"click","element":"12"},{"type":"menu","path":"File > New Window"},{"type":"annotate","kind":"scoreboard","x":10,"y":10,"label":"Score 3-1","text_color":"#fff","background":"#111"}]"##,
-        )
-        .unwrap();
-        assert_eq!(reply.actions[0].target_element(), Some(OCR_BASE + 3));
-        assert_eq!(reply.actions[1].target_element(), Some(12));
-        assert_eq!(
-            reply.actions[2],
-            Action::Menu {
-                path: vec!["File".into(), "New Window".into()]
-            }
-        );
-        let Action::Annotate(note) = &reply.actions[3] else {
-            panic!("annotation expected");
-        };
-        assert_eq!(note.kind, AnnotationKind::Scoreboard);
-        assert_eq!(note.background.as_deref(), Some("#111"));
+    fn ocr_references_become_tokens() {
         assert_eq!(ocr_token(OCR_BASE + 3).as_deref(), Some("@v3"));
         assert_eq!(ocr_token(4), None);
     }

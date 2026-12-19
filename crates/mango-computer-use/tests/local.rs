@@ -2,7 +2,6 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use mango_computer_use::cerebras::PlanRequest;
 use mango_computer_use::driver::{AxElement, AxSnapshot, ElementRef, ExecAction, OverlayCommand};
 use mango_computer_use::geometry::{CoordinateSpace, DisplayGeometry, Mapper, Point, Rect};
 use mango_computer_use::local::apps::{App, AppCatalog};
@@ -10,6 +9,7 @@ use mango_computer_use::local::model::{Generated, Lane, LocalModel, ModelError, 
 use mango_computer_use::local::notes::Notebook;
 use mango_computer_use::local::prompt::RULES;
 use mango_computer_use::mock::MockDriver;
+use mango_computer_use::planner::PlanRequest;
 use mango_computer_use::protocol::{AnnotationKind, MouseButton};
 use mango_computer_use::{
     EngineConfig, LiveCommand, LiveEngine, LiveEvent, LiveHandle, LiveState, LocalPlanner, Mode,

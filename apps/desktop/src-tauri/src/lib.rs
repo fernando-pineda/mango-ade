@@ -356,7 +356,6 @@ pub fn run() -> Result<(), tauri::Error> {
             live_control::live_control_permissions,
             live_control::live_control_request_permission,
             live_control::live_control_open_permission_settings,
-            live_control::live_control_test_cerebras,
             live_control::live_control_local_model,
             live_control::live_control_set_enabled,
             live_control::live_control_stop,

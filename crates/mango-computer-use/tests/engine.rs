@@ -3,13 +3,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use mango_computer_use::cerebras::{PlanOutcome, PlanRequest};
 use mango_computer_use::driver::{
     AxElement, AxSnapshot, DriverEvent, ElementRef, ExecAction, OverlayCommand,
 };
 use mango_computer_use::engine::EventSink;
 use mango_computer_use::geometry::{Point, Rect};
 use mango_computer_use::mock::MockDriver;
+use mango_computer_use::planner::{PlanOutcome, PlanRequest};
 use mango_computer_use::protocol::{
     Action, Annotation, AnnotationKind, MouseButton, Target, TypeMethod,
 };
@@ -601,7 +601,7 @@ async fn correction_aborts_the_request_and_remaining_batch_immediately() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn correction_aborts_an_in_flight_cerebras_request() {
+async fn correction_aborts_an_in_flight_planner_request() {
     let mut live = harness(vec![(5_000, vec![open_gmail()])]);
     live.speak("abre Gmail").await;
     live.state(LiveState::Thinking).await;
@@ -917,10 +917,7 @@ struct Unreachable(AtomicUsize);
 impl Planner for Unreachable {
     async fn plan(&self, _request: &PlanRequest) -> Result<PlanOutcome, PlannerError> {
         self.0.fetch_add(1, Ordering::SeqCst);
-        Err(PlannerError::Http {
-            status: 429,
-            body: "rate limited".into(),
-        })
+        Err(PlannerError::Local("rate limited".into()))
     }
 }
 

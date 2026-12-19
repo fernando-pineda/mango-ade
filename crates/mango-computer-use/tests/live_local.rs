@@ -1,12 +1,12 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use mango_computer_use::cerebras::PlanRequest;
 use mango_computer_use::driver::{AxElement, AxSnapshot};
 use mango_computer_use::geometry::{CoordinateSpace, DisplayGeometry, Mapper, Rect};
 use mango_computer_use::local::apps::{App, AppCatalog};
 use mango_computer_use::local::notes::Notebook;
 use mango_computer_use::local::server::{LlamaServer, ModelFiles};
+use mango_computer_use::planner::PlanRequest;
 use mango_computer_use::protocol::{Action, Target};
 use mango_computer_use::{LocalPlanner, Mode, Narration, Planner};
 

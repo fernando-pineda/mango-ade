@@ -16,10 +16,10 @@ pub mod thread;
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::cerebras::{PlanOutcome, PlanRequest, Planner, PlannerError};
 use crate::driver::AxSnapshot;
 use crate::engine::STEER_MARK;
 use crate::narration::Narration;
+use crate::planner::{PlanOutcome, PlanRequest, Planner, PlannerError};
 use crate::protocol::{Action, Mode};
 
 use apps::AppCatalog;

@@ -1,4 +1,4 @@
-import { RiBrainLine, RiCloseLine, RiCpuLine, RiFileList3Line, RiCursorLine, RiDeleteBinLine, RiDownloadLine, RiRefreshLine, RiDragMove2Line, RiFlashlightLine, RiKey2Line, RiKeyboardLine, RiMagicLine, RiMarkPenLine, RiMicLine, RiSpeedLine, RiTimerFlashLine, RiUserVoiceLine } from "@remixicon/react"
+import { RiCloseLine, RiFileList3Line, RiCursorLine, RiDeleteBinLine, RiDownloadLine, RiRefreshLine, RiDragMove2Line, RiKeyboardLine, RiMarkPenLine, RiMicLine, RiSpeedLine, RiUserVoiceLine } from "@remixicon/react"
 import { useEffect, useState } from "react"
 
 import { Chip } from "@/components/base/badges/chip"
@@ -15,8 +15,6 @@ import {
   microphones,
   openLiveLogs,
   saveLiveSettings,
-  testCerebras,
-  type LatencyProbe,
   type Microphone,
   type LiveSettings,
   type VoiceModelInfo,
@@ -32,8 +30,6 @@ import { SettingsGroup, SettingsRow } from "./settings-row"
 
 export const LIVE_CONTROL_LABEL = "Live Control"
 
-const MODELS = ["qwen-3.8-27b", "inkling-2-small", "gpt-oss-120b"] as const
-
 const VOICE_STATE: Record<VoiceModelStatus["state"], string> = {
   built_in: "Built in",
   not_downloaded: "Not downloaded",
@@ -44,12 +40,6 @@ const VOICE_STATE: Record<VoiceModelStatus["state"], string> = {
 
 function segmented<T extends string>(values: readonly T[], keys: Set<unknown>): T | undefined {
   return values.find((value) => keys.has(value))
-}
-
-export function probeSummary(probe: LatencyProbe): string {
-  if (!probe.ok) return probe.error ?? "The test failed."
-  const server = probe.serverMs === null ? "" : `${String(Math.round(probe.serverMs))} ms on Cerebras, `
-  return `${server}${String(Math.round(probe.wallMs))} ms round trip · ${probe.availableModels.join(", ")}`
 }
 
 function VoiceModelActions({ model, status, onDeleted }: { model: VoiceModelInfo; status: VoiceModelStatus | undefined; onDeleted: (settings: LiveSettings) => void }) {
@@ -228,8 +218,6 @@ export function LiveControlSection() {
 function LiveControlForm({ initial }: { initial: LiveSettings }) {
   const status = liveStore.use((view) => view.status)
   const [settings, setSettings] = useState<LiveSettings>(initial)
-  const [probe, setProbe] = useState<LatencyProbe | null>(null)
-  const [testing, setTesting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const save = (change: Partial<LiveSettings>) => {
     const next = { ...settings, ...change }
@@ -246,7 +234,7 @@ function LiveControlForm({ initial }: { initial: LiveSettings }) {
   return (
     <div className="max-w-2xl" data-settings="live-control">
       <SectionTitle
-        detail="Live Control sees your screen and acts on it while you talk. Frames stay in memory on this computer; with the local engine the screen is never sent anywhere."
+        detail="Live Control sees your screen and acts on it while you talk. Frames stay in memory on this computer and the screen is never sent anywhere."
         title={LIVE_CONTROL_LABEL}
       />
       {error ? (
@@ -254,93 +242,7 @@ function LiveControlForm({ initial }: { initial: LiveSettings }) {
           {error}
         </p>
       ) : null}
-      <LiveEngineGroup save={save} settings={settings} />
-      <SettingsGroup data-live-cerebras="" title="Cerebras">
-        <SettingsRow detail="Vault entry that holds the Cerebras API key. The key never leaves this computer except to Cerebras." icon={<RiKey2Line size={16} />} title="API key">
-          <Input
-            aria-label="Cerebras vault entry"
-            className="w-60"
-            size="small"
-            value={settings.vault_key}
-            onChange={(value) => {
-              setSettings({ ...settings, vault_key: value })
-            }}
-            onBlur={() => {
-              save({ vault_key: settings.vault_key.trim() })
-            }}
-          />
-        </SettingsRow>
-        <SettingsRow detail="qwen-3.8-27b runs with reasoning off for every step." icon={<RiCpuLine size={16} />} title="Model">
-          <Select
-            aria-label="Model"
-            size="sm"
-            value={settings.model}
-            onChange={(next) => {
-              if (typeof next === "string") save({ model: next })
-            }}
-          >
-            {MODELS.map((model) => (
-              <SelectItem key={model} id={model} textValue={model}>
-                {model}
-              </SelectItem>
-            ))}
-          </Select>
-        </SettingsRow>
-        <SettingsRow detail="How much the model thinks before each step. Higher plans better and answers slower." icon={<RiBrainLine size={16} />} title="Reasoning">
-          <SegmentedControl
-            aria-label="Reasoning"
-            selectedKeys={[settings.reasoning]}
-            onSelectionChange={(keys) => {
-              const next = segmented(["none", "low", "medium", "high"] as const, keys)
-              if (next) save({ reasoning: next })
-            }}
-          >
-            <SegmentedControlItem id="none">Off</SegmentedControlItem>
-            <SegmentedControlItem id="low">Low</SegmentedControlItem>
-            <SegmentedControlItem id="medium">Medium</SegmentedControlItem>
-            <SegmentedControlItem id="high">Max</SegmentedControlItem>
-          </SegmentedControl>
-        </SettingsRow>
-        <SettingsRow
-          detail={`When the screen stops changing or a step fails, one planning step uses ${settings.escalation_model}.`}
-          icon={<RiMagicLine size={16} />}
-          title="Escalate when stuck"
-        >
-          <Switch
-            aria-label="Escalate when stuck"
-            isSelected={settings.escalate_on_stall}
-            size="sm"
-            onChange={(on) => {
-              save({ escalate_on_stall: on })
-            }}
-          />
-        </SettingsRow>
-        <SettingsRow
-          detail={probe ? <span data-live-probe={probe.ok ? "ok" : "failed"}>{probeSummary(probe)}</span> : "Runs a real request with your key and shows the measured time."}
-          icon={<RiTimerFlashLine size={16} />}
-          title="Latency"
-        >
-          <Button
-            leadingIcon={RiFlashlightLine}
-            size="small"
-            variant="secondary"
-            disabled={testing}
-            onClick={() => {
-              setTesting(true)
-              testCerebras()
-                .then(setProbe)
-                .catch((failure: unknown) => {
-                  setError(String(failure))
-                })
-                .finally(() => {
-                  setTesting(false)
-                })
-            }}
-          >
-            {testing ? "Testing…" : "Test Cerebras latency"}
-          </Button>
-        </SettingsRow>
-      </SettingsGroup>
+      <LiveEngineGroup settings={settings} />
       <SettingsGroup data-live-behavior="" title="Behavior">
         <SettingsRow detail="How fast the cursor glides and how long it waits between actions." icon={<RiSpeedLine size={16} />} title="Action speed">
           <SegmentedControl
