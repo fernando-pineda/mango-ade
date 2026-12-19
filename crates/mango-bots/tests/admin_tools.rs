@@ -142,25 +142,31 @@ async fn manage_bot_applies_agent_and_memory_changes_at_once_without_asking() {
         &daemon,
         ada,
         "manage_bot",
-        json!({ "action": "create", "name": "Bob", "provider": "fake", "soul": "calm", "orchestrate": false }),
+        json!({ "action": "create", "name": "Bob", "provider": "fake", "soul": "calm", "orchestrate": false, "notifications": false }),
     )
     .await
     .unwrap();
     organization_changed(&mut events).await;
     let bob = BotId(id(&created["created"]));
     assert_eq!(created["created"]["orchestrate"], false);
+    assert_eq!(created["created"]["notifications"], false);
     assert_eq!(created["created"]["folder_id"], Value::Null);
     let (stored, folder) = bot(&daemon, bob).await;
     assert_eq!(
-        (stored.spec.soul.as_str(), stored.spec.orchestrate, folder),
-        ("calm", false, None)
+        (
+            stored.spec.soul.as_str(),
+            stored.spec.orchestrate,
+            stored.spec.notifications,
+            folder
+        ),
+        ("calm", false, false, None)
     );
 
     let updated = call(
         &daemon,
         ada,
         "manage_bot",
-        json!({ "action": "update", "soul": "curious", "model": "m2", "orchestrate": false }),
+        json!({ "action": "update", "soul": "curious", "model": "m2", "orchestrate": false, "notifications": false }),
     )
     .await
     .unwrap();
@@ -170,9 +176,10 @@ async fn manage_bot_applies_agent_and_memory_changes_at_once_without_asking() {
         (
             me.spec.soul.as_str(),
             me.spec.model.as_deref(),
-            me.spec.orchestrate
+            me.spec.orchestrate,
+            me.spec.notifications
         ),
-        ("curious", Some("m2"), false)
+        ("curious", Some("m2"), false, false)
     );
 
     let folder = call(

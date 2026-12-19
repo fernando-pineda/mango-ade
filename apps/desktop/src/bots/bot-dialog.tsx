@@ -27,6 +27,7 @@ export type BotFormFields = {
   workspace: string
   extraArgs: string
   orchestrate: boolean
+  notifications: boolean
 }
 
 export function botSpecFromForm(editing: Bot | null, fields: BotFormFields): BotSpec {
@@ -42,6 +43,7 @@ export function botSpecFromForm(editing: Bot | null, fields: BotFormFields): Bot
     workspace: fields.workspace === "" ? null : fields.workspace,
     extra_args: fields.extraArgs.trim(),
     orchestrate: fields.orchestrate,
+    notifications: fields.notifications,
   }
 }
 
@@ -55,7 +57,8 @@ export function specChanged(saved: BotSpec, next: BotSpec): boolean {
     saved.soul !== next.soul ||
     (saved.workspace ?? null) !== next.workspace ||
     saved.extra_args !== next.extra_args ||
-    (saved.orchestrate ?? true) !== next.orchestrate
+    (saved.orchestrate ?? true) !== next.orchestrate ||
+    (saved.notifications ?? true) !== next.notifications
   )
 }
 
@@ -137,6 +140,7 @@ export function BotForm({
   const [workspace, setWorkspace] = useState(editing?.spec.workspace ?? "")
   const [extraArgs, setExtraArgs] = useState(editing?.spec.extra_args ?? "")
   const [orchestrate, setOrchestrate] = useState(editing?.spec.orchestrate ?? true)
+  const [notifications, setNotifications] = useState(editing?.spec.notifications ?? true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const close = useModalClose()
@@ -145,7 +149,7 @@ export function BotForm({
   const home = usePlaceHome(place)
   const chosen = providers.find((candidate) => candidate.id === provider)
   const listed = providers.filter((candidate) => candidate.status.state === "ready" || candidate.id === editing?.spec.provider)
-  const spec = botSpecFromForm(editing, { name, shape, color, eyes, provider, soul, workspace, extraArgs, orchestrate })
+  const spec = botSpecFromForm(editing, { name, shape, color, eyes, provider, soul, workspace, extraArgs, orchestrate, notifications })
   const changed = editing === null || specChanged(editing.spec, spec)
   const ready = name.trim() !== "" && chosen?.status.state === "ready" && changed && !busy
 
@@ -237,6 +241,14 @@ export function BotForm({
               </Switch>
               <FieldHint>
                 {orchestrate ? "The agent hands coding and implementation work to worker sessions it launches." : "The agent does every task directly itself, without launching workers."}
+              </FieldHint>
+            </div>
+            <div className="flex flex-col gap-1.5" data-bot-field="notifications">
+              <Switch isSelected={notifications} name="notifications" size="sm" onChange={setNotifications}>
+                <span className="text-body-medium text-text-primary">Notifications</span>
+              </Switch>
+              <FieldHint>
+                {notifications ? "You get a desktop and push alert when the agent finishes a reply to you." : "No desktop or push alerts from this agent."}
               </FieldHint>
             </div>
             <Textarea label="Soul" name="soul" placeholder="Cheerful, curious, never wordy." rows={2} value={soul} onChange={setSoul} />

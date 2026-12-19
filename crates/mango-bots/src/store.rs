@@ -30,7 +30,8 @@ CREATE TABLE IF NOT EXISTS bots (
     workspace TEXT,
     extra_args TEXT NOT NULL DEFAULT '',
     eyes TEXT,
-    orchestrate INTEGER NOT NULL DEFAULT 1
+    orchestrate INTEGER NOT NULL DEFAULT 1,
+    notifications INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY,
@@ -166,7 +167,7 @@ const GENERATIVE_UI_KEY: &str = "composable_ui_enabled";
 const MANGO_VERSION_KEY: &str = "mango_version";
 const MANGO_INSTRUCTIONS_KEY: &str = "mango_instructions_digest";
 
-const BOT_COLUMNS: &str = "id, name, shape, color, provider, effort, soul, instructions, workspace, extra_args, acp_model, eyes, orchestrate";
+const BOT_COLUMNS: &str = "id, name, shape, color, provider, effort, soul, instructions, workspace, extra_args, acp_model, eyes, orchestrate, notifications";
 const TASK_COLUMNS: &str =
     "id, bot, name, prompt, schedule, enabled, anchor_ms, last_run_ms, last_status, last_output";
 const CUSTOM_COMPONENT_COLUMNS: &str = "slug, name, description, props, template, sample_data, enabled, created_by, created_at_ms, updated_at_ms";
@@ -212,8 +213,8 @@ impl Store {
         let connection = self.connection();
         connection
             .execute(
-                "INSERT INTO bots (name, shape, color, provider, effort, soul, instructions, workspace, extra_args, acp_model, eyes, orchestrate)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                "INSERT INTO bots (name, shape, color, provider, effort, soul, instructions, workspace, extra_args, acp_model, eyes, orchestrate, notifications)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![
                     spec.name,
                     spec.avatar.shape,
@@ -226,7 +227,8 @@ impl Store {
                     spec.extra_args,
                     spec.model,
                     spec.avatar.eyes,
-                    spec.orchestrate
+                    spec.orchestrate,
+                    spec.notifications
                 ],
             )
             .map_err(storage)?;
@@ -240,7 +242,7 @@ impl Store {
             .execute(
                 "UPDATE bots SET name = ?2, shape = ?3, color = ?4, provider = ?5,
                  effort = ?6, soul = ?7, instructions = ?8,
-                 workspace = ?9, extra_args = ?10, acp_model = ?11, eyes = ?12, orchestrate = ?13 WHERE id = ?1",
+                 workspace = ?9, extra_args = ?10, acp_model = ?11, eyes = ?12, orchestrate = ?13, notifications = ?14 WHERE id = ?1",
                 params![
                     id.0,
                     spec.name,
@@ -254,7 +256,8 @@ impl Store {
                     spec.extra_args,
                     spec.model,
                     spec.avatar.eyes,
-                    spec.orchestrate
+                    spec.orchestrate,
+                    spec.notifications
                 ],
             )
             .map_err(storage)?;
@@ -1536,6 +1539,12 @@ fn migrate(connection: &Connection) -> rusqlite::Result<()> {
     add_column_if_missing(
         connection,
         "bots",
+        "notifications",
+        "INTEGER NOT NULL DEFAULT 1",
+    )?;
+    add_column_if_missing(
+        connection,
+        "bots",
         "folder",
         "INTEGER REFERENCES bot_folders (id) ON DELETE SET NULL",
     )?;
@@ -1914,6 +1923,7 @@ fn bot(row: &Row<'_>) -> rusqlite::Result<Bot> {
             workspace: row.get(8)?,
             extra_args: row.get(9)?,
             orchestrate: row.get(12)?,
+            notifications: row.get(13)?,
         },
     })
 }
@@ -2275,6 +2285,7 @@ mod tests {
             workspace: None,
             extra_args: String::new(),
             orchestrate: true,
+            notifications: true,
         }
     }
 
@@ -2480,6 +2491,36 @@ mod tests {
         solo.orchestrate = true;
         store.update(created.id, solo).unwrap();
         assert!(store.bot(created.id).unwrap().spec.orchestrate);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_database_without_notifications_migrates_to_on_and_the_switch_persists() {
+        let dir = std::env::temp_dir().join(format!(
+            "mango-bots-store-notifications-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bots.sqlite3");
+        let legacy = {
+            let store = Store::open(&path).unwrap();
+            let id = store.create(spec("Legacy")).unwrap().id;
+            store
+                .connection()
+                .execute_batch("ALTER TABLE bots DROP COLUMN notifications;")
+                .unwrap();
+            id
+        };
+        let store = Store::open(&path).unwrap();
+        assert!(store.bot(legacy).unwrap().spec.notifications);
+        let mut quiet = spec("Quiet");
+        quiet.notifications = false;
+        let created = store.create(quiet.clone()).unwrap();
+        assert!(!store.bot(created.id).unwrap().spec.notifications);
+        quiet.notifications = true;
+        store.update(created.id, quiet).unwrap();
+        assert!(store.bot(created.id).unwrap().spec.notifications);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

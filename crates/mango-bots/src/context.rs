@@ -468,6 +468,7 @@ pub(crate) fn instructions_digest() -> String {
             workspace: None,
             extra_args: String::new(),
             orchestrate: true,
+            notifications: true,
         },
     };
     let solo = Bot {
@@ -1485,6 +1486,7 @@ mod tests {
             workspace: None,
             extra_args: String::new(),
             orchestrate: true,
+            notifications: true,
         };
         let shown = chosen(options.clone(), &spec("a", "low"));
         assert_eq!(shown.model.as_deref(), Some("a"));
@@ -1710,6 +1712,7 @@ mod tests {
                 workspace: None,
                 extra_args: String::new(),
                 orchestrate: true,
+                notifications: true,
             },
         }
     }

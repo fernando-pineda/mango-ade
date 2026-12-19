@@ -3112,7 +3112,12 @@ impl<H: Host> Shared<H> {
                 discarded,
                 stopped_by_owner,
                 reply_snippet,
-            ) {
+            )
+            .filter(|_| {
+                self.store
+                    .bot(bot.id)
+                    .is_ok_and(|record| record.spec.notifications)
+            }) {
                 self.publish(BotEvent::Notified {
                     bot: bot.id,
                     kind: kind.clone(),
@@ -7133,6 +7138,7 @@ mod tests {
             workspace: Some("  ".to_owned()),
             extra_args: String::new(),
             orchestrate: true,
+            notifications: true,
         };
         prepare_spec(&mut spec).unwrap();
         assert_eq!(spec.workspace, None);

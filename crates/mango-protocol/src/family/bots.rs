@@ -10,7 +10,7 @@ pub enum Bots {}
 
 impl Family for Bots {
     const ID: FamilyId = FamilyId::BOTS;
-    const VERSION: u16 = 30;
+    const VERSION: u16 = 31;
     type Request = BotsRequest;
     type Response = BotsResponse;
     type Event = BotEvent;
@@ -42,9 +42,15 @@ pub struct BotSpec {
     pub extra_args: String,
     #[serde(default = "orchestrates_by_default")]
     pub orchestrate: bool,
+    #[serde(default = "notifies_by_default")]
+    pub notifications: bool,
 }
 
 fn orchestrates_by_default() -> bool {
+    true
+}
+
+fn notifies_by_default() -> bool {
     true
 }
 
@@ -1567,6 +1573,7 @@ mod tests {
                 workspace: None,
                 extra_args: String::new(),
                 orchestrate: true,
+                notifications: true,
             };
             let decoded: BotSpec =
                 postcard::from_bytes(&postcard::to_stdvec(&spec).unwrap()).unwrap();
@@ -1793,6 +1800,7 @@ mod tests {
             workspace: Some("/home/alice/repo".to_owned()),
             extra_args: "--model glm-5 --settings '{\"a\":1}'".to_owned(),
             orchestrate: true,
+            notifications: true,
         };
         let create = BotsRequest::Create(spec.clone());
         let encoded = postcard::to_stdvec(&create).unwrap();
@@ -2256,7 +2264,7 @@ mod tests {
             postcard::from_bytes::<UiComponent>(&encoded).unwrap(),
             widget
         );
-        assert_eq!(Bots::VERSION, 30);
+        assert_eq!(Bots::VERSION, 31);
     }
 
     #[test]
@@ -2316,7 +2324,7 @@ mod tests {
         let part = Part::Ui(options);
         let encoded = postcard::to_stdvec(&part).unwrap();
         assert_eq!(postcard::from_bytes::<Part>(&encoded).unwrap(), part);
-        assert_eq!(Bots::VERSION, 30);
+        assert_eq!(Bots::VERSION, 31);
     }
 
     #[test]
@@ -2702,7 +2710,7 @@ mod tests {
     }
 
     #[test]
-    fn orchestrate_and_peer_folders_round_trip() {
+    fn orchestrate_notifications_and_peer_folders_round_trip() {
         let spec = BotSpec {
             name: "Pip".to_owned(),
             avatar: Avatar {
@@ -2718,6 +2726,7 @@ mod tests {
             workspace: None,
             extra_args: String::new(),
             orchestrate: false,
+            notifications: false,
         };
         let decoded: BotSpec = postcard::from_bytes(&postcard::to_stdvec(&spec).unwrap()).unwrap();
         assert_eq!(decoded, spec);
@@ -2736,6 +2745,6 @@ mod tests {
         };
         let decoded: PeerBot = postcard::from_bytes(&postcard::to_stdvec(&peer).unwrap()).unwrap();
         assert_eq!(decoded, peer);
-        assert_eq!(Bots::VERSION, 30);
+        assert_eq!(Bots::VERSION, 31);
     }
 }
