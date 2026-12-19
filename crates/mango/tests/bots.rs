@@ -467,6 +467,7 @@ fn spec_with_effort(effort: Option<&str>) -> BotSpec {
         workspace: None,
         extra_args: String::new(),
         orchestrate: true,
+        notifications: true,
     }
 }
 
@@ -4579,6 +4580,7 @@ async fn a_group_session_sends_the_system_prompt_only_in_session_new() {
             workspace: None,
             extra_args: String::new(),
             orchestrate: true,
+            notifications: true,
         }))
         .await
     else {
@@ -4680,6 +4682,7 @@ async fn the_daemon_base_prompt_and_hidden_reminder_inject_and_custom_instructio
         workspace: None,
         extra_args: String::new(),
         orchestrate: true,
+        notifications: true,
     };
     let BotsResponse::Bot(created) = host
         .request(BotsRequest::Create(default_spec.clone()))
@@ -4823,6 +4826,7 @@ async fn the_daemon_base_prompt_and_hidden_reminder_inject_and_custom_instructio
             workspace: None,
             extra_args: String::new(),
             orchestrate: true,
+            notifications: true,
         }))
         .await
     else {
@@ -4993,6 +4997,7 @@ async fn create_in(host: &Host, workspace: &Path) -> BotId {
             workspace: Some(workspace.to_string_lossy().into_owned()),
             extra_args: String::new(),
             orchestrate: true,
+            notifications: true,
             ..spec()
         }))
         .await;
@@ -5087,6 +5092,7 @@ async fn a_bot_refuses_a_project_folder_that_is_not_a_directory() {
             workspace: Some(missing.to_string_lossy().into_owned()),
             extra_args: String::new(),
             orchestrate: true,
+            notifications: true,
             ..spec()
         }))
         .await;

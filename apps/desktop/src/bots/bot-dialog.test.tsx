@@ -49,6 +49,7 @@ const FIELDS: BotFormFields = {
   workspace: "",
   extraArgs: "",
   orchestrate: true,
+  notifications: true,
 }
 
 function textarea(html: string, name: string) {
@@ -75,8 +76,9 @@ describe("BotForm", () => {
     }
     expect(html).not.toContain("data-bot-field=\"trust_worker_dirs\"")
     expect(html).not.toContain("data-bot-field=\"answer_prompts")
-    expect(html.match(/role="switch"/g)).toHaveLength(1)
+    expect(html.match(/role="switch"/g)).toHaveLength(2)
     expect(html).toContain('data-bot-field="orchestrate"')
+    expect(html).toContain('data-bot-field="notifications"')
   })
 
   it("offers the nine BoardUI silhouettes, palette colors and a custom color picker, nothing the daemon does not store", () => {
@@ -186,6 +188,7 @@ describe("botSpecFromForm", () => {
       workspace: null,
       extra_args: '--model glm-5 --append "two words"',
       orchestrate: true,
+      notifications: true,
     })
   })
 
@@ -222,20 +225,37 @@ describe("orchestrate", () => {
     expect(solo).toContain("does every task directly itself")
     expect(botSpecFromForm(null, { ...FIELDS, orchestrate: false }).orchestrate).toBe(false)
     const legacy = { ...bot({ workspace: null }).spec, orchestrate: undefined }
-    const fields = { name: legacy.name, shape: legacy.avatar.shape, color: legacy.avatar.color, eyes: "neutral", provider: legacy.provider, soul: legacy.soul, workspace: "", extraArgs: "", orchestrate: true }
+    const fields = { name: legacy.name, shape: legacy.avatar.shape, color: legacy.avatar.color, eyes: "neutral", provider: legacy.provider, soul: legacy.soul, workspace: "", extraArgs: "", orchestrate: true, notifications: true }
     expect(specChanged(legacy, botSpecFromForm(bot({ workspace: null }), fields))).toBe(false)
     expect(specChanged(legacy, botSpecFromForm(bot({ workspace: null }), { ...fields, orchestrate: false }))).toBe(true)
+  })
+})
+
+describe("notifications", () => {
+  it("shows the Notifications switch, on for new and legacy agents and off when the agent is silenced", () => {
+    const fresh = render(null)
+    expect(fresh).toContain("Notifications")
+    expect(fresh).toContain("desktop and push alert")
+    expect(input(fresh, "notifications")).toContain("checked")
+    const silenced = render(bot({ notifications: false }))
+    expect(input(silenced, "notifications")).not.toContain("checked")
+    expect(silenced).toContain("No desktop or push alerts")
+    expect(botSpecFromForm(null, { ...FIELDS, notifications: false }).notifications).toBe(false)
+    const legacy = { ...bot({ workspace: null }).spec, notifications: undefined }
+    const fields = { ...FIELDS, name: legacy.name, shape: legacy.avatar.shape, color: legacy.avatar.color, eyes: "neutral", provider: legacy.provider, soul: legacy.soul }
+    expect(specChanged(legacy, botSpecFromForm(bot({ workspace: null }), fields))).toBe(false)
+    expect(specChanged(legacy, botSpecFromForm(bot({ workspace: null }), { ...fields, notifications: false }))).toBe(true)
   })
 })
 
 describe("specChanged", () => {
   it("ignores an untouched form and notices each edited field", () => {
     const saved = bot({ workspace: null }).spec
-    const fields = { name: saved.name, shape: saved.avatar.shape, color: saved.avatar.color, eyes: "neutral", provider: saved.provider, soul: saved.soul, workspace: "", extraArgs: "", orchestrate: true }
+    const fields = { name: saved.name, shape: saved.avatar.shape, color: saved.avatar.color, eyes: "neutral", provider: saved.provider, soul: saved.soul, workspace: "", extraArgs: "", orchestrate: true, notifications: true }
     expect(specChanged(saved, botSpecFromForm(bot({ workspace: null }), fields))).toBe(false)
     expect(specChanged({ ...saved, workspace: undefined }, botSpecFromForm(bot(), fields))).toBe(false)
     expect(specChanged({ ...saved, avatar: { ...saved.avatar, eyes: null } }, botSpecFromForm(bot(), fields))).toBe(false)
-    for (const edit of [{ name: "Other" }, { shape: "heart" }, { color: "#2f7d6b" }, { eyes: "happy" }, { provider: "other" }, { soul: "Loud." }, { workspace: "/srv" }, { extraArgs: "--x" }, { orchestrate: false }]) {
+    for (const edit of [{ name: "Other" }, { shape: "heart" }, { color: "#2f7d6b" }, { eyes: "happy" }, { provider: "other" }, { soul: "Loud." }, { workspace: "/srv" }, { extraArgs: "--x" }, { orchestrate: false }, { notifications: false }]) {
       expect(specChanged(saved, botSpecFromForm(bot(), { ...fields, ...edit }))).toBe(true)
     }
   })

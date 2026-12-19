@@ -49,6 +49,7 @@ fn spec(provider: &str, extra_args: &str) -> BotSpec {
         provider: provider.to_owned(),
         extra_args: extra_args.to_owned(),
         orchestrate: true,
+        notifications: true,
         ..bot_spec("Args")
     }
 }

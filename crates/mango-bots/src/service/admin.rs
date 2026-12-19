@@ -37,6 +37,7 @@ struct BotInput {
     workspace: Option<String>,
     extra_args: Option<String>,
     orchestrate: Option<bool>,
+    notifications: Option<bool>,
     avatar: Option<AvatarInput>,
     folder: Option<Value>,
     text: Option<String>,
@@ -199,6 +200,7 @@ impl<H: Host> Shared<H> {
             "effort": bot.spec.effort,
             "workspace": bot.spec.workspace,
             "orchestrate": bot.spec.orchestrate,
+            "notifications": bot.spec.notifications,
             "folder_id": folder_id,
             "folder_name": folder_name,
         }))
@@ -292,6 +294,7 @@ impl<H: Host> Shared<H> {
                     workspace: input.workspace,
                     extra_args: input.extra_args.unwrap_or_default(),
                     orchestrate: input.orchestrate.unwrap_or(true),
+                    notifications: input.notifications.unwrap_or(true),
                 })?;
                 let created = self.store.create(spec).map_err(|error| describe(&error))?;
                 if let Some(folder) = folder {
@@ -331,6 +334,9 @@ impl<H: Host> Shared<H> {
                 }
                 if let Some(orchestrate) = input.orchestrate {
                     spec.orchestrate = orchestrate;
+                }
+                if let Some(notifications) = input.notifications {
+                    spec.notifications = notifications;
                 }
                 if let Some(avatar) = input.avatar {
                     spec.avatar = Avatar {

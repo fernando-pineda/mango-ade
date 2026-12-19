@@ -240,6 +240,7 @@ impl TestNode {
                 workspace: None,
                 extra_args: String::new(),
                 orchestrate: true,
+                notifications: true,
             }))
             .await
         else {

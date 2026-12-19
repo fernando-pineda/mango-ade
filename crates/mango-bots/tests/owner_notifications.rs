@@ -11,10 +11,12 @@ use mango_bots::{
 };
 use mango_client::{Client, Events};
 use mango_protocol::bots::{
-    BotEvent, BotId, BotNotificationKind, Bots, BotsRequest, BotsResponse, Part, Role,
+    Action, BotEvent, BotId, BotNotificationKind, BotSpec, Bots, BotsRequest, BotsResponse,
+    Outcome, Part, Role,
 };
 use mango_protocol::session::SessionId;
-use support::{Daemon, FakeAgent, FakeHost};
+use serde_json::json;
+use support::{Daemon, FakeAgent, FakeHost, bot_spec};
 
 fn scratch(label: &str) -> PathBuf {
     let dir =
@@ -28,9 +30,10 @@ fn scratch(label: &str) -> PathBuf {
     dir
 }
 
-async fn open(dir: &Path) -> Daemon {
+async fn open(dir: &Path) -> (Daemon, FakeHost) {
     let socket = dir.join("mango.sock");
     let agent = FakeAgent::install(dir);
+    let host = FakeHost::new("local");
     let bots = BotsService::open(
         BotsConfig {
             state_dir: dir.join("bots"),
@@ -43,10 +46,10 @@ async fn open(dir: &Path) -> Daemon {
             turn_idle_timeout: DEFAULT_TURN_IDLE_TIMEOUT,
             max_workers: DEFAULT_MAX_WORKERS,
         },
-        FakeHost::new("local"),
+        host.clone(),
     )
     .unwrap();
-    Daemon::start(socket, None, bots, agent).await
+    (Daemon::start(socket, None, bots, agent).await, host)
 }
 
 async fn watch(client: &mut Client) -> Events<'_, Bots> {
@@ -127,7 +130,7 @@ async fn worker_of(daemon: &Daemon, bot: BotId) -> SessionId {
 #[tokio::test]
 async fn peer_agent_messages_never_notify_the_owner() {
     let dir = scratch("peer");
-    let daemon = open(&dir).await;
+    let (daemon, host) = open(&dir).await;
     let receiver = daemon.create_bot("Receiver").await;
     let sender = daemon.create_bot("Sender").await;
     let mut client = Client::connect_unix(&daemon.socket).await.unwrap();
@@ -148,6 +151,7 @@ async fn peer_agent_messages_never_notify_the_owner() {
     let seen = until_replied(&mut events, receiver).await;
     assert!(replied(&daemon, receiver).await);
     assert_eq!(notifications(&seen), Vec::new());
+    assert_eq!(host.notified(), Vec::new());
 
     daemon.stop().await;
     let _ = std::fs::remove_dir_all(&dir);
@@ -156,7 +160,7 @@ async fn peer_agent_messages_never_notify_the_owner() {
 #[tokio::test]
 async fn worker_reports_notify_the_owner_with_the_agent_reply() {
     let dir = scratch("worker");
-    let daemon = open(&dir).await;
+    let (daemon, host) = open(&dir).await;
     let bot = daemon.create_bot("Lead").await;
     let session = worker_of(&daemon, bot).await;
     let mut client = Client::connect_unix(&daemon.socket).await.unwrap();
@@ -179,6 +183,7 @@ async fn worker_reports_notify_the_owner_with_the_agent_reply() {
         matches!(&sent[0].1, BotNotificationKind::Finished { snippet: Some(text) } if text.starts_with("ok: ")),
         "{sent:?}"
     );
+    assert_eq!(host.notified().len(), 1);
 
     daemon.stop().await;
     let _ = std::fs::remove_dir_all(&dir);
@@ -187,7 +192,7 @@ async fn worker_reports_notify_the_owner_with_the_agent_reply() {
 #[tokio::test]
 async fn owner_messages_still_notify_the_owner() {
     let dir = scratch("owner");
-    let daemon = open(&dir).await;
+    let (daemon, host) = open(&dir).await;
     let bot = daemon.create_bot("Lead").await;
     let mut client = Client::connect_unix(&daemon.socket).await.unwrap();
     let mut events = watch(&mut client).await;
@@ -216,6 +221,91 @@ async fn owner_messages_still_notify_the_owner() {
             }
         )]
     );
+    assert_eq!(host.notified().len(), 1);
+
+    daemon.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn silenced(name: &str) -> BotSpec {
+    BotSpec {
+        notifications: false,
+        ..bot_spec(name)
+    }
+}
+
+async fn send(daemon: &Daemon, bot: BotId, text: &str) -> Client {
+    let mut sender = Client::connect_unix(&daemon.socket).await.unwrap();
+    let (accepted, _stream) = sender
+        .request_stream::<Bots>(BotsRequest::Send {
+            bot,
+            text: text.to_owned(),
+            images: Vec::new(),
+            videos: Vec::new(),
+            files: Vec::new(),
+            reply_to: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(accepted, BotsResponse::Accepted);
+    sender
+}
+
+#[tokio::test]
+async fn an_agent_with_notifications_off_never_notifies_or_pushes() {
+    let dir = scratch("silenced");
+    let (daemon, host) = open(&dir).await;
+    let BotsResponse::Bot(created) = daemon.request(BotsRequest::Create(silenced("Quiet"))).await
+    else {
+        panic!("expected Bot");
+    };
+    let bot = created.id;
+    let mut client = Client::connect_unix(&daemon.socket).await.unwrap();
+    let mut events = watch(&mut client).await;
+
+    let _sender = send(&daemon, bot, "ship it").await;
+    let seen = until_replied(&mut events, bot).await;
+
+    assert!(replied(&daemon, bot).await);
+    assert_eq!(notifications(&seen), Vec::new());
+    assert_eq!(host.notified(), Vec::new());
+
+    daemon.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn turning_notifications_off_while_a_turn_runs_silences_that_turn() {
+    let dir = scratch("midturn");
+    let (daemon, host) = open(&dir).await;
+    let BotsResponse::Bot(created) = daemon
+        .request(BotsRequest::Create(BotSpec {
+            provider: "flagged".to_owned(),
+            ..bot_spec("Lead")
+        }))
+        .await
+    else {
+        panic!("expected Bot");
+    };
+    let bot = created.id;
+    let mut client = Client::connect_unix(&daemon.socket).await.unwrap();
+    let mut events = watch(&mut client).await;
+
+    let outcome = daemon
+        .act(
+            bot,
+            Action::ToolCall {
+                name: "manage_bot".to_owned(),
+                input: json!({ "action": "update", "notifications": false }).to_string(),
+            },
+        )
+        .await;
+    assert!(matches!(outcome, Outcome::Text(_)), "{outcome:?}");
+    let seen = until_replied(&mut events, bot).await;
+
+    assert!(replied(&daemon, bot).await);
+    assert_eq!(notifications(&seen), Vec::new());
+    assert_eq!(host.notified(), Vec::new());
 
     daemon.stop().await;
     let _ = std::fs::remove_dir_all(&dir);

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use mango_bots::{BotsService, Host, NewWorker, PeerSender};
+use mango_bots::{BotNotification, BotsService, Host, NewWorker, PeerSender};
 use mango_client::Client;
 use mango_daemon::{DaemonConfig, Services, serve_until};
 use mango_protocol::bots::{
@@ -57,6 +57,7 @@ struct Terminals {
     sessions: Vec<OwnedSession>,
     created: Vec<(BotId, NewWorker)>,
     pasted: Vec<(SessionId, String)>,
+    notified: Vec<BotNotification>,
     prompt_errors: VecDeque<String>,
     secrets: HashMap<String, String>,
     peers: Vec<QuicPeer>,
@@ -104,6 +105,10 @@ impl FakeHost {
         self.terminals.lock().unwrap().created.clone()
     }
 
+    pub fn notified(&self) -> Vec<BotNotification> {
+        self.terminals.lock().unwrap().notified.clone()
+    }
+
     pub fn pasted(&self) -> Vec<(SessionId, String)> {
         self.terminals.lock().unwrap().pasted.clone()
     }
@@ -127,6 +132,10 @@ impl FakeHost {
 impl Host for FakeHost {
     async fn agents(&self) -> Result<Vec<OwnedSession>, String> {
         Ok(self.terminals.lock().unwrap().sessions.clone())
+    }
+
+    fn notify_bot(&self, notification: BotNotification) {
+        self.terminals.lock().unwrap().notified.push(notification);
     }
 
     async fn create_agent(&self, bot: BotId, worker: NewWorker) -> Result<SessionInfo, String> {
@@ -308,6 +317,7 @@ pub fn bot_spec(name: &str) -> BotSpec {
         workspace: None,
         extra_args: String::new(),
         orchestrate: true,
+        notifications: true,
     }
 }
 

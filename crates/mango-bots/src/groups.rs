@@ -436,6 +436,7 @@ mod tests {
                 workspace: None,
                 extra_args: String::new(),
                 orchestrate: true,
+                notifications: true,
             },
         };
         let message = |role: Role, text: &str| ChatMessage {
@@ -506,6 +507,7 @@ mod tests {
                 workspace: None,
                 extra_args: String::new(),
                 orchestrate: true,
+                notifications: true,
             },
         };
         let said = ChatMessage {

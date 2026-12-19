@@ -847,6 +847,7 @@ pub fn tools() -> Vec<Tool> {
                         "workspace": { "type": "string", "description": "Absolute project folder; an empty string clears it." },
                         "extra_args": { "type": "string" },
                         "orchestrate": { "type": "boolean", "description": "true: the agent delegates work to workers; false: it does the work itself." },
+                        "notifications": { "type": "boolean", "description": "true: the owner is notified (desktop and push) when the agent finishes a reply; false: never." },
                         "avatar": {
                             "type": "object",
                             "properties": {
