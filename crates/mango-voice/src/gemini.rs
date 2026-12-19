@@ -57,15 +57,15 @@ fn declarations() -> Value {
     json!([
         {
             "name": CHECK_AGENT_STATUS,
-            "description": "Check whether the agent is idle or working, which tools it is running now, how many messages wait in its queue, and the latest words of its current reply."
+            "description": "Check whether you are idle or working in your chat, which tools you are running now, and the latest words of your current reply."
         },
         {
             "name": STOP_AGENT,
-            "description": "Stop the agent's current turn. Use it only when the owner asks to stop or cancel what the agent is doing."
+            "description": "Stop your current turn in your chat. Use it only when the owner asks you to stop or cancel what you are doing."
         },
         {
             "name": READ_RECENT_MESSAGES,
-            "description": "Read the most recent messages of the agent's chat, oldest first.",
+            "description": "Read the most recent messages of your chat, oldest first.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
