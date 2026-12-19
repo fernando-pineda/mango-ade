@@ -66,6 +66,7 @@ export type PermissionKind = "screen_recording" | "accessibility" | "microphone"
 
 export const liveStateSchema = v.picklist([
   "idle",
+  "loading",
   "listening",
   "seeing",
   "thinking",

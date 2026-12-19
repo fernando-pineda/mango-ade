@@ -4,8 +4,7 @@ use std::pin::Pin;
 
 use mango_client::Client;
 use mango_protocol::bots::{
-    Action, BotEvent, BotId, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage, Part,
-    QueuedMessage, Role,
+    Action, BotEvent, BotId, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage, Part, Role,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -32,7 +31,6 @@ pub struct Line {
 pub struct Status {
     pub replying: bool,
     pub running_tools: Vec<String>,
-    pub queued: usize,
     pub latest: Option<String>,
 }
 
@@ -41,7 +39,6 @@ pub trait Agents: Send + Sync + 'static {
     fn send(&self, bot: BotId, text: String) -> Answer<'_, ()>;
     fn status(&self, bot: BotId) -> Answer<'_, Status>;
     fn stop(&self, bot: BotId) -> Answer<'_, ()>;
-    fn withdraw(&self, bot: BotId, text: String) -> Answer<'_, bool>;
     fn recent(&self, bot: BotId, limit: usize) -> Answer<'_, Vec<Line>>;
     fn replies(&self, bot: BotId) -> Answer<'_, mpsc::Receiver<String>>;
 }
@@ -76,15 +73,8 @@ impl DaemonAgents {
     async fn history(&self, bot: BotId) -> Result<History, String> {
         match self.request(BotsRequest::History(bot)).await? {
             BotsResponse::History {
-                messages,
-                replying,
-                queue,
-                ..
-            } => Ok(History {
-                messages,
-                replying,
-                queue,
-            }),
+                messages, replying, ..
+            } => Ok(History { messages, replying }),
             other => Err(format!("unexpected answer {other:?}")),
         }
     }
@@ -93,7 +83,6 @@ impl DaemonAgents {
 struct History {
     messages: Vec<ChatMessage>,
     replying: Option<Vec<Part>>,
-    queue: Vec<QueuedMessage>,
 }
 
 impl Agents for DaemonAgents {
@@ -117,7 +106,7 @@ impl Agents for DaemonAgents {
 
     fn send(&self, bot: BotId, text: String) -> Answer<'_, ()> {
         Box::pin(async move {
-            self.request(BotsRequest::Queue {
+            self.request(BotsRequest::Steer {
                 bot,
                 text,
                 images: Vec::new(),
@@ -136,19 +125,6 @@ impl Agents for DaemonAgents {
 
     fn stop(&self, bot: BotId) -> Answer<'_, ()> {
         Box::pin(async move { self.request(BotsRequest::Stop(bot)).await.map(drop) })
-    }
-
-    fn withdraw(&self, bot: BotId, text: String) -> Answer<'_, bool> {
-        Box::pin(async move {
-            let queued = self.history(bot).await?.queue;
-            match queued.iter().rev().find(|queued| queued.text == text) {
-                Some(queued) => self
-                    .request(BotsRequest::Unqueue { bot, id: queued.id })
-                    .await
-                    .map(|_| true),
-                None => Ok(false),
-            }
-        })
     }
 
     fn recent(&self, bot: BotId, limit: usize) -> Answer<'_, Vec<Line>> {
@@ -192,7 +168,7 @@ async fn forward_replies(
         };
         match event {
             Some(Ok(BotEvent::Message { bot: from, message }))
-                if from == bot && matches!(message.role, Role::Bot | Role::SideReply) =>
+                if from == bot && message.role == Role::Bot =>
             {
                 let text = message_text(&message.parts);
                 if !text.is_empty() && sender.send(text).await.is_err() {
@@ -220,7 +196,6 @@ fn status(history: &History) -> Status {
                 _ => None,
             })
             .collect(),
-        queued: history.queue.len(),
         latest: Some(tail(&message_text(parts), SNIPPET_CHARS)).filter(|text| !text.is_empty()),
     }
 }
@@ -305,15 +280,6 @@ mod tests {
 
     use super::*;
 
-    fn queued(id: u64) -> QueuedMessage {
-        QueuedMessage {
-            id,
-            text: String::new(),
-            attachments: Vec::new(),
-            queued_at_ms: 0,
-        }
-    }
-
     fn message(role: Role, text: &str) -> ChatMessage {
         ChatMessage {
             id: 1,
@@ -355,7 +321,7 @@ mod tests {
     }
 
     #[test]
-    fn status_lists_running_tools_queue_and_reply_tail() {
+    fn status_lists_running_tools_and_reply_tail() {
         let history = History {
             messages: Vec::new(),
             replying: Some(vec![
@@ -378,28 +344,24 @@ mod tests {
                 },
                 Part::Text("into it".to_owned()),
             ]),
-            queue: vec![queued(1), queued(2)],
         };
         assert_eq!(
             status(&history),
             Status {
                 replying: true,
                 running_tools: vec!["WebSearch".to_owned(), "Bash".to_owned()],
-                queued: 2,
                 latest: Some("Looking\ninto it".to_owned()),
             }
         );
         let idle = History {
             messages: Vec::new(),
             replying: None,
-            queue: Vec::new(),
         };
         assert_eq!(
             status(&idle),
             Status {
                 replying: false,
                 running_tools: Vec::new(),
-                queued: 0,
                 latest: None,
             }
         );

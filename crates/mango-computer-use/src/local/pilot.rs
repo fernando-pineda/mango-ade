@@ -9,6 +9,7 @@ use super::notes::{Notebook, forgotten, remembered};
 use super::prompt::{self, MAX_EARLIER};
 use super::screen::Screen;
 use super::sequence::{Answered, Ask, Sequence, Turn};
+use super::spoken;
 
 const PLAN_TOKENS: u32 = 220;
 const STEP_TOKENS: u32 = 64;
@@ -20,6 +21,7 @@ pub struct Heard<'a> {
     pub goal: &'a str,
     pub said: &'a str,
     pub earlier: &'a [String],
+    pub past: &'a [String],
     pub fresh: bool,
     pub guide: bool,
     pub failure: Option<&'a str>,
@@ -55,6 +57,8 @@ struct Course {
     sequence: Sequence,
     last: Option<Ask>,
     unanswered: Vec<(String, Instant)>,
+    planned: Option<String>,
+    completed: Vec<String>,
 }
 
 pub struct Pilot {
@@ -63,6 +67,12 @@ pub struct Pilot {
     notes: Arc<dyn Notebook>,
     browser: Option<String>,
     course: Mutex<Course>,
+}
+
+fn newest<T>(list: &mut Vec<T>, item: T) {
+    list.push(item);
+    let extra = list.len().saturating_sub(MAX_EARLIER);
+    list.drain(..extra);
 }
 
 fn harmless(lines: &[Line]) -> Vec<Line> {
@@ -114,26 +124,39 @@ impl Leg<'_> {
         self.course
             .unanswered
             .retain(|(_, at)| heard.at.saturating_duration_since(*at) <= FOLLOW_WINDOW);
-        let earlier: Vec<String> = self
+        let before = if heard.past.is_empty() {
+            &self.course.completed[..]
+        } else {
+            heard.past
+        };
+        let now = self
             .course
             .unanswered
             .iter()
-            .map(|(words, _)| words.clone())
-            .chain(heard.earlier.iter().cloned())
-            .collect();
+            .map(|(words, _)| words)
+            .chain(heard.earlier);
+        let mut earlier: Vec<String> = Vec::new();
+        for words in before
+            .iter()
+            .filter(|words| **words != heard.said)
+            .chain(now)
+        {
+            earlier.retain(|kept| kept != words);
+            earlier.push(words.clone());
+        }
         let user = prompt::plan(heard.screen, heard.said, &earlier);
         let answer = self.ask("plan", Lane::Orders, user, PLAN_TOKENS).await?;
         let sequence = Sequence::planned(&answer);
         if sequence.is_empty() {
-            self.course
-                .unanswered
-                .push((heard.said.to_owned(), heard.at));
-            let extra = self.course.unanswered.len().saturating_sub(MAX_EARLIER);
-            self.course.unanswered.drain(..extra);
+            newest(
+                &mut self.course.unanswered,
+                (heard.said.to_owned(), heard.at),
+            );
         } else {
             self.course.unanswered.clear();
         }
         self.course.goal = Some(heard.goal.to_owned());
+        self.course.planned = (!sequence.is_empty()).then(|| heard.goal.to_owned());
         self.course.sequence = sequence;
         self.course.last = None;
         Ok(())
@@ -268,6 +291,20 @@ impl Leg<'_> {
         }
     }
 
+    fn completed(&mut self) {
+        let Some(end) = &self.reply.end else {
+            return;
+        };
+        let planned = self.course.planned.take();
+        if let (End::Done(_), Some(goal)) = (end, planned) {
+            let (earlier, said) = spoken(&goal);
+            for words in earlier.into_iter().chain([said.to_owned()]) {
+                self.course.completed.retain(|kept| *kept != words);
+                newest(&mut self.course.completed, words);
+            }
+        }
+    }
+
     fn landed(mut self) -> Reply {
         if self.reply.end.is_none() && self.course.sequence.is_empty() {
             let summary = match self.reply.deeds.last() {
@@ -279,6 +316,7 @@ impl Leg<'_> {
             };
             self.reply.end = Some(End::Done(summary));
         }
+        self.completed();
         *self.pilot.course() = self.course;
         if self.noted {
             self.pilot.notes.keep(self.notes);
@@ -347,6 +385,8 @@ impl Pilot {
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
+
+    use crate::engine::STEER_MARK;
 
     use super::super::grammar::Press;
     use super::super::model::Generated;
@@ -490,6 +530,7 @@ mod tests {
                 goal,
                 said: goal,
                 earlier: &[],
+                past: &[],
                 fresh,
                 guide: false,
                 failure: None,
@@ -605,8 +646,8 @@ mod tests {
             [
                 "App: Spotify\nSaid: Busca en Google",
                 "App: Spotify\nEarlier: Busca en Google\nSaid: tacos al pastor",
-                "App: Spotify\nSaid: eh",
-                "App: Spotify\nSaid: pausa",
+                "App: Spotify\nEarlier: tacos al pastor\nSaid: eh",
+                "App: Spotify\nEarlier: tacos al pastor\nSaid: pausa",
             ]
         );
     }
@@ -628,6 +669,96 @@ mod tests {
         assert_eq!(
             flight.model.users(),
             ["App: Spotify\nEarlier: selecciona el título\nSaid: ahora ponlo en negrita"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_finished_request_is_remembered_for_the_one_that_follows() {
+        let flight = Flight::new(vec![
+            Ok("open YouTube"),
+            Ok("do abre el buscador\ntype Queen"),
+            Ok("click 1"),
+            Ok("key playpause"),
+            Ok("key playpause"),
+        ]);
+        let first = flight.step("abre YouTube", true).await;
+        assert_eq!(first.end, Some(End::Done(String::new())));
+        flight.step("busca Queen", true).await;
+        flight.step("busca Queen", false).await;
+        flight.step("busca Queen", false).await;
+        flight.step("pausa", true).await;
+        let users = flight.model.users();
+        assert_eq!(users[0], "App: Spotify\nSaid: abre YouTube");
+        assert_eq!(
+            users[1],
+            "App: Spotify\nEarlier: abre YouTube\nSaid: busca Queen"
+        );
+        assert_eq!(
+            users[3],
+            "App: Spotify\nEarlier: abre YouTube\nEarlier: busca Queen\nSaid: pausa"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_steered_request_is_remembered_as_everything_that_was_said() {
+        let flight = Flight::new(vec![Ok("open Music"), Ok("key playpause")]);
+        let goal = format!("abre Spotify{STEER_MARK}mejor Music");
+        let earlier = ["abre Spotify".to_owned()];
+        let heard = Heard {
+            said: "mejor Music",
+            earlier: &earlier,
+            ..flight.heard(&goal, true)
+        };
+        flight.pilot.step(&heard).await.unwrap();
+        flight.step("pausa", true).await;
+        assert_eq!(
+            flight.model.users()[1],
+            "App: Spotify\nEarlier: abre Spotify\nEarlier: mejor Music\nSaid: pausa"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_request_that_did_not_finish_is_not_remembered_as_done() {
+        let flight = Flight::new(vec![
+            Ok("do haz la cosa\nkey return"),
+            Ok("look"),
+            Ok("look"),
+            Ok("key playpause"),
+        ]);
+        let goal = "haz la cosa";
+        flight.step(goal, true).await;
+        let lost = flight.step(goal, false).await;
+        assert_eq!(lost.end, Some(End::Lost(goal.into())));
+        flight.step(goal, false).await;
+        flight.step("pausa", true).await;
+        assert_eq!(flight.model.users()[3], "App: Spotify\nSaid: pausa");
+    }
+
+    #[tokio::test]
+    async fn earlier_goes_oldest_first_from_the_thread_to_the_steering_words() {
+        let flight = Flight::new(vec![Ok("none"), Ok("key cmd+b")]);
+        let past = ["abre Notes".to_owned(), "escribe un título".to_owned()];
+        let earlier = ["selecciona el título".to_owned()];
+        let heard = Heard {
+            said: "ponlo en negrita",
+            earlier: &earlier,
+            past: &past,
+            ..flight.heard("selecciona el título\nUpdate: ponlo en negrita", false)
+        };
+        flight.pilot.step(&heard).await.unwrap();
+        let stub = Heard {
+            said: "ahora ponlo en negrita",
+            earlier: &[],
+            past: &past[..1],
+            ..flight.heard("ahora ponlo en negrita", false)
+        };
+        flight.pilot.step(&stub).await.unwrap();
+        assert_eq!(
+            flight.model.users(),
+            [
+                "App: Spotify\nEarlier: escribe un título\nEarlier: selecciona el título\nSaid: ponlo en negrita",
+                "App: Spotify\nEarlier: abre Notes\nEarlier: ponlo en negrita\nSaid: ahora ponlo en negrita",
+            ]
         );
     }
 

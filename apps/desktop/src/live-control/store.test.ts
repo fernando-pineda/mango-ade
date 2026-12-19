@@ -18,6 +18,14 @@ describe("live control reducer", () => {
     expect(reduce(INITIAL_VIEW, { type: "state", state: "acting", goal: "send it", mode: "act", finalized: true, detail: null }).state).toBe("acting")
   })
 
+  it("keeps the stage the engine reports while loading and clears it when switched off", () => {
+    const loading = reduce(INITIAL_VIEW, { type: "state", state: "loading", goal: null, mode: "act", finalized: false, detail: "Loading the local model…" })
+    expect(loading).toMatchObject({ state: "loading", detail: "Loading the local model…" })
+    const on = reduce(loading, { type: "enabled", enabled: true })
+    expect(on.detail).toBe("Loading the local model…")
+    expect(reduce(on, { type: "enabled", enabled: false })).toMatchObject({ state: "idle", detail: null })
+  })
+
   it("replaces voice model status per engine", () => {
     let view = reduce(INITIAL_VIEW, { type: "voice-model", status: { engine: "whisper_large_v3_turbo", state: "downloading", progress: 0.4 } })
     view = reduce(view, { type: "voice-model", status: { engine: "whisper_large_v3_turbo", state: "not_downloaded" } })
@@ -47,7 +55,7 @@ describe("live control toggle", () => {
   it("stays off and shows why when turning on fails", async () => {
     mocks.invoke.mockRejectedValueOnce("microphone permission is missing")
     await toggleLive()
-    expect(liveStore.get()).toMatchObject({ enabled: false, pending: false, error: "microphone permission is missing" })
+    expect(liveStore.get()).toMatchObject({ enabled: false, pending: false, detail: null, error: "microphone permission is missing" })
   })
 
   it("toggles from the global hotkey", async () => {

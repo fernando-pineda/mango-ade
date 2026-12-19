@@ -20,8 +20,8 @@ mod desktop {
         VoiceSettings,
     };
     use mango_computer_use::{
-        ActionSpeed, EngineConfig, LiveCommand, LiveEngine, LiveEvent, LiveHandle, LocalPlanner,
-        Mode, Narration, Planner,
+        ActionSpeed, EngineConfig, LiveCommand, LiveEngine, LiveEvent, LiveHandle, LoadStage,
+        LocalPlanner, Mode, Narration, Planner, Startup,
     };
     use serde::{Deserialize, Serialize};
     use tauri::{AppHandle, Emitter, Manager, State};
@@ -355,7 +355,11 @@ mod desktop {
             Ok(driver)
         }
 
-        async fn local(&self, files: ModelFiles) -> Result<Arc<LlamaServer>, CommandError> {
+        async fn local(
+            &self,
+            files: ModelFiles,
+            startup: &Startup,
+        ) -> Result<Arc<LlamaServer>, CommandError> {
             let known = self.inner.lock().await.local.take();
             if let Some(server) = known {
                 if *server.files() == files && server.running().await {
@@ -364,6 +368,7 @@ mod desktop {
                 }
                 server.stop().await;
             }
+            startup.loading(LoadStage::LocalModel).await;
             let server = Arc::new(LlamaServer::start(&files).await.map_err(refused)?);
             self.inner.lock().await.local = Some(server.clone());
             Ok(server)
@@ -373,9 +378,10 @@ mod desktop {
             &self,
             settings: &LiveControlSettings,
             driver: &dyn DesktopDriver,
+            startup: &Startup,
         ) -> Result<Arc<dyn Planner>, CommandError> {
             let files = locate(&settings.local_search()).map_err(refused)?;
-            let server = self.local(files).await?;
+            let server = self.local(files, startup).await?;
             let planner = Arc::new(LocalPlanner::new(
                 server.client(),
                 Arc::new(InstalledApps::standard()),
@@ -388,23 +394,20 @@ mod desktop {
             Ok(planner)
         }
 
-        async fn engine(
-            &self,
-            app: &AppHandle,
-        ) -> Result<tokio::sync::mpsc::Sender<LiveCommand>, CommandError> {
+        async fn engine(&self, app: &AppHandle, startup: &Startup) -> Result<bool, CommandError> {
             let _starting = self.starting.lock().await;
             let settings = load_settings();
             {
                 let inner = self.inner.lock().await;
-                if let (Some(engine), Some(known)) = (&inner.engine, &inner.engine_settings)
-                    && *known == settings
+                if inner.engine.is_some()
+                    && inner.engine_settings.as_ref() == Some(&settings)
                     && inner.driver.as_ref().is_some_and(|driver| driver.alive())
                 {
-                    return Ok(engine.sender());
+                    return Ok(false);
                 }
             }
             let driver = self.driver(app).await?;
-            let planner = self.planner(&settings, driver.as_ref()).await?;
+            let planner = self.planner(&settings, driver.as_ref(), startup).await?;
             let previous = {
                 let mut inner = self.inner.lock().await;
                 inner.engine_settings = None;
@@ -421,11 +424,10 @@ mod desktop {
                 config,
                 Arc::new(move |event| emit_event(&handle, event)),
             );
-            let sender = engine.sender();
             let mut inner = self.inner.lock().await;
             inner.engine = Some(engine);
             inner.engine_settings = Some(settings);
-            Ok(sender)
+            Ok(true)
         }
 
         async fn set_enabled(&self, app: &AppHandle, enabled: bool) -> Result<bool, CommandError> {
@@ -444,12 +446,35 @@ mod desktop {
         }
 
         async fn turn_on(&self, app: &AppHandle) -> Result<(), CommandError> {
-            self.engine(app).await?;
+            let settings = load_settings();
             let driver = self.driver(app).await?;
+            let handle = app.clone();
+            let startup = Startup::new(
+                driver.clone(),
+                Arc::new(move |event| emit_event(&handle, event)),
+                settings.narration(driver.language()),
+                settings.overlay,
+            );
+            self.begin(app, &startup, driver.as_ref())
+                .await
+                .inspect_err(|error| startup.failed(&error.to_string()))
+        }
+
+        async fn begin(
+            &self,
+            app: &AppHandle,
+            startup: &Startup,
+            driver: &dyn DesktopDriver,
+        ) -> Result<(), CommandError> {
+            if !self.engine(app, startup).await? {
+                return Ok(());
+            }
+            startup.loading(LoadStage::Voice).await;
             driver
                 .listen(true, load_settings().voice())
                 .await
                 .map_err(refused)?;
+            self.send(LiveCommand::Ready).await?;
             let mut inner = self.inner.lock().await;
             inner.listening = true;
             inner.enabled = true;

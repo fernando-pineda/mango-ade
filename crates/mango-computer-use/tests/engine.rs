@@ -6,6 +6,7 @@ use std::time::Duration;
 use mango_computer_use::driver::{
     AxElement, AxSnapshot, DriverEvent, ElementRef, ExecAction, OverlayCommand,
 };
+use mango_computer_use::engine::EventSink;
 use mango_computer_use::geometry::{Point, Rect};
 use mango_computer_use::mock::MockDriver;
 use mango_computer_use::planner::{PlanOutcome, PlanRequest};
@@ -13,8 +14,8 @@ use mango_computer_use::protocol::{
     Action, Annotation, AnnotationKind, MouseButton, Target, TypeMethod,
 };
 use mango_computer_use::{
-    ActionSpeed, EngineConfig, LiveCommand, LiveEngine, LiveEvent, LiveHandle, LiveState, Mode,
-    ModelReply, Planner, PlannerError, SpeechEvent,
+    ActionSpeed, EngineConfig, LiveCommand, LiveEngine, LiveEvent, LiveHandle, LiveState,
+    LoadStage, Mode, ModelReply, Narration, Planner, PlannerError, SpeechEvent, Startup,
 };
 use tokio::sync::mpsc;
 
@@ -790,6 +791,90 @@ async fn annotations_can_be_dismissed_from_the_overlay_or_the_app() {
         live.driver
             .overlays()
             .contains(&OverlayCommand::Dismiss { id: 99 })
+    );
+}
+
+fn pill(driver: &MockDriver) -> Vec<String> {
+    driver
+        .overlays()
+        .into_iter()
+        .filter_map(|command| match command {
+            OverlayCommand::Hud { state, .. } => Some(state),
+            _ => None,
+        })
+        .collect()
+}
+
+async fn pill_shows(driver: &MockDriver, count: usize) -> Vec<String> {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let shown = pill(driver);
+            if shown.len() >= count {
+                return shown;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("expected {count} captions, got {:?}", pill(driver)))
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_pill_says_listening_only_once_the_engine_is_told_it_is_ready() {
+    let mut live = harness(vec![]);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(pill(&live.driver).is_empty());
+    assert!(live.log.is_empty());
+    live.send(LiveCommand::Ready).await;
+    live.state(LiveState::Listening).await;
+    assert_eq!(pill_shows(&live.driver, 1).await, ["Listening…"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn startup_reports_each_stage_in_order_and_listens_last() {
+    let driver = MockDriver::default();
+    let (sender, mut events) = mpsc::unbounded_channel();
+    let sink: EventSink = Arc::new(move |event| {
+        let _ = sender.send(event);
+    });
+    let startup = Startup::new(Arc::new(driver.clone()), sink.clone(), Narration::En, true);
+    startup.loading(LoadStage::LocalModel).await;
+    let live = LiveEngine::spawn(
+        Arc::new(driver.clone()),
+        Scripted::new(vec![]),
+        EngineConfig::default(),
+        sink,
+    );
+    startup.loading(LoadStage::Voice).await;
+    assert!(live.send(LiveCommand::Ready).await);
+    let mut states = Vec::new();
+    while let Some(LiveEvent::State { state, detail, .. }) = events.recv().await {
+        states.push((state, detail));
+        if state == LiveState::Listening {
+            break;
+        }
+    }
+    assert_eq!(
+        states,
+        [
+            (
+                LiveState::Loading,
+                Some("Loading the local model…".to_owned())
+            ),
+            (
+                LiveState::Loading,
+                Some("Loading the voice model…".to_owned())
+            ),
+            (LiveState::Listening, None),
+        ]
+    );
+    assert_eq!(
+        pill_shows(&driver, 3).await,
+        [
+            "Loading the local model…",
+            "Loading the voice model…",
+            "Listening…"
+        ]
     );
 }
 

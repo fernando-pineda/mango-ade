@@ -11,7 +11,7 @@ const HOST: PlaceSnapshot = { place: "host", label: "vps", status: { kind: "conn
 const MAC: PlaceSnapshot = { place: "mac", label: "Mac", status: { kind: "lost", reason: "gone" }, sessions: [] }
 
 const OFF: KeepAwake = { supported: true, active: false, issue: null, pending: false }
-const LIVE_OFF: LiveToggle = { enabled: false, pending: false, error: null }
+const LIVE_OFF: LiveToggle = { enabled: false, pending: false, detail: null, error: null }
 
 function render(places: readonly PlaceSnapshot[], touch = false, keepAwake?: KeepAwake, live?: LiveToggle) {
   return renderToStaticMarkup(
@@ -146,11 +146,14 @@ describe("sidebar footer", () => {
   })
 
   it("shows Live Control on with a green dot, busy while switching and the reason it failed", () => {
-    const on = render([HOST], false, OFF, { enabled: true, pending: false, error: null })
+    const on = render([HOST], false, OFF, { enabled: true, pending: false, detail: null, error: null })
     expect(liveButton(on)).toContain('aria-pressed="true"')
     expect(liveButton(on)).toContain('title="Live Control (on)"')
     expect(on).toMatch(/<span(?=[^>]*bg-emerald-400)[^>]*data-live-control-dot=""/)
     expect(liveButton(render([HOST], false, OFF, { ...LIVE_OFF, pending: true }))).toContain('disabled=""')
+    const loading = liveButton(render([HOST], false, OFF, { ...LIVE_OFF, pending: true, detail: "Loading the voice model…" }))
+    expect(loading).toContain('title="Live Control (Loading the voice model…)"')
+    expect(liveButton(render([HOST], false, OFF, { ...LIVE_OFF, detail: "Listening…" }))).toContain('title="Live Control (off)"')
     const failed = render([HOST], false, OFF, { ...LIVE_OFF, error: "microphone permission is missing" })
     expect(liveButton(failed)).toContain('title="Live Control (microphone permission is missing)"')
     expect(failed).toMatch(/<span(?=[^>]*bg-red-500)[^>]*data-live-control-dot=""/)

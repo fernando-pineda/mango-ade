@@ -125,6 +125,7 @@ function SidebarFooter() {
   const available = liveStore.use((state) => state.status?.available === true)
   const enabled = liveStore.use((state) => state.enabled)
   const pending = liveStore.use((state) => state.pending)
+  const detail = liveStore.use((state) => state.detail)
   const error = liveStore.use((state) => state.error)
   useEffect(() => {
     void loadKeepAwake()
@@ -133,7 +134,7 @@ function SidebarFooter() {
   return (
     <SidebarFooterNav
       keepAwake={keepAwake}
-      live={available ? { enabled, pending, error } : undefined}
+      live={available ? { enabled, pending, detail, error } : undefined}
       machines={<ModsMachines places={places} />}
       places={places}
       onSelect={(view) => {

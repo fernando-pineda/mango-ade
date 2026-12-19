@@ -9,8 +9,12 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use futures_util::{SinkExt, StreamExt};
 use mango_client::{Client, Events};
-use mango_daemon::{Caller, Callers, DaemonConfig, Evidence, Service, Services, serve_until};
-use mango_protocol::bots::BotId;
+use mango_daemon::{
+    Caller, Callers, DaemonConfig, EventSink, Evidence, Service, Services, serve_until,
+};
+use mango_protocol::bots::{
+    BotEvent, BotId, Bots, BotsRequest, BotsResponse, ChatMessage, Part, Role,
+};
 use mango_protocol::session::{SessionId, SessionKey};
 use mango_protocol::voice::{
     CallId, GEMINI_KEY_ENTRY, MAX_AUDIO_CHUNK_BYTES, Speaker, Voice, VoiceError, VoiceEvent,
@@ -21,8 +25,8 @@ use mango_vault::{
     Entry, Password, TypingFailed, Typist, Vault, VaultRequest, VaultResponse, VaultService,
 };
 use mango_voice::{
-    Agents, Answer, DEFAULT_ENDPOINT, IDLE_TIMEOUT, Line, Pauses, Profile, Status, VoiceConfig,
-    VoiceService,
+    Agents, Answer, Coalescing, DEFAULT_ENDPOINT, DaemonAgents, IDLE_TIMEOUT, Line, Pauses,
+    Profile, Status, VoiceConfig, VoiceService,
 };
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
@@ -111,12 +115,9 @@ impl Drop for TempDir {
 struct Calls {
     sent: Vec<String>,
     stops: usize,
-    withdrawn: Vec<String>,
     recent_limits: Vec<usize>,
     replies: Option<mpsc::Sender<String>>,
     unreachable: bool,
-    queued: Vec<String>,
-    withdraw_fails: bool,
 }
 
 #[derive(Clone, Default)]
@@ -161,7 +162,6 @@ impl Agents for FakeAgents {
             Ok(Status {
                 replying: true,
                 running_tools: vec!["Bash".to_owned()],
-                queued: 1,
                 latest: Some("Running the tests".to_owned()),
             })
         })
@@ -171,19 +171,6 @@ impl Agents for FakeAgents {
         Box::pin(async move {
             self.calls().stops += 1;
             Ok(())
-        })
-    }
-
-    fn withdraw(&self, _bot: BotId, text: String) -> Answer<'_, bool> {
-        Box::pin(async move {
-            let mut calls = self.calls();
-            calls.withdrawn.push(text.clone());
-            if calls.withdraw_fails {
-                return Err("that queued message was already sent or removed".to_owned());
-            }
-            let before = calls.queued.len();
-            calls.queued.retain(|queued| *queued != text);
-            Ok(calls.queued.len() < before)
         })
     }
 
@@ -203,6 +190,60 @@ impl Agents for FakeAgents {
             self.calls().replies = Some(sender);
             Ok(receiver)
         })
+    }
+}
+
+async fn serve(dir: &TempDir, services: Services) -> (PathBuf, oneshot::Sender<()>) {
+    let socket = dir.0.join("mango.sock");
+    let (shutdown, stopped) = oneshot::channel::<()>();
+    tokio::spawn(serve_until(
+        DaemonConfig {
+            socket: socket.clone(),
+            quic_port: None,
+        },
+        FakeIdentity,
+        services,
+        async {
+            stopped.await.ok();
+        },
+    ));
+    for _ in 0..500 {
+        if socket.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    (socket, shutdown)
+}
+
+#[derive(Clone, Default)]
+struct FakeBots {
+    requests: Arc<Mutex<Vec<BotsRequest>>>,
+    watchers: Arc<Mutex<Vec<EventSink<Bots>>>>,
+}
+
+impl Service for FakeBots {
+    type Family = Bots;
+
+    async fn handle(&self, request: BotsRequest, events: EventSink<Bots>) -> BotsResponse {
+        if request == BotsRequest::Watch {
+            self.watchers.lock().unwrap().push(events);
+        } else {
+            self.requests.lock().unwrap().push(request);
+        }
+        BotsResponse::Accepted
+    }
+}
+
+fn chat(role: Role, text: &str) -> BotEvent {
+    BotEvent::Message {
+        bot: BOT,
+        message: ChatMessage {
+            id: 1,
+            role,
+            parts: vec![Part::Text(text.to_owned())],
+            sent_at_ms: 0,
+        },
     }
 }
 
@@ -252,6 +293,15 @@ impl Harness {
         idle_timeout: Duration,
         pauses: Pauses,
     ) -> Self {
+        Self::start_timed(endpoint, idle_timeout, pauses, Coalescing::default()).await
+    }
+
+    async fn start_timed(
+        endpoint: Option<String>,
+        idle_timeout: Duration,
+        pauses: Pauses,
+        coalescing: Coalescing,
+    ) -> Self {
         let dir = TempDir::new();
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -282,7 +332,7 @@ impl Harness {
         let services = Services::new()
             .with(VaultService::new(dir.0.join("vault"), NoTypist, timeline))
             .unwrap()
-            .with(VoiceService::with_pauses(
+            .with(VoiceService::with_timing(
                 VoiceConfig {
                     state_dir: state_dir.clone(),
                     vault_dir: dir.0.join("vault"),
@@ -291,28 +341,11 @@ impl Harness {
                 },
                 Arc::new(agents.clone()),
                 pauses,
+                coalescing,
             ))
             .unwrap()
             .identify_with(OwnerCallers);
-        let socket = dir.0.join("mango.sock");
-        let (shutdown, stopped) = oneshot::channel::<()>();
-        tokio::spawn(serve_until(
-            DaemonConfig {
-                socket: socket.clone(),
-                quic_port: None,
-            },
-            FakeIdentity,
-            services,
-            async {
-                stopped.await.ok();
-            },
-        ));
-        for _ in 0..500 {
-            if socket.exists() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        let (socket, shutdown) = serve(&dir, services).await;
         Self {
             _dir: dir,
             socket,
@@ -571,7 +604,8 @@ async fn a_call_streams_audio_runs_the_agent_tools_and_speaks_agent_replies() {
     let instruction = setup["setup"]["systemInstruction"]["parts"][0]["text"]
         .as_str()
         .unwrap();
-    assert!(instruction.contains("You are the voice of Mango"));
+    assert!(instruction.contains("You are Mango, a persistent agent in Mango"));
+    assert!(!instruction.contains("voice of"));
     assert!(instruction.contains("owner: ship the release"));
     assert_eq!(event(&mut events).await, VoiceEvent::Live);
 
@@ -653,7 +687,7 @@ async fn a_call_streams_audio_runs_the_agent_tools_and_speaks_agent_replies() {
         status["response"]["agent"]["running_tools"],
         json!(["Bash"])
     );
-    assert_eq!(status["response"]["agent"]["queued"], 1);
+    assert!(status["response"]["agent"].get("queued").is_none());
     assert!(status.get("scheduling").is_none());
 
     let stopped = tool_call(&mut gemini.socket, "c4", "stop_agent", json!({})).await;
@@ -678,14 +712,19 @@ async fn a_call_streams_audio_runs_the_agent_tools_and_speaks_agent_replies() {
     let unknown = tool_call(&mut gemini.socket, "c7", "delete_everything", json!({})).await;
     assert_eq!(unknown["response"]["status"], "error");
 
+    transcripts(&mut gemini.socket, "", "", true).await;
     let replies = harness.agents.calls().replies.clone().unwrap();
     replies.send("All 12 tests pass.".to_owned()).await.unwrap();
     let update = frame(&mut gemini.socket).await;
     let text = update["clientContent"]["turns"][0]["parts"][0]["text"]
         .as_str()
         .unwrap();
-    assert!(text.starts_with("[Agent update] Mango replied:"));
-    assert!(text.contains("All 12 tests pass."));
+    assert!(text.starts_with(
+        "[Chat reply] This is the answer you just wrote in your chat:\nAll 12 tests pass."
+    ));
+    assert!(text.contains("in the first person"));
+    assert!(!text.contains("Mango replied"));
+    assert!(!text.contains("[Agent update]"));
     assert_eq!(update["clientContent"]["turnComplete"], true);
 
     reply(
@@ -1085,18 +1124,16 @@ async fn a_spoken_stop_stops_the_agent_and_is_never_sent_as_a_request() {
     )
     .await;
     assert!(harness.agents.calls().sent.is_empty());
-    assert!(harness.agents.calls().withdrawn.is_empty());
     assert_eq!(harness.agents.calls().stops, 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn stopping_right_after_a_request_withdraws_it_once_and_still_stops_when_that_fails() {
+async fn stopping_right_after_a_request_stops_the_agent_without_asking_for_a_queue() {
     let mut harness = Harness::start_paused(None, IDLE_TIMEOUT, QUICK).await;
     let mut caller = harness.client().await;
     let (_, mut events, mut gemini) = open_call(&mut harness, &mut caller).await;
     let socket = &mut gemini.socket;
 
-    harness.agents.calls().queued.push("cancel it".to_owned());
     transcripts(socket, "cancel it", "Okay, stopping", false).await;
     expect(
         &mut events,
@@ -1110,34 +1147,207 @@ async fn stopping_right_after_a_request_withdraws_it_once_and_still_stops_when_t
     .await;
     let stopped = tool_call(socket, "s1", "stop_agent", json!({})).await;
     assert_eq!(stopped["response"]["status"], "stopped");
-    assert_eq!(harness.agents.calls().withdrawn, ["cancel it"]);
+    assert_eq!(harness.agents.calls().sent, ["cancel it"]);
     assert_eq!(harness.agents.calls().stops, 1);
-    transcripts(socket, "", "", true).await;
-    expect(
-        &mut events,
-        &[stop_tool(true), stop_tool(false), VoiceEvent::TurnComplete],
+}
+
+const FAST: Coalescing = Coalescing {
+    window: Duration::from_millis(40),
+    max_wait: Duration::from_secs(30),
+};
+
+async fn start_gated(pauses: Pauses, coalescing: Coalescing) -> Harness {
+    Harness::start_timed(None, IDLE_TIMEOUT, pauses, coalescing).await
+}
+
+async fn silent(socket: &mut WebSocketStream<TcpStream>) {
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), socket.next())
+            .await
+            .is_err(),
+        "a frame arrived while updates had to wait"
+    );
+}
+
+fn update_text(update: &Value) -> &str {
+    update["clientContent"]["turns"][0]["parts"][0]["text"]
+        .as_str()
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agent_bridge_steers_requests_and_forwards_only_the_agents_own_replies() {
+    let dir = TempDir::new();
+    let bots = FakeBots::default();
+    let services = Services::new()
+        .with(bots.clone())
+        .unwrap()
+        .identify_with(OwnerCallers);
+    let (socket, _shutdown) = serve(&dir, services).await;
+    let agents = DaemonAgents::new(socket);
+
+    let mut replies = agents.replies(BOT).await.unwrap();
+    agents.send(BOT, "run the tests".to_owned()).await.unwrap();
+    assert_eq!(
+        *bots.requests.lock().unwrap(),
+        [BotsRequest::Steer {
+            bot: BOT,
+            text: "run the tests".to_owned(),
+            images: Vec::new(),
+            videos: Vec::new(),
+            files: Vec::new(),
+            reply_to: None,
+        }]
+    );
+
+    let watcher = bots.watchers.lock().unwrap()[0].clone();
+    for event in [
+        chat(Role::SideReply, "side answer"),
+        chat(Role::User, "owner words"),
+        chat(Role::Bot, "real answer"),
+    ] {
+        watcher.send(event).await.unwrap();
+    }
+    assert_eq!(
+        tokio::time::timeout(WAIT, replies.recv()).await.unwrap(),
+        Some("real answer".to_owned())
+    );
+    assert!(replies.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_burst_of_replies_becomes_one_update_that_keeps_every_reply() {
+    let mut harness = start_gated(
+        PAUSES,
+        Coalescing {
+            window: Duration::from_millis(200),
+            max_wait: Duration::from_secs(30),
+        },
     )
     .await;
+    let mut caller = harness.client().await;
+    let (_, _events, mut gemini) = open_call(&mut harness, &mut caller).await;
+    let socket = &mut gemini.socket;
 
-    harness.agents.calls().withdraw_fails = true;
-    transcripts(socket, "drop it", "Dropping", false).await;
+    let replies = harness.agents.calls().replies.clone().unwrap();
+    for text in ["build is green", "docs are deployed", "release is tagged"] {
+        replies.send(text.to_owned()).await.unwrap();
+    }
+    let update = frame(socket).await;
+    let text = update_text(&update);
+    assert!(text.starts_with("[Chat reply] These are the 3 answers you just wrote in your chat, oldest first:\n1. build is green\n2. docs are deployed\n3. release is tagged\n"));
+    assert_eq!(update["clientContent"]["turnComplete"], true);
+    silent(socket).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_waits_for_the_model_to_finish_its_turn() {
+    let mut harness = start_gated(PAUSES, FAST).await;
+    let mut caller = harness.client().await;
+    let (_, mut events, mut gemini) = open_call(&mut harness, &mut caller).await;
+    let socket = &mut gemini.socket;
+    let replies = harness.agents.calls().replies.clone().unwrap();
+
+    transcripts(socket, "", "Here is a long", false).await;
+    expect(&mut events, &[agent("Here is a long")]).await;
+    replies.send("first answer".to_owned()).await.unwrap();
+    silent(socket).await;
+    transcripts(socket, "", " answer", true).await;
+    let update = frame(socket).await;
+    assert!(update_text(&update).contains("first answer"));
+    expect(&mut events, &[agent(" answer"), VoiceEvent::TurnComplete]).await;
+
+    replies.send("second answer".to_owned()).await.unwrap();
+    silent(socket).await;
+    transcripts(socket, "", "Saying the first", true).await;
+    assert!(update_text(&frame(socket).await).contains("second answer"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_waits_for_the_owner_after_an_interruption_and_for_their_request_to_be_sent() {
+    let mut harness = start_gated(PAUSES, FAST).await;
+    let mut caller = harness.client().await;
+    let (_, mut events, mut gemini) = open_call(&mut harness, &mut caller).await;
+    let socket = &mut gemini.socket;
+    let replies = harness.agents.calls().replies.clone().unwrap();
+
+    transcripts(socket, "", "Here is a long", false).await;
+    expect(&mut events, &[agent("Here is a long")]).await;
+    replies.send("older answer".to_owned()).await.unwrap();
+    reply(socket, json!({"serverContent": {"interrupted": true}})).await;
+    expect(&mut events, &[VoiceEvent::Interrupted]).await;
+    silent(socket).await;
+    transcripts(socket, "hold on", "", false).await;
+    transcripts(socket, "", "", true).await;
+    expect(&mut events, &[owner("hold on"), VoiceEvent::TurnComplete]).await;
+    silent(socket).await;
+    assert!(harness.agents.calls().sent.is_empty());
+    transcripts(socket, "", "Sure", false).await;
+    transcripts(socket, "", "", true).await;
+    let update = frame(socket).await;
+    assert_eq!(harness.agents.calls().sent, ["hold on"]);
+    assert!(update_text(&update).contains("older answer"));
     expect(
         &mut events,
         &[
-            owner("drop it"),
-            agent("Dropping"),
+            agent("Sure"),
             dispatching(true),
             dispatching(false),
+            VoiceEvent::TurnComplete,
         ],
     )
     .await;
-    let stopped = tool_call(socket, "s2", "stop_agent", json!({})).await;
-    assert_eq!(stopped["response"]["status"], "stopped");
-    assert_eq!(harness.agents.calls().stops, 2);
-    assert_eq!(
-        harness.agents.calls().withdrawn,
-        ["cancel it", "drop it", "drop it"]
-    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_waits_for_the_owner_request_to_reach_the_agent() {
+    let mut harness = start_gated(PAUSES, FAST).await;
+    let mut caller = harness.client().await;
+    let (_, mut events, mut gemini) = open_call(&mut harness, &mut caller).await;
+    let socket = &mut gemini.socket;
+    let replies = harness.agents.calls().replies.clone().unwrap();
+
+    transcripts(socket, "check the logs", "", false).await;
+    expect(&mut events, &[owner("check the logs")]).await;
+    replies.send("older answer".to_owned()).await.unwrap();
+    silent(socket).await;
+    assert!(harness.agents.calls().sent.is_empty());
+
+    transcripts(socket, "", "", true).await;
+    let update = frame(socket).await;
+    assert_eq!(harness.agents.calls().sent, ["check the logs"]);
+    assert!(update_text(&update).contains("older answer"));
+    expect(
+        &mut events,
+        &[
+            dispatching(true),
+            dispatching(false),
+            VoiceEvent::TurnComplete,
+        ],
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_is_never_held_past_the_max_wait() {
+    let mut harness = start_gated(
+        PAUSES,
+        Coalescing {
+            window: Duration::from_millis(20),
+            max_wait: Duration::from_millis(250),
+        },
+    )
+    .await;
+    let mut caller = harness.client().await;
+    let (_, mut events, mut gemini) = open_call(&mut harness, &mut caller).await;
+    let socket = &mut gemini.socket;
+    let replies = harness.agents.calls().replies.clone().unwrap();
+
+    transcripts(socket, "", "A turn that never ends", false).await;
+    expect(&mut events, &[agent("A turn that never ends")]).await;
+    replies.send("late answer".to_owned()).await.unwrap();
+    silent(socket).await;
+    assert!(update_text(&frame(socket).await).contains("late answer"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1191,8 +1401,9 @@ async fn an_unreachable_agent_is_reported_out_loud_and_the_call_goes_on() {
     let text = note["clientContent"]["turns"][0]["parts"][0]["text"]
         .as_str()
         .unwrap();
-    assert!(text.starts_with("[Agent update] Mango did not get the owner's last request"));
+    assert!(text.starts_with("[Delivery failed] The owner's last request did not reach your chat"));
     assert!(text.contains("offline"));
+    assert!(!text.contains("Mango"));
     expect(&mut events, &[dispatching(false), VoiceEvent::TurnComplete]).await;
 }
 

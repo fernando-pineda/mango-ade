@@ -12,6 +12,7 @@ pub mod narration;
 pub mod planner;
 pub mod protocol;
 pub mod speech;
+pub mod startup;
 pub mod voice;
 
 pub use driver::{
@@ -28,3 +29,4 @@ pub use narration::Narration;
 pub use planner::{EscalationPolicy, Planner, PlannerError};
 pub use protocol::{Action, Annotation, AnnotationKind, Mode, ModelReply, Target};
 pub use speech::{Decision, IncrementalDispatcher, SpeechEvent};
+pub use startup::{LoadStage, Startup};
