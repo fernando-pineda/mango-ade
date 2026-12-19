@@ -60,7 +60,7 @@ export function Composer({ targets, pin, theme, label }: { targets: readonly str
   const bot = author?.bot.id ?? chosen
   const send = () => {
     if (body.trim() === "" || busy) return
-    void submitComment({ targetNodeIds: [...targets], pin: pin === null ? null : { ...pin, theme }, body: body.trim() }, bot)
+    void submitComment({ targetNodeIds: [...targets], pin: pin === null ? null : { ...pin, theme }, theme, body: body.trim() }, bot)
   }
   return (
     <form

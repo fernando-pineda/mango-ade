@@ -73,6 +73,7 @@ export type DesignComment = {
   number: number
   targetNodeIds: string[]
   pin: Pin | null
+  theme: Theme | null
   author: CommentAuthor
   authorBotId: number | null
   body: string
@@ -83,7 +84,7 @@ export type DesignComment = {
   updatedAtMs: number
 }
 
-export type NewComment = { targetNodeIds: string[]; pin: Pin | null; body: string }
+export type NewComment = { targetNodeIds: string[]; pin: Pin | null; theme: Theme; body: string }
 
 export type AssetData = { asset: { id: string; mime: string; width: number; height: number; size: number }; bytes: string }
 

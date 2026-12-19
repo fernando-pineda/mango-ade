@@ -56,6 +56,7 @@ export function sampleComment(extra: Partial<DesignComment> = {}): DesignComment
     number: 1,
     targetNodeIds: ["welcome"],
     pin: { nodeId: "welcome", xPct: 42, yPct: 80, theme: "dark" },
+    theme: null,
     author: "owner",
     authorBotId: null,
     body: "Make the button larger",

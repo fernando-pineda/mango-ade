@@ -150,7 +150,7 @@ describe("journey review canvas", () => {
     act(() => {
       q("[data-send-comment]").click()
     })
-    expect(submitComment).toHaveBeenCalledWith({ targetNodeIds: ["email"], pin: { nodeId: "email", xPct: 25, yPct: 75, theme: "light" }, body: "Bigger CTA" }, 3)
+    expect(submitComment).toHaveBeenCalledWith({ targetNodeIds: ["email"], pin: { nodeId: "email", xPct: 25, yPct: 75, theme: "light" }, theme: "light", body: "Bigger CTA" }, 3)
     expect(q("[data-send-comment]").textContent).toBe("Save")
   })
 
@@ -190,7 +190,7 @@ describe("journey review canvas", () => {
     act(() => {
       q("[data-send-comment]").click()
     })
-    expect(submitComment).toHaveBeenCalledWith({ targetNodeIds: ["email"], pin: { nodeId: "email", xPct: 25, yPct: 75, theme: "dark" }, body: "Dark CTA" }, 3)
+    expect(submitComment).toHaveBeenCalledWith({ targetNodeIds: ["email"], pin: { nodeId: "email", xPct: 25, yPct: 75, theme: "dark" }, theme: "dark", body: "Dark CTA" }, 3)
   })
 
   it("selects frames by click, shift-click and marquee, then offers bulk comment and PNG export", () => {
@@ -229,6 +229,23 @@ describe("journey review canvas", () => {
       q("[data-clear-selection]").click()
     })
     expect(designStore.get().selection).toEqual([])
+  })
+
+  it("saves a bulk comment with the theme shown while writing it", () => {
+    update(() => ({ theme: "dark", selection: ["welcome", "email"] }))
+    render()
+    act(() => {
+      q("[data-bulk-comment]").click()
+    })
+    const area = q("[data-composer] textarea")
+    act(() => {
+      Reflect.set(HTMLTextAreaElement.prototype, "value", "Tighten spacing", area)
+      area.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    act(() => {
+      q("[data-send-comment]").click()
+    })
+    expect(submitComment).toHaveBeenCalledWith({ targetNodeIds: ["welcome", "email"], pin: null, theme: "dark", body: "Tighten spacing" }, 3)
   })
 
   it("switches every frame between light and dark captures and flags a missing theme", () => {

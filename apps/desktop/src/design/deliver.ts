@@ -31,12 +31,16 @@ function fileOf(shot: FrameShot): string {
   return `${shot.nodeId}-${shot.theme}.${extension(shot)}`
 }
 
+function commentTheme(comment: DesignComment, theme: Theme): Theme {
+  return comment.pin?.theme ?? comment.theme ?? theme
+}
+
 function reviewComment(journey: Journey, comment: DesignComment, theme: Theme): ReviewComment {
   const pin = comment.pin
   return {
     number: comment.number,
     id: comment.id,
-    theme: pin?.theme ?? theme,
+    theme: commentTheme(comment, theme),
     frames: comment.targetNodeIds.map((nodeId) => ({ nodeId, title: frameTitle(journey, nodeId) })),
     pin: pin === null ? null : { nodeId: pin.nodeId, title: frameTitle(journey, pin.nodeId), xPct: pin.xPct, yPct: pin.yPct },
     body: comment.body,
@@ -48,7 +52,7 @@ export type Review = { text: string; shots: FrameShot[] }
 export function buildReview(journey: Journey, comments: readonly DesignComment[], theme: Theme): Review {
   const groups = new Map<string, { shot: FrameShot; comments: number[] }>()
   for (const comment of comments) {
-    for (const shot of frameShots(journey, comment.targetNodeIds, comment.pin?.theme ?? theme)) {
+    for (const shot of frameShots(journey, comment.targetNodeIds, commentTheme(comment, theme))) {
       const group = groups.get(shot.assetId) ?? { shot, comments: [] }
       if (!group.comments.includes(comment.number)) group.comments.push(comment.number)
       groups.set(shot.assetId, group)

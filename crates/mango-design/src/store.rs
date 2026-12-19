@@ -611,6 +611,7 @@ impl Store {
             journey_id,
             number,
             target_node_ids: targets,
+            theme: new.pin.as_ref().map(|pin| pin.theme).or(new.theme),
             pin: new.pin,
             author: new.author,
             author_bot_id: new.author_bot_id,
