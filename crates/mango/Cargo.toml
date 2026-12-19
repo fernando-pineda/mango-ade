@@ -41,8 +41,10 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["io-std", "io-util", "process", "rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]
+futures-util.workspace = true
 mango-test-support.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
+tokio-tungstenite.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 mango-display.workspace = true

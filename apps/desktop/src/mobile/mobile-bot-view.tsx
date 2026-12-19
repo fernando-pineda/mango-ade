@@ -9,7 +9,8 @@ import { chatAvatarState, ChatTranscript, QueuedMessages, useBotChat, useChatAct
 import { isChatBusy } from "@/bots/chat-store"
 import { useBotDraft, useBotDraftFiles } from "@/bots/drafts"
 import { ReplyPreview } from "@/bots/chat-bubble"
-import { VoiceModeBar, VoiceModeButton } from "@/bots/voice-mode"
+import { VoiceControls, VoiceHalo, VoiceLiveStatus, VoiceModeButton } from "@/bots/voice-mode"
+import { useVoicePhase } from "@/bots/voice-store"
 import { BotModelMenu } from "@/bots/model-menu"
 import { setReplyTarget, useReplyTarget } from "@/bots/reply"
 import { BotSidebarPanel, BotSidebarSheet, BotSidebarToggle } from "@/bots/bot-sidebar"
@@ -63,6 +64,8 @@ function LoadedBotPane({
   const state = chatAvatarState(chat)
   const busy = isChatBusy(chat)
   const reply = useReplyTarget(botKey(place, bot.id))
+  const voice = useVoicePhase(place, bot.id)
+  const talking = voice === "connecting" || voice === "live"
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background-full" data-bot-state={state} data-screen="mobile-bot">
       <MobileHeader
@@ -98,9 +101,9 @@ function LoadedBotPane({
       <MobileComposer
         attachmentTiles
         allowSubmitWhileBusy
+        attachments={!talking}
         above={
           <>
-            <VoiceModeBar agent={bot.spec.name} bot={bot.id} className="mb-2" place={place} />
             {reply === undefined ? null : (
               <ReplyPreview
                 className="mb-2"
@@ -114,14 +117,27 @@ function LoadedBotPane({
             <QueuedMessages className="mb-2" queue={chat.queue} replying={busy} onRemove={unqueue} onSteer={steerQueued} />
           </>
         }
-        beforeSubmit={<VoiceModeButton agent={bot.spec.name} bot={bot.id} className="size-9" disabled={offline} place={place} />}
+        beforeSubmit={
+          talking ? (
+            <VoiceControls agent={bot.spec.name} bot={bot.id} className="size-9" place={place} />
+          ) : (
+            <VoiceModeButton agent={bot.spec.name} bot={bot.id} className="size-9" disabled={offline} place={place} />
+          )
+        }
         busy={busy}
         disabled={offline}
+        field={voice === null ? undefined : <VoiceLiveStatus agent={bot.spec.name} bot={bot.id} place={place} />}
         files={draftFiles}
+        frame={(input) => (
+          <VoiceHalo bot={bot.id} place={place} radius={24}>
+            {input}
+          </VoiceHalo>
+        )}
         mentions={{ place, suggestions }}
         placeholder={offline ? "Offline — waiting to reconnect" : `Ask ${bot.spec.name}`}
         status={chat.status === "sending" ? "submitted" : busy ? "streaming" : "ready"}
-        tools={offline ? null : <BotModelMenu bot={bot.id} busy={busy} place={place} provider={bot.spec.provider} />}
+        submit={!talking}
+        tools={offline || talking ? null : <BotModelMenu bot={bot.id} busy={busy} place={place} provider={bot.spec.provider} />}
         value={draft}
         onFilesChange={setFiles}
         onStop={stop}

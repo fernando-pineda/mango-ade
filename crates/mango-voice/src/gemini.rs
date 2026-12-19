@@ -56,18 +56,6 @@ pub fn setup(model: &str, voice: &str, instruction: &str, resume: Option<&str>) 
 fn declarations() -> Value {
     json!([
         {
-            "name": SEND_TO_AGENT,
-            "behavior": "NON_BLOCKING",
-            "description": "Send a request to the agent's real chat session. Use it for any real action: code or file work, running commands, starting or checking workers, research, or anything the agent must do. The message appears in the chat as if the owner typed it.",
-            "parameters": {
-                "type": "OBJECT",
-                "properties": {
-                    "message": {"type": "STRING", "description": "The full request for the agent, in the owner's words, with every detail they gave."}
-                },
-                "required": ["message"]
-            }
-        },
-        {
             "name": CHECK_AGENT_STATUS,
             "description": "Check whether the agent is idle or working, which tools it is running now, how many messages wait in its queue, and the latest words of its current reply."
         },
@@ -107,12 +95,9 @@ pub fn text_turn(text: &str) -> String {
     .to_string()
 }
 
-pub fn tool_response(call: &FunctionCall, response: Value, silent: bool) -> String {
-    let mut answer = json!({"id": call.id, "name": call.name, "response": response});
-    if silent {
-        answer["scheduling"] = json!("SILENT");
-    }
-    json!({"toolResponse": {"functionResponses": [answer]}}).to_string()
+pub fn tool_response(call: &FunctionCall, response: Value) -> String {
+    json!({"toolResponse": {"functionResponses": [{"id": call.id, "name": call.name, "response": response}]}})
+        .to_string()
 }
 
 pub fn parse(frame: &[u8]) -> Result<Vec<ServerMessage>, String> {
@@ -123,6 +108,9 @@ pub fn parse(frame: &[u8]) -> Result<Vec<ServerMessage>, String> {
         out.push(ServerMessage::SetupComplete);
     }
     if let Some(content) = value.get("serverContent") {
+        if let Some(text) = transcript(content, "inputTranscription") {
+            out.push(ServerMessage::InputTranscript(text));
+        }
         if let Some(parts) = content
             .pointer("/modelTurn/parts")
             .and_then(Value::as_array)
@@ -135,9 +123,6 @@ pub fn parse(frame: &[u8]) -> Result<Vec<ServerMessage>, String> {
                     |error| format!("unreadable Gemini Live audio: {error}"),
                 )?));
             }
-        }
-        if let Some(text) = transcript(content, "inputTranscription") {
-            out.push(ServerMessage::InputTranscript(text));
         }
         if let Some(text) = transcript(content, "outputTranscription") {
             out.push(ServerMessage::OutputTranscript(text));
@@ -238,12 +223,7 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            [
-                SEND_TO_AGENT,
-                CHECK_AGENT_STATUS,
-                STOP_AGENT,
-                READ_RECENT_MESSAGES
-            ]
+            [CHECK_AGENT_STATUS, STOP_AGENT, READ_RECENT_MESSAGES]
         );
     }
 
@@ -277,19 +257,13 @@ mod tests {
             name: STOP_AGENT.to_owned(),
             args: json!({}),
         };
-        let loud: Value =
-            serde_json::from_str(&tool_response(&call, json!({"status": "ok"}), false)).unwrap();
-        let answer = &loud["toolResponse"]["functionResponses"][0];
+        let answered: Value =
+            serde_json::from_str(&tool_response(&call, json!({"status": "ok"}))).unwrap();
+        let answer = &answered["toolResponse"]["functionResponses"][0];
         assert_eq!(answer["id"], "c1");
         assert_eq!(answer["name"], STOP_AGENT);
         assert_eq!(answer["response"]["status"], "ok");
         assert!(answer.get("scheduling").is_none());
-        let quiet: Value =
-            serde_json::from_str(&tool_response(&call, json!({"status": "ok"}), true)).unwrap();
-        assert_eq!(
-            quiet["toolResponse"]["functionResponses"][0]["scheduling"],
-            "SILENT"
-        );
     }
 
     #[test]
@@ -310,9 +284,9 @@ mod tests {
         assert_eq!(
             parse(frame.to_string().as_bytes()).unwrap(),
             [
-                ServerMessage::Audio(vec![9, 8, 7, 6]),
-                ServerMessage::Audio(vec![9, 8, 7, 6]),
                 ServerMessage::InputTranscript("hello".to_owned()),
+                ServerMessage::Audio(vec![9, 8, 7, 6]),
+                ServerMessage::Audio(vec![9, 8, 7, 6]),
                 ServerMessage::OutputTranscript("hi there".to_owned()),
                 ServerMessage::TurnComplete,
             ]

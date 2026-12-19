@@ -1,6 +1,6 @@
 import { RiAddLine, RiCloseLine, RiErrorWarningLine, RiSteering2Line, RiTimeLine } from "@remixicon/react"
 import { useVirtualizer } from "@tanstack/react-virtual"
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 
 import { AgentThinking } from "@/components/application/agent-thinking/agent-thinking"
 import { ScrollSurface } from "@/components/application/multi-agent-chat/scroll-surface"
@@ -53,6 +53,7 @@ import {
   showChatError,
   steerQueuedChat,
   unqueueChat,
+  watchChat,
   type BotChatState,
 } from "./chat-store"
 import { ComposerAttachmentTiles } from "./composer-attachments"
@@ -63,7 +64,8 @@ import { getReplyTarget, replyTargetOf, setReplyTarget, startReply, useReplyTarg
 import { botKey, botsStore } from "./store"
 import { UserMessage } from "./user-message"
 import { followTranscript, registerStickTracker, trackStickToBottom, type StickTracker } from "./stick-to-bottom"
-import { VoiceModeBar, VoiceModeButton } from "./voice-mode"
+import { VoiceControls, VoiceHalo, VoiceLiveStatus, VoiceModeButton, VoiceReply } from "./voice-mode"
+import { useVoiceLine, useVoicePhase } from "./voice-store"
 
 export function chatAvatarState(chat: BotChatState): AvatarState {
   if (!isChatBusy(chat)) return "idle"
@@ -77,6 +79,7 @@ export function useBotChat(place: PlaceId, bot: number, replying: boolean): BotC
   const connected = placesStore.use((state) => isConnected(state.places.find((snapshot) => snapshot.place === place)))
   const listError = botsStore.use((state) => state.get(place)?.error ?? null)
   const reachable = connected && listError === null
+  useEffect(() => watchChat(place, bot), [place, bot])
   useEffect(() => {
     void loadChat(place, bot)
   }, [place, bot])
@@ -361,7 +364,9 @@ export function ChatTranscript({ place, bot, chat, offline = false }: { place: P
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null)
   const [editingId, setEditingId] = useState<number | null>(null)
   const { edit } = useChatActions(place, bot.id)
-  useStickToBottom(viewport, chat, botKey(place, bot.id))
+  const voiceLine = useVoiceLine(place, bot.id, chat.messages)
+  const followed = useMemo(() => (voiceLine === null ? chat : { chat, voiceLine }), [chat, voiceLine])
+  useStickToBottom(viewport, followed, botKey(place, bot.id))
   const editing: MessageEditing = {
     id: chat.messages.some((message) => persistedId(message) === editingId) ? editingId : null,
     offline,
@@ -375,7 +380,7 @@ export function ChatTranscript({ place, bot, chat, offline = false }: { place: P
     },
   }
   const busy = isChatBusy(chat)
-  const empty = chat.messages.length === 0 && chat.side.length === 0 && chat.live === null && chat.error === null
+  const empty = chat.messages.length === 0 && chat.side.length === 0 && chat.live === null && chat.error === null && voiceLine === null
   if (chat.status === "loading" && chat.messages.length === 0) {
     return (
       <div className="flex min-h-0 flex-1 items-center justify-center" data-chat="loading">
@@ -405,10 +410,11 @@ export function ChatTranscript({ place, bot, chat, offline = false }: { place: P
             messages={chat.messages}
             place={place}
             scrollElement={viewport}
-            trailing={chat.live !== null || chat.queue.length > 0 || chat.side.length > 0}
+            trailing={chat.live !== null || chat.queue.length > 0 || chat.side.length > 0 || voiceLine !== null}
           />
         )}
         <SideReplying bot={bot} pending={chat.side} place={place} />
+        {voiceLine === null ? null : <VoiceReply bot={bot.id} place={place} text={voiceLine} />}
         {chat.live === null ? null : chat.live.length === 0 ? (
           <AgentThinking className="px-1" label={`${bot.spec.name} is thinking`} variant="wave" />
         ) : (
@@ -505,9 +511,10 @@ export function DesktopComposer({ place, bot, chat }: { place: PlaceId; bot: Bot
   const busy = isChatBusy(chat)
   const mentions = useAgentSuggestions(place, bot.id)
   const reply = useReplyTarget(botKey(place, bot.id))
+  const voice = useVoicePhase(place, bot.id)
+  const talking = voice === "connecting" || voice === "live"
   return (
     <div className="mx-auto w-full max-w-3xl shrink-0 px-4 pt-1 pb-4" data-chat-composer="">
-      <VoiceModeBar agent={bot.spec.name} bot={bot.id} className="mb-2" place={place} />
       {reply === undefined ? null : (
         <ReplyPreview
           className="mb-2"
@@ -519,47 +526,62 @@ export function DesktopComposer({ place, bot, chat }: { place: PlaceId; bot: Bot
         />
       )}
       <QueuedMessages className="mb-2" queue={chat.queue} replying={busy} onRemove={unqueue} onSteer={steerQueued} />
-      <PromptInput
-        allowSubmitWhileBusy
-        busy={busy}
-        files={draftFiles}
-        value={draft}
-        variant="pill"
-        onFilesChange={setFiles}
-        onSubmit={submit}
-        onValueChange={setDraft}
-      >
-        <ComposerAttachmentTiles className="px-4 pt-3 pb-0" />
-        <PromptInputBody>
-          <PromptInputMentionField
-            ariaLabel={`Ask ${bot.spec.name}`}
-            className="px-5 pt-4 pb-2"
-            place={place}
-            placeholder={`Ask ${bot.spec.name}`}
-            suggestions={mentions}
-          />
-        </PromptInputBody>
-        <PromptInputToolbar className="px-3 pt-0.5 pb-3">
-          <PromptInputTools className="gap-1">
-            <PromptInputAttachButton
-              className="size-9 rounded-full text-text-secondary hover:bg-background-tertiary-default hover:text-text-primary"
-              icon={<RiAddLine size={18} />}
-              size="small"
-            />
-          </PromptInputTools>
-          <PromptInputTools className="shrink-0 gap-1">
-            <BotModelMenu bot={bot.id} busy={busy} place={place} provider={bot.spec.provider} />
-            <VoiceModeButton agent={bot.spec.name} bot={bot.id} className="size-9" place={place} />
-            <PromptInputSubmit
-              busy={busy}
-              sendLabel="Send message"
-              status={chat.status === "sending" ? "submitted" : busy ? "streaming" : "ready"}
-              stopLabel="Stop response"
-              onStop={stop}
-            />
-          </PromptInputTools>
-        </PromptInputToolbar>
-      </PromptInput>
+      <VoiceHalo bot={bot.id} place={place} radius={28}>
+        <PromptInput
+          allowSubmitWhileBusy
+          busy={busy}
+          className="bg-transparent"
+          files={draftFiles}
+          value={draft}
+          variant="pill"
+          onFilesChange={setFiles}
+          onSubmit={submit}
+          onValueChange={setDraft}
+        >
+          <ComposerAttachmentTiles className="px-4 pt-3 pb-0" />
+          <PromptInputBody>
+            {voice === null ? (
+              <PromptInputMentionField
+                ariaLabel={`Ask ${bot.spec.name}`}
+                className="px-5 pt-4 pb-2"
+                place={place}
+                placeholder={`Ask ${bot.spec.name}`}
+                suggestions={mentions}
+              />
+            ) : (
+              <VoiceLiveStatus agent={bot.spec.name} bot={bot.id} place={place} />
+            )}
+          </PromptInputBody>
+          <PromptInputToolbar className="px-3 pt-0.5 pb-3">
+            <PromptInputTools className="gap-1">
+              {talking ? null : (
+                <PromptInputAttachButton
+                  className="size-9 rounded-full text-text-secondary hover:bg-background-tertiary-default hover:text-text-primary"
+                  icon={<RiAddLine size={18} />}
+                  size="small"
+                />
+              )}
+            </PromptInputTools>
+            <PromptInputTools className="shrink-0 gap-1">
+              <BotModelMenu bot={bot.id} busy={busy} place={place} provider={bot.spec.provider} />
+              {talking ? (
+                <VoiceControls agent={bot.spec.name} bot={bot.id} className="size-9" place={place} />
+              ) : (
+                <VoiceModeButton agent={bot.spec.name} bot={bot.id} className="size-9" place={place} />
+              )}
+              {talking ? null : (
+                <PromptInputSubmit
+                  busy={busy}
+                  sendLabel="Send message"
+                  status={chat.status === "sending" ? "submitted" : busy ? "streaming" : "ready"}
+                  stopLabel="Stop response"
+                  onStop={stop}
+                />
+              )}
+            </PromptInputTools>
+          </PromptInputToolbar>
+        </PromptInput>
+      </VoiceHalo>
     </div>
   )
 }

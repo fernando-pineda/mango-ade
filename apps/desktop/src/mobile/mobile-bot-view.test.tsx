@@ -546,6 +546,7 @@ import {
   type Bot,
 } from "@/bots/ipc"
 import { botDeletionStore, botEditorStore, botSidebarStore, botsStore, shownBotStore } from "@/bots/store"
+import { voiceCallStore } from "@/bots/voice-store"
 import { placesStore } from "@/state/places"
 
 import { MobileBotView } from "./mobile-bot-view"
@@ -646,6 +647,52 @@ describe("MobileBotView header actions menu", () => {
       act(() => {
         root.unmount()
       })
+    }
+  })
+
+  it("moves the Voice Mode controls inside the haloed composer pill while a call runs", async () => {
+    voiceCallStore.set({
+      place: "host",
+      bot: TEST_BOT.id,
+      phase: "live",
+      micMuted: true,
+      agentMuted: false,
+      speaking: false,
+      micLevel: 0,
+      agentLevel: 0,
+      heard: "",
+      said: "",
+      saidAfter: 0,
+      fresh: true,
+      sent: false,
+      ownerLast: false,
+      tool: null,
+      error: null,
+    })
+    vi.stubGlobal("requestAnimationFrame", () => 0)
+    vi.stubGlobal("cancelAnimationFrame", () => undefined)
+    const root = createRoot(harness.container as unknown as HTMLElement)
+    try {
+      await act(async () => {
+        root.render(<MobileBotView onOpenDrawer={() => {}} />)
+        await flush()
+      })
+      const pill = harness.container.querySelector('[data-slot="prompt-input"]')
+      expect(harness.container.querySelector('[data-voice-halo="active"]')?.contains(pill ?? null)).toBe(true)
+      expect(pill?.getAttribute("class")).toContain("bg-transparent")
+      expect(harness.container.querySelector("[data-voice-bar]")).toBeNull()
+      expect(harness.container.querySelector("[data-voice-mode]")).toBeNull()
+      expect(harness.container.querySelector('[aria-label="Send message"]')).toBeNull()
+      for (const control of ["[data-voice-mic]", "[data-voice-speaker]", "[data-voice-end]", '[data-voice-status="live"]']) {
+        expect(pill?.querySelector(control)).not.toBeNull()
+      }
+      expect(pill?.querySelector("[data-voice-mic]")?.getAttribute("aria-pressed")).toBe("true")
+      expect(pill?.textContent).toContain("Microphone muted")
+    } finally {
+      act(() => {
+        root.unmount()
+      })
+      voiceCallStore.set(null)
     }
   })
 

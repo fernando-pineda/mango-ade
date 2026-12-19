@@ -993,6 +993,195 @@ async fn the_voice_bridge_drives_a_real_agent_chat_through_the_bots_service() {
     assert!(!replying);
 }
 
+struct VoiceIdentity;
+
+impl mango_transport::IdentitySource for VoiceIdentity {
+    async fn local(&self) -> Result<mango_transport::LocalNode, mango_transport::IdentityError> {
+        Ok(mango_transport::LocalNode {
+            user: mango_transport::UserId(1001),
+            ipv4: std::net::Ipv4Addr::LOCALHOST,
+        })
+    }
+
+    async fn whois(
+        &self,
+        _peer: std::net::SocketAddr,
+    ) -> Result<Option<mango_transport::UserId>, mango_transport::IdentityError> {
+        Ok(None)
+    }
+}
+
+struct VoiceOwner;
+
+impl mango_daemon::Callers for VoiceOwner {
+    fn examine(&self, _pid: u32) -> mango_daemon::Evidence {
+        mango_daemon::Evidence::None
+    }
+
+    fn session_with_key(&self, _key: &SessionKey) -> Option<SessionId> {
+        None
+    }
+}
+
+async fn gemini_frame(
+    socket: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+) -> serde_json::Value {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::Message;
+
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(10), socket.next())
+            .await
+            .expect("no frame from the voice service")
+            .unwrap()
+            .unwrap();
+        if let Message::Text(text) = message {
+            return serde_json::from_str(&text).unwrap();
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_spoken_request_enters_the_real_chat_and_the_reply_comes_back_as_an_agent_update() {
+    use futures_util::SinkExt;
+    use mango_protocol::voice::{GEMINI_KEY_ENTRY, Voice, VoiceRequest, VoiceResponse};
+    use mango_vault::{Entry, Password, Vault, VaultRequest, VaultResponse};
+    use mango_voice::{DaemonAgents, Pauses, VoiceConfig, VoiceService};
+    use serde_json::json;
+    use tokio_tungstenite::tungstenite::Message;
+
+    let host = Host::start();
+    let bot = create(&host).await;
+    let daemon_socket = host.dir.join("mango.sock");
+    assert_eq!(
+        host.client()
+            .await
+            .request::<Vault>(VaultRequest::Add(Entry {
+                name: GEMINI_KEY_ENTRY.to_owned(),
+                user: String::new(),
+                password: Password::new("AIza-test".to_owned()),
+                note: String::new(),
+            }))
+            .await
+            .unwrap(),
+        VaultResponse::Stored
+    );
+
+    let gemini = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let endpoint = format!("ws://{}/live", gemini.local_addr().unwrap());
+    let voice_socket = host.dir.join("voice.sock");
+    let services = mango_daemon::Services::new()
+        .with(VoiceService::with_pauses(
+            VoiceConfig {
+                state_dir: host.dir.join("voice-state"),
+                vault_dir: host.dir.join("state/mango/vault"),
+                endpoint,
+                idle_timeout: Duration::from_secs(60),
+            },
+            std::sync::Arc::new(DaemonAgents::new(daemon_socket.clone())),
+            Pauses {
+                settle: Duration::from_secs(30),
+                fallback: Duration::from_secs(30),
+            },
+        ))
+        .unwrap()
+        .identify_with(VoiceOwner);
+    let (shutdown, stopped) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(mango_daemon::serve_until(
+        mango_daemon::DaemonConfig {
+            socket: voice_socket.clone(),
+            quic_port: None,
+        },
+        VoiceIdentity,
+        services,
+        async {
+            stopped.await.ok();
+        },
+    ));
+    for _ in 0..WAIT_STEPS {
+        if voice_socket.exists() {
+            break;
+        }
+        tokio::time::sleep(WAIT_STEP).await;
+    }
+
+    let mut caller = Client::connect_unix(&voice_socket).await.unwrap();
+    let (response, _events) = caller
+        .request_stream::<Voice>(VoiceRequest::Start { bot })
+        .await
+        .unwrap();
+    assert!(
+        matches!(response, VoiceResponse::Started(_)),
+        "{response:?}"
+    );
+    let (stream, _) = tokio::time::timeout(Duration::from_secs(10), gemini.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut live = tokio_tungstenite::accept_async(stream).await.unwrap();
+    let setup = gemini_frame(&mut live).await;
+    assert!(
+        !setup["setup"]["tools"][0]["functionDeclarations"]
+            .to_string()
+            .contains("send_to_agent")
+    );
+    live.send(Message::text(json!({"setupComplete": {}}).to_string()))
+        .await
+        .unwrap();
+    live.send(Message::text(
+        json!({"serverContent": {
+            "inputTranscription": {"text": "echo from"},
+            "outputTranscription": {"text": "Passing that on."}
+        }})
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    live.send(Message::text(
+        json!({"serverContent": {"inputTranscription": {"text": " voice"}, "turnComplete": true}})
+            .to_string(),
+    ))
+    .await
+    .unwrap();
+
+    let update = gemini_frame(&mut live).await;
+    let text = update["clientContent"]["turns"][0]["parts"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(text.starts_with("[Agent update] Pip replied:"), "{text}");
+    assert!(text.contains("echo: from voice"), "{text}");
+
+    let BotsResponse::History { messages, .. } = host.request(BotsRequest::History(bot)).await
+    else {
+        panic!("no history");
+    };
+    let spoken: Vec<(Role, String)> = messages
+        .iter()
+        .map(|message| {
+            let text = message
+                .parts
+                .iter()
+                .filter_map(|part| match part {
+                    Part::Text(text) => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<String>();
+            (message.role.clone(), text)
+        })
+        .collect();
+    assert_eq!(
+        spoken,
+        [
+            (Role::User, "echo from voice".to_owned()),
+            (Role::Bot, "echo: from voice".to_owned()),
+        ]
+    );
+
+    drop(shutdown);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn bot_workers_get_their_bot_in_the_environment() {
     let host = Host::start();

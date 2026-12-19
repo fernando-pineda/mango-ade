@@ -3,11 +3,14 @@ import {
   RiMicLine,
   RiMicOffLine,
   RiSettings3Line,
+  RiStopFill,
   RiVoiceprintLine,
   RiVolumeMuteLine,
   RiVolumeUpLine,
 } from "@remixicon/react"
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
+
+import { ComposerLoader } from "@/components/application/composer-loader/composer-loader"
 
 import { Button } from "@/components/base/buttons/button"
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/base/hover-card/hover-card"
@@ -16,15 +19,19 @@ import type { PlaceId } from "@/lib/ipc"
 import { settingsSectionStore, viewStore } from "@/state/view"
 import { cx } from "@/utils/cx"
 
+import { AssistantParts } from "./chat-parts"
 import type { VoiceStatus } from "./voice-ipc"
 import {
   endVoiceMode,
+  holdVoiceCall,
   startVoiceMode,
   toggleVoiceAgentAudio,
   toggleVoiceMic,
   useVoiceCall,
-  holdVoiceCall,
+  useVoicePhase,
   useVoiceStatus,
+  voiceCallStore,
+  voiceLevel,
   type VoiceCall,
 } from "./voice-store"
 
@@ -164,111 +171,173 @@ function headline(call: VoiceCall, agent: string): string {
   if (call.phase === "ended") return "Voice Mode ended"
   if (call.phase === "connecting") return "Connecting to Gemini Live…"
   if (call.tool !== null) return (TOOL_LABELS[call.tool] ?? (() => "Working…"))(agent)
-  if (call.speaking) return "Speaking"
-  return call.micMuted ? "Microphone muted" : "Listening"
+  if (call.speaking) return "Speaking…"
+  return call.micMuted ? "Microphone muted" : "Listening…"
 }
 
-function preview(call: VoiceCall): string {
-  if (call.phase === "ended") return call.error ?? ""
-  const text = call.lastSpeaker === "owner" ? call.owner : call.agent
-  return text === "" ? "Say something to start." : text
+const HALO_COLORS: [string, string, string, string] = ["#5eead4", "#46baec", "#e633a4", "#00faa7"]
+const ATTACK = 0.45
+const DECAY = 0.08
+
+export function followVoiceLevel(element: HTMLElement): () => void {
+  let level = 0
+  let written = ""
+  let frame = 0
+  const tick = () => {
+    const target = voiceLevel(voiceCallStore.get())
+    level += (target - level) * (target > level ? ATTACK : DECAY)
+    const next = level.toFixed(3)
+    if (next !== written) element.style.setProperty("--voice-level", next)
+    written = next
+    frame = requestAnimationFrame(tick)
+  }
+  frame = requestAnimationFrame(tick)
+  return () => {
+    cancelAnimationFrame(frame)
+    element.style.removeProperty("--voice-level")
+  }
 }
 
-function Orb({ call }: { call: VoiceCall }) {
-  const value = call.speaking ? call.agentLevel : call.micLevel
-  const scale = 1 + Math.min(value, 1) * 0.25
-  return (
-    <span aria-hidden className="relative flex size-9 shrink-0 items-center justify-center" data-voice-orb="">
-      <span
-        className={cx(
-          "absolute inset-0 rounded-full transition-transform duration-100 ease-out",
-          call.phase === "ended"
-            ? "bg-background-tertiary-default"
-            : call.phase === "connecting"
-              ? "animate-pulse bg-accent-500/25"
-              : "bg-accent-500/25",
-        )}
-        style={{ transform: `scale(${String(scale)})` }}
-      />
-      <span
-        className={cx(
-          "relative size-4 rounded-full",
-          call.phase === "ended" ? "bg-foreground-icon-tertiary" : "bg-accent-500",
-        )}
-      />
-    </span>
-  )
+function prefersReducedMotion(): boolean {
+  return typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches
 }
 
-export function VoiceModeBar({
+export function VoiceHalo({
   place,
   bot,
-  agent,
+  radius,
   className,
+  children,
 }: {
   place: PlaceId
   bot: number
-  agent: string
+  radius: number
   className?: string
+  children: ReactNode
 }) {
-  const call = useVoiceCall(place, bot)
+  const phase = useVoicePhase(place, bot)
+  const halo = useRef<HTMLDivElement>(null)
+  const active = phase === "connecting" || phase === "live"
   useEffect(() => holdVoiceCall(place, bot), [place, bot])
-  if (call === null) return null
-  const ended = call.phase === "ended"
+  useEffect(() => {
+    const element = halo.current
+    if (element === null || phase !== "live" || prefersReducedMotion()) return
+    return followVoiceLevel(element)
+  }, [phase])
   return (
     <div
-      aria-label={`Voice Mode with ${agent}`}
-      className={cx(
-        "flex items-center gap-3 rounded-2xl border border-separator-border bg-background-primary-default py-2 ps-2.5 pe-2 shadow-xs",
-        className,
-      )}
-      data-voice-bar=""
-      data-voice-phase={call.phase}
-      role="region"
+      ref={halo}
+      className={cx("relative", className)}
+      data-voice-halo={active ? "active" : "idle"}
     >
-      <Orb call={call} />
-      <div className="flex min-w-0 flex-1 flex-col" aria-live="polite">
-        <p className="truncate text-body-2-medium text-text-primary">{headline(call, agent)}</p>
-        <p className={cx("truncate text-caption-1-regular", ended ? "text-text-destructive" : "text-text-secondary")} data-voice-transcript="">
-          {preview(call)}
+      <span
+        aria-hidden
+        className="pointer-events-none absolute"
+        data-voice-aura=""
+        style={{
+          inset: "calc(var(--voice-level, 0) * -12px - 2px)",
+          borderRadius: `calc(${String(radius)}px + var(--voice-level, 0) * 12px + 2px)`,
+          background: `linear-gradient(90deg, ${HALO_COLORS.join(", ")})`,
+          filter: "blur(calc(8px + var(--voice-level, 0) * 16px))",
+          opacity: active ? "calc(0.18 + var(--voice-level, 0) * 0.7)" : 0,
+          transition: "opacity 450ms ease",
+        }}
+      />
+      <ComposerLoader active={active} colors={HALO_COLORS} radius={radius}>
+        {children}
+      </ComposerLoader>
+    </div>
+  )
+}
+
+const BARS = [0.55, 1, 0.75, 0.4]
+
+export function VoiceLiveStatus({ place, bot, agent }: { place: PlaceId; bot: number; agent: string }) {
+  const call = useVoiceCall(place, bot)
+  if (call === null) return null
+  if (call.phase === "ended") {
+    return (
+      <div className="flex min-h-12 items-center gap-2 px-4 pt-3 pb-1" data-voice-status="ended" role="alert">
+        <p className="min-w-0 flex-1 text-body-2-regular text-text-destructive">{call.error ?? "Voice Mode ended"}</p>
+        <Button iconOnly aria-label="Dismiss" data-voice-dismiss="" leadingIcon={RiCloseLine} size="small" variant="quiet" onClick={endVoiceMode} />
+      </div>
+    )
+  }
+  const live = call.phase === "live" && !call.micMuted
+  return (
+    <div aria-live="polite" className="flex min-h-12 min-w-0 items-center gap-3 px-4 pt-3 pb-1" data-voice-status={call.phase}>
+      <span aria-hidden className="flex h-5 shrink-0 items-center gap-0.5" data-voice-bars="">
+        {BARS.map((weight, index) => (
+          <span
+            key={index}
+            className={cx("h-full w-1 origin-center rounded-full", live ? "bg-accent-500" : "bg-foreground-icon-tertiary")}
+            style={{ transform: `scaleY(calc(0.25 + var(--voice-level, 0) * ${String(weight * 0.75)}))` }}
+          />
+        ))}
+      </span>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <p className="truncate text-caption-1-medium text-text-tertiary">{headline(call, agent)}</p>
+        <p className={cx("truncate text-body-regular", call.heard === "" ? "text-text-tertiary" : "text-text-primary")} data-voice-heard="">
+          {call.heard === "" ? `Talk to ${agent}…` : call.heard}
         </p>
       </div>
-      {ended ? (
-        <Button
-          iconOnly
-          aria-label="Dismiss"
-          leadingIcon={RiCloseLine}
-          size="small"
-          variant="quiet"
-          onClick={endVoiceMode}
-        />
-      ) : (
-        <div className="flex shrink-0 items-center gap-1">
-          <Button
-            iconOnly
-            aria-label={call.micMuted ? "Unmute microphone" : "Mute microphone"}
-            aria-pressed={call.micMuted}
-            data-voice-mic=""
-            leadingIcon={call.micMuted ? RiMicOffLine : RiMicLine}
-            size="small"
-            variant="quiet"
-            onClick={toggleVoiceMic}
-          />
-          <Button
-            iconOnly
-            aria-label={call.agentMuted ? `Unmute ${agent}` : `Mute ${agent}`}
-            aria-pressed={call.agentMuted}
-            data-voice-speaker=""
-            leadingIcon={call.agentMuted ? RiVolumeMuteLine : RiVolumeUpLine}
-            size="small"
-            variant="quiet"
-            onClick={toggleVoiceAgentAudio}
-          />
-          <Button data-voice-end="" size="small" variant="danger" onClick={endVoiceMode}>
-            End
-          </Button>
-        </div>
-      )}
+    </div>
+  )
+}
+
+export function VoiceControls({ place, bot, agent, className }: { place: PlaceId; bot: number; agent: string; className?: string }) {
+  const call = useVoiceCall(place, bot)
+  if (call === null || call.phase === "ended") return null
+  return (
+    <>
+      <PromptInputButton
+        active={call.micMuted}
+        aria-label={call.micMuted ? "Unmute microphone" : "Mute microphone"}
+        aria-pressed={call.micMuted}
+        className={cx("rounded-full", call.micMuted && "text-text-destructive hover:text-text-destructive", className)}
+        data-voice-mic=""
+        onClick={toggleVoiceMic}
+      >
+        {call.micMuted ? <RiMicOffLine size={18} /> : <RiMicLine size={18} />}
+      </PromptInputButton>
+      <PromptInputButton
+        active={call.agentMuted}
+        aria-label={call.agentMuted ? `Unmute ${agent}` : `Mute ${agent}`}
+        aria-pressed={call.agentMuted}
+        className={cx("rounded-full", className)}
+        data-voice-speaker=""
+        onClick={toggleVoiceAgentAudio}
+      >
+        {call.agentMuted ? <RiVolumeMuteLine size={18} /> : <RiVolumeUpLine size={18} />}
+      </PromptInputButton>
+      <PromptInputButton
+        aria-label="End Voice Mode"
+        className={cx("rounded-full bg-background-tertiary-default text-text-destructive hover:bg-background-tertiary-hover hover:text-text-destructive", className)}
+        data-voice-end=""
+        title="End Voice Mode"
+        onClick={endVoiceMode}
+      >
+        <RiStopFill size={16} />
+      </PromptInputButton>
+    </>
+  )
+}
+
+export function VoiceReply({ place, bot, text }: { place: PlaceId; bot: number; text: string }) {
+  return (
+    <div data-voice-reply="">
+      <AssistantParts
+        live
+        header={
+          <p className="flex items-center gap-1 text-caption-1-regular text-text-tertiary">
+            <RiVoiceprintLine aria-hidden size={12} />
+            Voice
+          </p>
+        }
+        messageKey="voice"
+        owner={{ place, bot }}
+        parts={[{ type: "text", text }]}
+      />
     </div>
   )
 }

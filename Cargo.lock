@@ -2710,6 +2710,7 @@ version = "2.9.0"
 dependencies = [
  "base64 0.22.1",
  "clap",
+ "futures-util",
  "mango-apps",
  "mango-bots",
  "mango-bus",
@@ -2735,6 +2736,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-tungstenite",
 ]
 
 [[package]]

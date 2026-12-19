@@ -4,7 +4,8 @@ use std::pin::Pin;
 
 use mango_client::Client;
 use mango_protocol::bots::{
-    Action, BotEvent, BotId, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage, Part, Role,
+    Action, BotEvent, BotId, Bots, BotsError, BotsRequest, BotsResponse, ChatMessage, Part,
+    QueuedMessage, Role,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -40,6 +41,7 @@ pub trait Agents: Send + Sync + 'static {
     fn send(&self, bot: BotId, text: String) -> Answer<'_, ()>;
     fn status(&self, bot: BotId) -> Answer<'_, Status>;
     fn stop(&self, bot: BotId) -> Answer<'_, ()>;
+    fn withdraw(&self, bot: BotId, text: String) -> Answer<'_, bool>;
     fn recent(&self, bot: BotId, limit: usize) -> Answer<'_, Vec<Line>>;
     fn replies(&self, bot: BotId) -> Answer<'_, mpsc::Receiver<String>>;
 }
@@ -81,7 +83,7 @@ impl DaemonAgents {
             } => Ok(History {
                 messages,
                 replying,
-                queued: queue.len(),
+                queue,
             }),
             other => Err(format!("unexpected answer {other:?}")),
         }
@@ -91,7 +93,7 @@ impl DaemonAgents {
 struct History {
     messages: Vec<ChatMessage>,
     replying: Option<Vec<Part>>,
-    queued: usize,
+    queue: Vec<QueuedMessage>,
 }
 
 impl Agents for DaemonAgents {
@@ -134,6 +136,19 @@ impl Agents for DaemonAgents {
 
     fn stop(&self, bot: BotId) -> Answer<'_, ()> {
         Box::pin(async move { self.request(BotsRequest::Stop(bot)).await.map(drop) })
+    }
+
+    fn withdraw(&self, bot: BotId, text: String) -> Answer<'_, bool> {
+        Box::pin(async move {
+            let queued = self.history(bot).await?.queue;
+            match queued.iter().rev().find(|queued| queued.text == text) {
+                Some(queued) => self
+                    .request(BotsRequest::Unqueue { bot, id: queued.id })
+                    .await
+                    .map(|_| true),
+                None => Ok(false),
+            }
+        })
     }
 
     fn recent(&self, bot: BotId, limit: usize) -> Answer<'_, Vec<Line>> {
@@ -205,7 +220,7 @@ fn status(history: &History) -> Status {
                 _ => None,
             })
             .collect(),
-        queued: history.queued,
+        queued: history.queue.len(),
         latest: Some(tail(&message_text(parts), SNIPPET_CHARS)).filter(|text| !text.is_empty()),
     }
 }
@@ -290,6 +305,15 @@ mod tests {
 
     use super::*;
 
+    fn queued(id: u64) -> QueuedMessage {
+        QueuedMessage {
+            id,
+            text: String::new(),
+            attachments: Vec::new(),
+            queued_at_ms: 0,
+        }
+    }
+
     fn message(role: Role, text: &str) -> ChatMessage {
         ChatMessage {
             id: 1,
@@ -354,7 +378,7 @@ mod tests {
                 },
                 Part::Text("into it".to_owned()),
             ]),
-            queued: 2,
+            queue: vec![queued(1), queued(2)],
         };
         assert_eq!(
             status(&history),
@@ -368,7 +392,7 @@ mod tests {
         let idle = History {
             messages: Vec::new(),
             replying: None,
-            queued: 0,
+            queue: Vec::new(),
         };
         assert_eq!(
             status(&idle),

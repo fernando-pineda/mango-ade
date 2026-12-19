@@ -28,7 +28,7 @@ import { EMPTY_CHAT, forgetChat, type BotChatState } from "./chat-store"
 import { getBotDraft, getBotDraftFiles, setBotDraft, setBotDraftFiles } from "./drafts"
 import { botBeginUpload, botDiscardUploads, sendToBot, type Bot } from "./ipc"
 import { getReplyTarget, setReplyTarget } from "./reply"
-import { voiceStatusStore } from "./voice-store"
+import { voiceCallStore, voiceStatusStore, type VoiceCall } from "./voice-store"
 
 const BOT: Bot = {
   id: 1,
@@ -305,5 +305,89 @@ describe("desktop composer draft attachments", () => {
     expect(vi.mocked(sendToBot).mock.calls[0]?.[2].images).toEqual([{ mimeType: "image/png", name: attachment.name, upload: "up-1", size: attachment.file.size }])
     expect(getBotDraftFiles("host", 1)).toEqual([])
     expect(revoke).toHaveBeenCalledWith(attachment.url)
+  })
+})
+
+const CALL: VoiceCall = {
+  place: "host",
+  bot: 1,
+  phase: "live",
+  micMuted: false,
+  agentMuted: false,
+  speaking: true,
+  micLevel: 0,
+  agentLevel: 0.4,
+  heard: "and the docs",
+  said: "On it, checking the logs.",
+  saidAfter: 4,
+  fresh: false,
+  sent: false,
+  ownerLast: false,
+  tool: null,
+  error: null,
+}
+
+describe("Voice Mode in the desktop chat", () => {
+  afterEach(() => {
+    voiceCallStore.set(null)
+  })
+
+  it("streams what Gemini says into a brand-new chat, after the sent request and before the agent's own live reply", () => {
+    voiceCallStore.set(CALL)
+    const fresh = renderToStaticMarkup(<ChatTranscript bot={BOT} chat={{ ...EMPTY_CHAT, status: "idle" }} place="host" />)
+    expect(fresh).not.toContain('data-chat="empty"')
+    expect(fresh).toContain("data-voice-reply")
+    expect(fresh).toContain("On it, checking the logs.")
+
+    const sent = { id: 5, role: "user" as const, parts: [{ type: "text" as const, text: "check the logs" }], sentAtMs: 1 }
+    const working = renderToStaticMarkup(
+      <ChatTranscript bot={BOT} chat={{ ...EMPTY_CHAT, status: "streaming", messages: [sent], live: [{ type: "text", text: "Reading the logs now" }] }} place="host" />,
+    )
+    expect(working.indexOf("check the logs")).toBeGreaterThan(-1)
+    expect(working.indexOf("check the logs")).toBeLessThan(working.indexOf("data-voice-reply"))
+    expect(working.indexOf("data-voice-reply")).toBeLessThan(working.indexOf("Reading the logs now"))
+    expect(working.match(/On it, checking the logs\./g)).toHaveLength(1)
+
+    const answered = { id: 6, role: "assistant" as const, parts: [{ type: "text" as const, text: "Logs are clean." }], sentAtMs: 2 }
+    const done = renderToStaticMarkup(<ChatTranscript bot={BOT} chat={{ ...EMPTY_CHAT, status: "idle", messages: [sent, answered] }} place="host" />)
+    expect(done).toContain("Logs are clean.")
+    expect(done).not.toContain("data-voice-reply")
+
+    voiceCallStore.set(null)
+    expect(renderToStaticMarkup(<ChatTranscript bot={BOT} chat={{ ...EMPTY_CHAT, status: "idle" }} place="host" />)).toContain('data-chat="empty"')
+  })
+
+  it("wraps the composer in the halo and moves mute, speaker and end inside it while Voice Mode runs", () => {
+    const idle = composer({ ...EMPTY_CHAT, status: "idle" })
+    expect(idle).toContain('data-voice-halo="idle"')
+    expect(idle).toContain("bui-composer-loader-rect")
+    expect(idle).toContain("bg-transparent")
+    expect(idle).toContain("data-voice-mode=")
+    expect(idle).not.toContain("data-voice-mic")
+
+    voiceCallStore.set(CALL)
+    const live = composer({ ...EMPTY_CHAT, status: "idle" })
+    expect(live).toContain('data-voice-halo="active"')
+    expect(live).not.toContain("data-voice-bar=")
+    expect(live).not.toContain("data-voice-mode=")
+    expect(live).not.toContain("data-composer-send")
+    expect(live).not.toContain('role="textbox"')
+    expect(live).not.toContain("data-prompt-attach")
+    expect(live).toContain("and the docs")
+    const form = live.indexOf('data-slot="prompt-input"')
+    const status = live.indexOf('data-voice-status="live"')
+    const mic = live.indexOf("data-voice-mic")
+    const speaker = live.indexOf("data-voice-speaker")
+    const end = live.indexOf("data-voice-end")
+    expect(form).toBeGreaterThan(-1)
+    expect(form).toBeLessThan(status)
+    expect(status).toBeLessThan(mic)
+    expect(mic).toBeLessThan(speaker)
+    expect(speaker).toBeLessThan(end)
+    expect(live.indexOf("</form>")).toBeGreaterThan(end)
+
+    const busy = composer({ ...EMPTY_CHAT, status: "streaming", live: [] })
+    expect(busy).not.toContain("data-composer-stop")
+    expect(busy.match(/data-voice-end/g)).toHaveLength(1)
   })
 })
