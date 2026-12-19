@@ -357,6 +357,8 @@ pub struct DesignComment {
     pub number: u32,
     pub target_node_ids: Vec<String>,
     pub pin: Option<Pin>,
+    #[serde(default)]
+    pub theme: Option<Theme>,
     pub author: CommentAuthor,
     pub author_bot_id: Option<u64>,
     pub body: String,
@@ -373,6 +375,8 @@ pub struct NewComment {
     pub target_node_ids: Vec<String>,
     #[serde(default)]
     pub pin: Option<Pin>,
+    #[serde(default)]
+    pub theme: Option<Theme>,
     #[serde(default)]
     pub author: CommentAuthor,
     #[serde(default)]
@@ -574,6 +578,7 @@ mod tests {
                         y_pct: 20.0,
                         theme: Theme::Dark,
                     }),
+                    theme: Some(Theme::Dark),
                     author: CommentAuthor::Owner,
                     author_bot_id: None,
                     body: "b".to_owned(),

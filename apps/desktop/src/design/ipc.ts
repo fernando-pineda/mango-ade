@@ -91,6 +91,7 @@ export const commentSchema = v.object({
   number: v.number(),
   targetNodeIds: v.array(v.string()),
   pin: v.nullish(v.object({ nodeId: v.string(), xPct: v.number(), yPct: v.number(), theme: themeSchema }), null),
+  theme: v.nullish(themeSchema, null),
   author: authorSchema,
   authorBotId: v.nullish(v.number(), null),
   body: v.string(),

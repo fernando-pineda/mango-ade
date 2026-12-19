@@ -223,6 +223,7 @@ mod tests {
             comment: NewComment {
                 target_node_ids: vec!["welcome".to_owned()],
                 pin: None,
+                theme: None,
                 author: crate::family::CommentAuthor::Agent,
                 author_bot_id: Some(9),
                 body: "done".to_owned(),

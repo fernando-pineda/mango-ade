@@ -58,6 +58,32 @@ describe("comment delivery", () => {
     ])
   })
 
+  it("captures and labels a bulk comment in the theme it was saved in, whatever theme is active when sent", () => {
+    const journey = sampleJourney()
+    const savedDark = sampleComment({ pin: null, theme: "dark", targetNodeIds: ["welcome"] })
+    const dark = buildReview(journey, [savedDark], "light")
+    expect(dark.text).toContain("Frames (1, dark theme):")
+    expect(dark.shots.map((shot) => shot.assetId)).toEqual(["a2"])
+    const savedLight = sampleComment({ pin: null, theme: "light", targetNodeIds: ["welcome"] })
+    const light = buildReview(journey, [savedLight], "dark")
+    expect(light.text).toContain("Frames (1, light theme):")
+    expect(light.shots.map((shot) => shot.assetId)).toEqual(["a1"])
+  })
+
+  it("falls back to the active theme for a bulk comment saved without one", () => {
+    const legacy = sampleComment({ pin: null, theme: null, targetNodeIds: ["welcome"] })
+    const review = buildReview(sampleJourney(), [legacy], "dark")
+    expect(review.text).toContain("Frames (1, dark theme):")
+    expect(review.shots.map((shot) => shot.assetId)).toEqual(["a2"])
+  })
+
+  it("keeps the pin theme authoritative over the comment theme", () => {
+    const pinned = sampleComment({ theme: "light" })
+    const review = buildReview(sampleJourney(), [pinned], "light")
+    expect(review.text).toContain("dark theme.")
+    expect(review.shots.map((shot) => shot.assetId)).toEqual(["a2"])
+  })
+
   it("names the frames whose screenshots did not fit in a single comment", () => {
     const journey = wideJourney(9)
     const comment = sampleComment({ pin: null, targetNodeIds: journey.graph.nodes.map((node) => node.id) })
@@ -80,8 +106,8 @@ describe("comment delivery", () => {
   it("saves a comment as pending without sending anything to the agent", async () => {
     const saved = sampleComment()
     vi.mocked(ipc.addComment).mockResolvedValue(saved)
-    await submitComment({ targetNodeIds: ["welcome"], pin: { nodeId: "welcome", xPct: 42, yPct: 80, theme: "dark" }, body: "Make the button larger" }, 3)
-    expect(ipc.addComment).toHaveBeenCalledWith("local", 7, { targetNodeIds: ["welcome"], pin: { nodeId: "welcome", xPct: 42, yPct: 80, theme: "dark" }, body: "Make the button larger" })
+    await submitComment({ targetNodeIds: ["welcome"], pin: { nodeId: "welcome", xPct: 42, yPct: 80, theme: "dark" }, theme: "dark", body: "Make the button larger" }, 3)
+    expect(ipc.addComment).toHaveBeenCalledWith("local", 7, { targetNodeIds: ["welcome"], pin: { nodeId: "welcome", xPct: 42, yPct: 80, theme: "dark" }, theme: "dark", body: "Make the button larger" })
     expect(ipc.updateJourney).not.toHaveBeenCalled()
     expect(sendChat).not.toHaveBeenCalled()
     expect(steerChat).not.toHaveBeenCalled()
@@ -95,7 +121,7 @@ describe("comment delivery", () => {
     update(() => ({ journey }))
     vi.mocked(ipc.updateJourney).mockResolvedValue({ ...journey, authorBotId: 5 })
     vi.mocked(ipc.addComment).mockResolvedValue(sampleComment({ pin: null, targetNodeIds: ["welcome", "email"] }))
-    await submitComment({ targetNodeIds: ["welcome", "email"], pin: null, body: "Tighten spacing" }, 5)
+    await submitComment({ targetNodeIds: ["welcome", "email"], pin: null, theme: "light", body: "Tighten spacing" }, 5)
     expect(ipc.updateJourney).toHaveBeenCalledWith("local", 7, { authorBotId: 5 })
     expect(designStore.get().journey?.authorBotId).toBe(5)
     expect(sendChat).not.toHaveBeenCalled()

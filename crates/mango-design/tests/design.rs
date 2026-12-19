@@ -252,6 +252,7 @@ fn owner_comment(targets: &[&str], pin: Option<Pin>) -> NewComment {
     NewComment {
         target_node_ids: targets.iter().map(|id| (*id).to_owned()).collect(),
         pin,
+        theme: None,
         author: CommentAuthor::Owner,
         author_bot_id: None,
         body: "Make the button larger".to_owned(),
@@ -408,6 +409,7 @@ async fn pinned_and_bulk_comments_are_persisted_replied_and_resolved() {
         })
         .await;
     assert_eq!(pinned.number, 1);
+    assert_eq!(pinned.theme, Some(Theme::Dark));
     assert_eq!(pinned.pin, Some(pin));
     assert_eq!(pinned.status, CommentStatus::Open);
     let bulk = daemon
@@ -418,6 +420,7 @@ async fn pinned_and_bulk_comments_are_persisted_replied_and_resolved() {
         .await;
     assert_eq!(bulk.number, 2);
     assert_eq!(bulk.target_node_ids, vec!["welcome", "error"]);
+    assert_eq!(bulk.theme, None);
     let delivered = daemon
         .comment(DesignRequest::MarkDelivered {
             journey: journey.id,
@@ -486,6 +489,74 @@ async fn pinned_and_bulk_comments_are_persisted_replied_and_resolved() {
         DesignResponse::Done
     );
     daemon.stop().await;
+}
+
+#[tokio::test]
+async fn bulk_comments_keep_the_theme_they_were_saved_in_across_restarts() {
+    let mut daemon = Daemon::start().await;
+    let (journey, _, _) = seed(&mut daemon).await;
+    let bulk = daemon
+        .comment(DesignRequest::AddComment {
+            journey: journey.id,
+            comment: NewComment {
+                theme: Some(Theme::Dark),
+                ..owner_comment(&["welcome", "error"], None)
+            },
+        })
+        .await;
+    assert_eq!(bulk.theme, Some(Theme::Dark));
+    let pinned = daemon
+        .comment(DesignRequest::AddComment {
+            journey: journey.id,
+            comment: NewComment {
+                theme: Some(Theme::Light),
+                ..owner_comment(
+                    &["welcome"],
+                    Some(Pin {
+                        node_id: "welcome".to_owned(),
+                        x_pct: 10.0,
+                        y_pct: 20.0,
+                        theme: Theme::Dark,
+                    }),
+                )
+            },
+        })
+        .await;
+    assert_eq!(pinned.theme, Some(Theme::Dark));
+    let dir = daemon.stop().await;
+    let mut daemon = Daemon::start_in(dir).await;
+    match daemon.ask(DesignRequest::ListComments(journey.id)).await {
+        DesignResponse::Comments(comments) => assert_eq!(comments, vec![bulk, pinned]),
+        other => panic!("{other:?}"),
+    }
+    daemon.stop().await;
+}
+
+#[test]
+fn comments_saved_before_themes_were_kept_load_without_one() {
+    let legacy = serde_json::json!({
+        "id": 1,
+        "journeyId": 1,
+        "number": 1,
+        "targetNodeIds": ["welcome", "error"],
+        "pin": null,
+        "author": "owner",
+        "authorBotId": null,
+        "body": "Tighten spacing",
+        "status": "open",
+        "replies": [],
+        "deliveredAtMs": null,
+        "createdAtMs": 1,
+        "updatedAtMs": 1,
+    });
+    let comment: DesignComment = serde_json::from_value(legacy).unwrap();
+    assert_eq!(comment.theme, None);
+    let new: NewComment = serde_json::from_value(serde_json::json!({
+        "targetNodeIds": ["welcome"],
+        "body": "Tighten spacing",
+    }))
+    .unwrap();
+    assert_eq!(new.theme, None);
 }
 
 #[tokio::test]

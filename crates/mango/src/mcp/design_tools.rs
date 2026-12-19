@@ -90,7 +90,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "design_list_comments",
-            description: "List the owner's review comments on a journey: number, body, target frame ids (several for a bulk comment), the pin (frame id, x/y percent and theme) when it was dropped on a screenshot, replies and status.",
+            description: "List the owner's review comments on a journey: number, body, target frame ids (several for a bulk comment), the pin (frame id, x/y percent and theme) when it was dropped on a screenshot, the theme a bulk comment was written in, replies and status.",
             input_schema: || {
                 journey_and(
                     json!({ "status": { "type": "string", "enum": ["open", "resolved", "all"], "default": "open" } }),
