@@ -131,6 +131,27 @@ describe("quote author avatar", () => {
 })
 
 describe("QuotedReply", () => {
+  it("stays full width by default and hugs its content when fit is set", () => {
+    const reply = { messageId: 9, author: "Bob", excerpt: "hello there" }
+    act(() => {
+      root.render(
+        <>
+          <QuotedReply place="mac" reply={reply} />
+          <QuotedReply fit place="mac" reply={reply} />
+        </>,
+      )
+    })
+    const [full, compact] = host.querySelectorAll("[data-quoted-reply]")
+    expect(full?.className).toMatch(/(^|\s)w-full(\s|$)/)
+    expect(full?.className).not.toContain("w-fit")
+    expect(compact?.className).toContain("w-fit max-w-full")
+    expect(compact?.className).not.toMatch(/(^|\s)w-full(\s|$)/)
+    const excerpt = compact?.lastElementChild?.className ?? ""
+    expect(excerpt).toContain("line-clamp-2")
+    expect(excerpt).toContain("max-w-full")
+    expect(excerpt).not.toMatch(/(^|\s)w-full(\s|$)/)
+  })
+
   it("jumps to the quoted message when it is pressed", () => {
     const jump = vi.fn()
     act(() => {

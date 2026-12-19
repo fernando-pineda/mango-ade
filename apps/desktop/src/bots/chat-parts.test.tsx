@@ -51,8 +51,12 @@ describe("chat horizontal containment", () => {
     expect(plain).toContain('data-quoted-reply="4"')
     expect(plain.indexOf("data-quoted-reply")).toBeLessThan(plain.indexOf("sounds good"))
     expect(plain).not.toContain("data-bubble")
+    expect(plain).toMatch(/class="flex min-w-0 cursor-pointer flex-col[^"]* w-fit max-w-full" data-quoted-reply="4"/)
+    expect(plain).toContain("[overflow-wrap:anywhere] max-w-full")
     const bubbled = renderToStaticMarkup(<UserParts bubble owner={owner} parts={parts} sentAtMs={1_700_000_000_000} />)
     expect(bubbled).toMatch(/data-bubble="user"[^>]*><button[^>]*data-quoted-reply="4"/)
+    expect(bubbled).toMatch(/class="flex min-w-0 cursor-pointer flex-col[^"]* w-full" data-quoted-reply="4"/)
+    expect(bubbled).toContain("[overflow-wrap:anywhere] w-full")
     expect(bubbled).toContain("data-bubble-time")
   })
 
