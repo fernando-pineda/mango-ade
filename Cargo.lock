@@ -2706,7 +2706,7 @@ dependencies = [
 
 [[package]]
 name = "mango"
-version = "2.9.0"
+version = "2.10.0"
 dependencies = [
  "base64 0.22.1",
  "clap",
@@ -2741,7 +2741,7 @@ dependencies = [
 
 [[package]]
 name = "mango-apps"
-version = "2.9.0"
+version = "2.10.0"
 dependencies = [
  "mango-client",
  "mango-daemon",
@@ -2757,7 +2757,7 @@ dependencies = [
 
 [[package]]
 name = "mango-bots"
-version = "2.9.0"
+version = "2.10.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -2786,7 +2786,7 @@ dependencies = [
 
 [[package]]
 name = "mango-bus"
-version = "2.9.0"
+version = "2.10.0"
 dependencies = [
  "futures-util",
  "mango-client",
@@ -2800,7 +2800,7 @@ dependencies = [
 
 [[package]]
 name = "mango-client"
-version = "2.9.0"
+version = "2.10.0"
 dependencies = [
  "futures-util",
  "mango-protocol",
@@ -2812,7 +2812,7 @@ dependencies = [
 
 [[package]]
 name = "mango-computer-use"
-version = "2.9.0"
+version = "2.10.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2830,7 +2830,7 @@ dependencies = [
 
 [[package]]
 name = "mango-daemon"
-version = "2.9.0"
+version = "2.10.0"
 dependencies = [
  "futures-util",
  "getrandom 0.4.3",
@@ -2847,7 +2847,7 @@ dependencies = [
 
 [[package]]
 name = "mango-design"
-version = "2.9.0"
+version = "2.10.0"
 dependencies = [
  "mango-client",
  "mango-daemon",
@@ -2864,7 +2864,7 @@ dependencies = [
 
 [[package]]
 name = "mango-desktop"
-version = "2.9.0"
+version = "2.10.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -2915,7 +2915,7 @@ dependencies = [
 
 [[package]]
 name = "mango-display"
-version = "2.9.0"
+version = "2.10.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -2940,7 +2940,7 @@ dependencies = [
 
 [[package]]
 name = "mango-files"
-version = "2.9.0"
+version = "2.10.0"
 dependencies = [
  "getrandom 0.4.3",
  "mango-client",
@@ -2956,7 +2956,7 @@ dependencies = [
 
 [[package]]
 name = "mango-host"
-version = "2.9.0"
+version = "2.10.0"
 dependencies = [
  "mango-daemon",
  "mango-protocol",
@@ -2970,7 +2970,7 @@ dependencies = [
 
 [[package]]
 name = "mango-media"
-version = "2.9.0"
+version = "2.10.0"
 dependencies = [
  "image",
  "serde",
@@ -2981,7 +2981,7 @@ dependencies = [
 
 [[package]]
 name = "mango-protocol"
-version = "2.9.0"
+version = "2.10.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -2995,7 +2995,7 @@ dependencies = [
 
 [[package]]
 name = "mango-push"
-version = "2.9.0"
+version = "2.10.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -3016,7 +3016,7 @@ dependencies = [
 
 [[package]]
 name = "mango-push-relay"
-version = "2.9.0"
+version = "2.10.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3036,7 +3036,7 @@ dependencies = [
 
 [[package]]
 name = "mango-session"
-version = "2.9.0"
+version = "2.10.0"
 dependencies = [
  "alacritty_terminal",
  "futures-util",
@@ -3062,7 +3062,7 @@ dependencies = [
 
 [[package]]
 name = "mango-test-support"
-version = "2.9.0"
+version = "2.10.0"
 dependencies = [
  "rustix",
  "sysinfo",
@@ -3070,7 +3070,7 @@ dependencies = [
 
 [[package]]
 name = "mango-transport"
-version = "2.9.0"
+version = "2.10.0"
 dependencies = [
  "quinn",
  "rcgen",
@@ -3083,7 +3083,7 @@ dependencies = [
 
 [[package]]
 name = "mango-vault"
-version = "2.9.0"
+version = "2.10.0"
 dependencies = [
  "mango-client",
  "mango-daemon",
@@ -3099,7 +3099,7 @@ dependencies = [
 
 [[package]]
 name = "mango-voice"
-version = "2.9.0"
+version = "2.10.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -3119,7 +3119,7 @@ dependencies = [
 
 [[package]]
 name = "mango-widgets"
-version = "2.9.0"
+version = "2.10.0"
 dependencies = [
  "jiff 1.0.3",
  "mango-client",

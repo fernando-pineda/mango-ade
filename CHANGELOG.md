@@ -2,6 +2,24 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## v2.10.0 (2026-12-18)
+
+### Features
+
+- **live-control**: Live Control plans turns locally on this Mac with the Mango Live v2 model served by `llama-server` (Cerebras stays an optional engine); model selection picks the newest `mango-live-vN` file in `live-models` and the smallest file within that version; adds a single Whisper voice engine with a glass pill that reads the screen as soon as speech starts and ends turns sooner while waiting for unfinished phrases; Live Control lives in its pill and in Settings, leaving `Agents | Apps | Design` in the sidebar (#306)
+- **voice**: live voice chat auto-dispatches each finished owner utterance to the persistent agent through the normal chat queue (250 ms settle after the model answers, `TurnComplete` flush, 2 s fallback, overlap/barge-in handling, `stop_agent` cancels pending utterances and best-effort unqueues ones sent in the same turn, unreachable agent produces a spoken note); removes the `send_to_agent` Gemini tool; replaces `VoiceModeBar` with inline controls and a reactive aura composer (`ComposerLoader`) on desktop and mobile while streaming a transient Voice line until the agent reply lands (#305)
+
+### Fixes
+
+- **desktop**: quoted reply cards in 1:1 chats hug their text (`w-fit max-w-full`) instead of stretching across the row, while group bubbles keep full width (#304)
+- **desktop**: 1:1 chats render plain without outer bubbles, and folders support animated drag-and-drop reordering (#303)
+- **repo**: removed stray root `package.json`, `pnpm-lock.yaml`, and `node_modules/` metadata committed in #306
+
+### Changes
+
+- **desktop**: removed the standalone `Scheduled` sidebar/drawer tab on desktop and mobile; scheduled tasks stay per agent through each agent's `Scheduled tasks` entry and the `schedule_*` MCP tools (#302)
+- **protocol**: Bots protocol 29 and Voice protocol 1 unchanged; `@mango-ade/tools` stays 0.7.0
+
 ## v2.9.0 (2026-12-18)
 
 ### Features
