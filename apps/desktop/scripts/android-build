@@ -39,6 +39,7 @@ if [[ ! -d src-tauri/gen/android ]]; then
   pnpm tauri android init --ci --skip-targets-install
 fi
 python3 scripts/android_project.py overlay src-tauri/android src-tauri/icons/android src-tauri/gen/android
+python3 scripts/android_project.py auto src-tauri/android-auto src-tauri/gen/android "${ANDROID_AUTO:-0}"
 if [[ "$prepare_only" -eq 1 ]]; then
   exit 0
 fi

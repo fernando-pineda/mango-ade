@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "updatedAtMs": 1797622677648,
+  "agents": [
+    {
+      "place": "studio",
+      "bot": 4,
+      "name": "Launch",
+      "avatar": {
+        "shape": "cloud",
+        "color": "#7fd08a"
+      },
+      "section": "needsYou",
+      "status": "needsYou",
+      "subtitle": "Needs you · Approve the deploy to production",
+      "reply": "Staging is green. I need your approval to ship v2.10 to production."
+    },
+    {
+      "place": "studio",
+      "bot": 7,
+      "name": "Chief",
+      "avatar": {
+        "shape": "pocket",
+        "color": "#9b7cf2"
+      },
+      "section": "pinned",
+      "status": "newReply",
+      "subtitle": "New reply · 9:12",
+      "reply": "Your morning brief is ready: 3 PRs waiting and one failing check."
+    },
+    {
+      "place": "studio",
+      "bot": 9,
+      "name": "Research",
+      "avatar": {
+        "shape": "petal",
+        "color": "#5b9cf0"
+      },
+      "section": "pinned",
+      "status": "working",
+      "subtitle": "Working · Reads 12 sources",
+      "reply": null
+    },
+    {
+      "place": "studio",
+      "bot": 5,
+      "name": "Inbox",
+      "avatar": {
+        "shape": "heart",
+        "color": "#e88ad6"
+      },
+      "section": "recent",
+      "status": "idle",
+      "subtitle": "Idle",
+      "reply": null
+    }
+  ],
+  "channels": [
+    {
+      "place": "studio",
+      "group": 2,
+      "name": "Launch room",
+      "members": 3,
+      "subtitle": "Working · Launch, Chief"
+    }
+  ],
+  "voice": {
+    "place": "studio",
+    "bot": 7,
+    "phase": "live"
+  }
+}

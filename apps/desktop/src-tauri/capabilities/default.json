@@ -22,6 +22,11 @@
     "mango-widgets:allow-pending-actions",
     "mango-widgets:allow-ack-pending-actions",
     "mango-widgets:allow-register-listener",
-    "mango-widgets:allow-remove-listener"
+    "mango-widgets:allow-remove-listener",
+    "mango-car:allow-sync-car",
+    "mango-car:allow-pending-car-actions",
+    "mango-car:allow-ack-car-actions",
+    "mango-car:allow-register-listener",
+    "mango-car:allow-remove-listener"
   ]
 }

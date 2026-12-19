@@ -83,14 +83,17 @@ export function MobileApp() {
   useEffect(() => subscribeForegroundRecovery(() => placesStore.get().places), [])
 
   useEffect(() => {
-    let stop: (() => void) | null = null
+    const stops: (() => void)[] = []
     let active = true
     void import("@/widgets/home-screen").then((module) => {
-      if (active) stop = module.startHomeScreenWidgets()
+      if (active) stops.push(module.startHomeScreenWidgets())
+    })
+    void import("@/car/car-bridge").then((module) => {
+      if (active) stops.push(module.startCarBridge())
     })
     return () => {
       active = false
-      stop?.()
+      for (const stop of stops) stop()
     }
   }, [])
 
