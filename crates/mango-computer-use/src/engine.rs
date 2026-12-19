@@ -7,7 +7,6 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::cerebras::{EscalationPolicy, PlanOutcome, PlanRequest, Planner};
 use crate::driver::{
     AxElement, AxSnapshot, DesktopDriver, DriverError, DriverEvent, ExecAction, OverlayCommand,
     SettlePlan,
@@ -16,6 +15,7 @@ use crate::frame::{Frame, TileHash};
 use crate::geometry::{CoordinateSpace, Mapper, Point, Rect};
 use crate::guard::{self, GuardContext, Verdict};
 use crate::narration::Narration;
+use crate::planner::{EscalationPolicy, PlanOutcome, PlanRequest, Planner};
 use crate::protocol::{Action, Annotation, Mode, OCR_BASE, Target};
 use crate::speech::{Decision, IncrementalDispatcher, SpeechEvent};
 
