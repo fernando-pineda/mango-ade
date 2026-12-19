@@ -9,14 +9,39 @@ import sys
 APP_GROUP = "group.app.mango.ios"
 APP_GROUPS_KEY = "com.apple.security.application-groups"
 COMMUNICATION_KEY = "com.apple.developer.usernotifications.communication"
+CARPLAY_KEY = "com.apple.developer.carplay-voice-based-conversation"
 ENTITLEMENTS_REL = "mango-desktop_iOS/Mango.ios.entitlements"
+INFO_REL = "mango-desktop_iOS/Info.plist"
+SCENE_MANIFEST = "UIApplicationSceneManifest"
+CARPLAY_ROLE = "CPTemplateApplicationSceneSessionRoleApplication"
+CARPLAY_TARGET = "MangoCarPlay"
+AVATAR_RENDERER = "MangoNotificationService/AgentAvatarRenderer.swift"
+CARPLAY_SCENES = {
+    "UIApplicationSupportsMultipleScenes": True,
+    "UISceneConfigurations": {
+        "UIWindowSceneSessionRoleApplication": [
+            {
+                "UISceneClassName": "UIWindowScene",
+                "UISceneConfigurationName": "Default Configuration",
+                "UISceneDelegateClassName": "TaoSceneDelegate",
+            }
+        ],
+        CARPLAY_ROLE: [
+            {
+                "UISceneClassName": "CPTemplateApplicationScene",
+                "UISceneConfigurationName": "CarPlay",
+                "UISceneDelegateClassName": "MangoCarPlaySceneDelegate",
+            }
+        ],
+    },
+}
 
 
 def xcodegen(apple_dir):
     subprocess.run(["xcodegen", "generate", "--spec", "project.yml"], cwd=apple_dir, check=True)
 
 
-def entitlements(src, apple_dir, aps_env, communication, app_group):
+def entitlements(src, apple_dir, aps_env, communication, app_group, carplay):
     src = pathlib.Path(src).resolve()
     apple_dir = pathlib.Path(apple_dir).resolve()
     aps_env = aps_env.strip()
@@ -38,6 +63,8 @@ def entitlements(src, apple_dir, aps_env, communication, app_group):
         values[COMMUNICATION_KEY] = True
     if app_group:
         values[APP_GROUPS_KEY] = [APP_GROUP]
+    if carplay:
+        values[CARPLAY_KEY] = True
 
     dst = target_dir / "Mango.ios.entitlements"
     with dst.open("wb") as fh:
@@ -52,6 +79,8 @@ def entitlements(src, apple_dir, aps_env, communication, app_group):
             existing.pop(COMMUNICATION_KEY, None)
         if not app_group:
             existing.pop(APP_GROUPS_KEY, None)
+        if not carplay:
+            existing.pop(CARPLAY_KEY, None)
         with default_entitlements.open("wb") as fh:
             plistlib.dump(existing, fh, fmt=plistlib.FMT_XML)
 
@@ -214,11 +243,58 @@ def extension(source, apple_dir, build_number, ios_conf, team, enabled, bundle_i
         generate(apple_dir)
 
 
+def carplay(ios_dir, apple_dir, enabled, generate=xcodegen):
+    ios_dir = pathlib.Path(ios_dir).resolve()
+    apple_dir = pathlib.Path(apple_dir).resolve()
+    target_dir = apple_dir / CARPLAY_TARGET
+    project_yml = apple_dir / "project.yml"
+    original = project_yml.read_text(encoding="utf-8")
+    text = re.sub(rf"^      - path: {CARPLAY_TARGET}[ \t]*\n", "", original, flags=re.MULTILINE)
+    shutil.rmtree(target_dir, ignore_errors=True)
+
+    if enabled:
+        shutil.copytree(ios_dir / CARPLAY_TARGET, target_dir)
+        shutil.copy2(ios_dir / AVATAR_RENDERER, target_dir)
+        text, added = re.subn(
+            r"^(  mango-desktop_iOS:[ \t]*\n(?:(?! {0,2}\S).*\n)*?    sources:[ \t]*\n)",
+            lambda match: match.group(1) + f"      - path: {CARPLAY_TARGET}\n",
+            text,
+            count=1,
+            flags=re.MULTILINE,
+        )
+        if added != 1:
+            raise SystemExit(f"unable to add {CARPLAY_TARGET} sources to mango-desktop_iOS ({project_yml})")
+
+    if text != original:
+        project_yml.write_text(text, encoding="utf-8")
+    if enabled or text != original:
+        generate(apple_dir)
+
+    info_path = apple_dir / INFO_REL
+    if not info_path.exists():
+        if enabled:
+            raise SystemExit(f"missing {info_path}")
+        return
+    with info_path.open("rb") as fh:
+        info = plistlib.load(fh)
+    if enabled:
+        info[SCENE_MANIFEST] = CARPLAY_SCENES
+    elif info.get(SCENE_MANIFEST) == CARPLAY_SCENES:
+        del info[SCENE_MANIFEST]
+    else:
+        return
+    with info_path.open("wb") as fh:
+        plistlib.dump(info, fh, fmt=plistlib.FMT_XML)
+
+
 def main(argv):
     command, *args = argv
     if command == "entitlements":
-        src, apple_dir, aps_env, communication, app_group = args
-        entitlements(src, apple_dir, aps_env, communication == "1", app_group == "1")
+        src, apple_dir, aps_env, communication, app_group, carplay_enabled = args
+        entitlements(src, apple_dir, aps_env, communication == "1", app_group == "1", carplay_enabled == "1")
+    elif command == "carplay":
+        ios_dir, apple_dir, enabled = args
+        carplay(ios_dir, apple_dir, enabled == "1")
     elif command == "extension":
         source, apple_dir, build_number, ios_conf, team, enabled, bundle_id, deployment_target = args
         extension(source, apple_dir, build_number, ios_conf, team, enabled == "1", bundle_id, deployment_target)

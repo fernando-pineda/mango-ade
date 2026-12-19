@@ -1,0 +1,9 @@
+[default]
+description = "Default permissions for the Mango car plugin."
+permissions = [
+  "allow-sync-car",
+  "allow-pending-car-actions",
+  "allow-ack-car-actions",
+  "allow-register-listener",
+  "allow-remove-listener",
+]

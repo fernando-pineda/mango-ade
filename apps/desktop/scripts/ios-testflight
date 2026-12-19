@@ -26,6 +26,7 @@ done
 build_number="${IOS_BUILD_NUMBER:-1}"
 notification_service="${IOS_NOTIFICATION_SERVICE:-0}"
 widgets="${IOS_WIDGETS:-0}"
+carplay="${IOS_CARPLAY:-0}"
 asc_key_id="${ASC_KEY_ID:-}"
 asc_issuer_id="${ASC_ISSUER_ID:-}"
 asc_key_path="${ASC_KEY_PATH:-}"
@@ -121,11 +122,15 @@ apply_entitlements() {
     echo "missing iOS entitlements file: $source_entitlements" >&2
     exit 1
   fi
-  python3 scripts/ios_project.py entitlements "$source_entitlements" "src-tauri/gen/apple" "${IOS_APS_ENVIRONMENT:-}" "$notification_service" "$widgets"
+  python3 scripts/ios_project.py entitlements "$source_entitlements" "src-tauri/gen/apple" "${IOS_APS_ENVIRONMENT:-}" "$notification_service" "$widgets" "$carplay"
 }
 
 apply_extension() {
   python3 scripts/ios_project.py extension "src-tauri/ios/$1" "src-tauri/gen/apple" "$build_number" "src-tauri/tauri.ios.conf.json" "${APPLE_DEVELOPMENT_TEAM:-}" "$2" "$3" "$4"
+}
+
+apply_carplay() {
+  python3 scripts/ios_project.py carplay "src-tauri/ios" "src-tauri/gen/apple" "$carplay"
 }
 
 verify_extension() {
@@ -147,7 +152,7 @@ apply_build_number() {
 
 verify_built_plist() {
   local plist="$1"
-  python3 - "$plist" "$build_number" "src-tauri/tauri.ios.conf.json" <<'PY'
+  python3 - "$plist" "$build_number" "src-tauri/tauri.ios.conf.json" "$carplay" <<'PY'
 import json, plistlib, sys
 
 with open(sys.argv[1], "rb") as fh:
@@ -173,6 +178,9 @@ if not isinstance(bg_modes, list) or "remote-notification" not in bg_modes:
     raise SystemExit(
         f"Info.plist UIBackgroundModes missing 'remote-notification': got {bg_modes!r}"
     )
+scenes = data.get("UIApplicationSceneManifest", {}).get("UISceneConfigurations", {})
+if ("CPTemplateApplicationSceneSessionRoleApplication" in scenes) != (sys.argv[4] == "1"):
+    raise SystemExit(f"Info.plist CarPlay scene does not match IOS_CARPLAY={sys.argv[4]}: {scenes!r}")
 PY
 }
 
@@ -191,6 +199,7 @@ apply_dark_launch_screen
 apply_entitlements
 apply_extension MangoNotificationService "$notification_service" app.mango.ios.NotificationService 15.0
 apply_extension MangoWidgets "$widgets" app.mango.ios.Widgets 17.0
+apply_carplay
 apply_build_number
 
 config_override="$(build_config_override)"
