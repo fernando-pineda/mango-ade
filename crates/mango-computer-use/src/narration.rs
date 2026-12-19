@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::driver::AxSnapshot;
 use crate::engine::LiveState;
 use crate::protocol::{Action, Target};
+use crate::startup::LoadStage;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -41,6 +42,15 @@ impl Narration {
         }
     }
 
+    pub fn loading(self, stage: LoadStage) -> String {
+        match stage {
+            LoadStage::LocalModel => {
+                self.pick("Cargando el modelo local…", "Loading the local model…")
+            }
+            LoadStage::Voice => self.pick("Cargando el modelo de voz…", "Loading the voice model…"),
+        }
+    }
+
     fn pick(self, es: &str, en: &str) -> String {
         match self {
             Self::Es => es.to_owned(),
@@ -52,6 +62,9 @@ impl Narration {
         let detail = detail.map(str::trim).filter(|detail| !detail.is_empty());
         Some(match state {
             LiveState::Idle | LiveState::Listening => self.pick("Escuchando…", "Listening…"),
+            LiveState::Loading => {
+                detail.map_or_else(|| self.pick("Cargando…", "Loading…"), str::to_owned)
+            }
             LiveState::Holding => self.pick("Te escucho, sigue…", "Listening, go on…"),
             LiveState::Seeing => self.pick("Mirando la pantalla…", "Looking at the screen…"),
             LiveState::Thinking => {
@@ -228,6 +241,46 @@ mod tests {
         assert_eq!(
             Narration::Es.state(LiveState::Idle, None),
             Some("Escuchando…".to_owned())
+        );
+    }
+
+    #[test]
+    fn every_loading_stage_names_the_model_and_never_claims_to_listen() {
+        let stages = [LoadStage::LocalModel, LoadStage::Voice];
+        let listening = [
+            Narration::Es.state(LiveState::Listening, None),
+            Narration::En.state(LiveState::Listening, None),
+        ];
+        for language in [Narration::Es, Narration::En] {
+            for stage in stages {
+                let text = language.loading(stage);
+                assert!(!listening.contains(&Some(text.clone())), "{text}");
+                assert_eq!(language.state(LiveState::Loading, Some(&text)), Some(text));
+            }
+        }
+        assert_eq!(
+            Narration::Es.loading(LoadStage::LocalModel),
+            "Cargando el modelo local…"
+        );
+        assert_eq!(
+            Narration::En.loading(LoadStage::LocalModel),
+            "Loading the local model…"
+        );
+        assert_eq!(
+            Narration::Es.loading(LoadStage::Voice),
+            "Cargando el modelo de voz…"
+        );
+        assert_eq!(
+            Narration::En.loading(LoadStage::Voice),
+            "Loading the voice model…"
+        );
+        assert_eq!(
+            Narration::Es.state(LiveState::Loading, None),
+            Some("Cargando…".to_owned())
+        );
+        assert_eq!(
+            Narration::En.state(LiveState::Loading, None),
+            Some("Loading…".to_owned())
         );
     }
 

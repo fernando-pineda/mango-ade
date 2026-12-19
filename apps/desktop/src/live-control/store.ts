@@ -18,6 +18,7 @@ export type LiveView = {
   status: LiveStatus | null
   permissions: LivePermissions | null
   state: LiveStateName
+  detail: string | null
   error: string | null
   voice: VoiceModelStatus[]
   enabled: boolean
@@ -29,6 +30,7 @@ export const INITIAL_VIEW: LiveView = {
   status: null,
   permissions: null,
   state: "idle",
+  detail: null,
   error: null,
   voice: [],
   enabled: false,
@@ -42,13 +44,13 @@ export const liveStore = createStore<LiveView>(INITIAL_VIEW)
 export function reduce(view: LiveView, event: LiveEvent): LiveView {
   switch (event.type) {
     case "state":
-      return { ...view, state: event.state }
+      return { ...view, state: event.state, detail: event.detail }
     case "error":
       return { ...view, error: event.message }
     case "voice-model":
       return { ...view, voice: [...new Map([...view.voice, event.status].map((known) => [known.engine, known])).values()] }
     case "enabled":
-      return { ...view, enabled: event.enabled, state: event.enabled ? view.state : "idle", level: event.enabled ? view.level : 0 }
+      return { ...view, enabled: event.enabled, state: event.enabled ? view.state : "idle", detail: event.enabled ? view.detail : null, level: event.enabled ? view.level : 0 }
     case "level":
       return { ...view, level: event.rms }
     case "hotkey":
@@ -86,9 +88,9 @@ export async function toggleLive(): Promise<void> {
   if (current.pending) return
   patch({ pending: true, error: null })
   try {
-    patch({ enabled: await setLiveEnabled(!current.enabled), pending: false })
+    patch({ enabled: await setLiveEnabled(!current.enabled), pending: false, detail: null })
   } catch (failure) {
-    patch({ enabled: false, pending: false, error: String(failure) })
+    patch({ enabled: false, pending: false, detail: null, error: String(failure) })
   }
 }
 

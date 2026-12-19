@@ -86,6 +86,7 @@ export type LatencyProbe = v.InferOutput<typeof probeSchema>
 
 export const liveStateSchema = v.picklist([
   "idle",
+  "loading",
   "listening",
   "seeing",
   "thinking",
