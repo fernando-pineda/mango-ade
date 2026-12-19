@@ -1150,7 +1150,10 @@ async fn a_spoken_request_enters_the_real_chat_and_the_reply_comes_back_as_an_ag
     let text = update["clientContent"]["turns"][0]["parts"][0]["text"]
         .as_str()
         .unwrap();
-    assert!(text.starts_with("[Agent update] Pip replied:"), "{text}");
+    assert!(
+        text.starts_with("[Chat reply] This is the answer you just wrote in your chat:"),
+        "{text}"
+    );
     assert!(text.contains("echo: from voice"), "{text}");
 
     let BotsResponse::History { messages, .. } = host.request(BotsRequest::History(bot)).await
