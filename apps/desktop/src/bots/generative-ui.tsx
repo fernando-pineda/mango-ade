@@ -16,6 +16,7 @@ import { DataTable } from "./generative-ui-table"
 import type { MediaSource, Outgoing, Tone, UiComponent, UiMedia } from "./ipc"
 import { MediaPlaceholder } from "./media-placeholder"
 import { botKey } from "./store"
+import { selectionText } from "./ui-option-selection"
 
 type MediaOwner = { place: PlaceId; bot: number }
 
@@ -229,10 +230,6 @@ function CustomCard({ owner, component }: { owner: MediaOwner; component: Custom
 }
 
 type DesignOptions = Extract<UiComponent, { kind: "ui_options" }>
-
-export function selectionText(option: DesignOptions["options"][number]): string {
-  return `[Selected UI option "${option.title}" (${option.id})]`
-}
 
 function selected(component: DesignOptions, text: string): string | undefined {
   return component.options.find((option) => text.includes(selectionText(option)))?.id

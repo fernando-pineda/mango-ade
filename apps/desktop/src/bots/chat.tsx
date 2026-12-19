@@ -55,6 +55,7 @@ import { stopBot, type Bot, type MessageDto, type Outgoing } from "./ipc"
 import { BotModelMenu } from "./model-menu"
 import { getReplyTarget, replyTargetOf, setReplyTarget, startReply, useReplyTarget } from "./reply"
 import { botKey, botsStore } from "./store"
+import { isUiOptionSelection } from "./ui-option-selection"
 import { UserMessage } from "./user-message"
 import { followTranscript, registerStickTracker, trackStickToBottom, type StickTracker } from "./stick-to-bottom"
 import { VoiceControls, VoiceHalo, VoiceLiveStatus, VoiceModeButton, VoiceReply } from "./voice-mode"
@@ -334,6 +335,7 @@ export function ChatTranscript({ place, bot, chat, offline = false }: { place: P
   const [editingId, setEditingId] = useState<number | null>(null)
   const { edit } = useChatActions(place, bot.id)
   const voiceLine = useVoiceLine(place, bot.id, chat.messages)
+  const visible = useMemo(() => chat.messages.filter((message) => !isUiOptionSelection(message)), [chat.messages])
   const followed = useMemo(() => (voiceLine === null ? chat : { chat, voiceLine }), [chat, voiceLine])
   useStickToBottom(viewport, followed, botKey(place, bot.id))
   const editing: MessageEditing = {
@@ -349,7 +351,9 @@ export function ChatTranscript({ place, bot, chat, offline = false }: { place: P
     },
   }
   const busy = isChatBusy(chat)
-  const empty = chat.messages.length === 0 && chat.live === null && chat.error === null && voiceLine === null
+  const lastMessage = chat.messages.at(-1)
+  const hiddenTail = lastMessage !== undefined && isUiOptionSelection(lastMessage)
+  const empty = visible.length === 0 && chat.live === null && chat.error === null && voiceLine === null
   if (chat.status === "loading" && chat.messages.length === 0) {
     return (
       <div className="flex min-h-0 flex-1 items-center justify-center" data-chat="loading">
@@ -371,15 +375,15 @@ export function ChatTranscript({ place, bot, chat, offline = false }: { place: P
   return (
     <ScrollSurface className="flex-1" contentClassName="px-4" fadeBottom label={`Conversation with ${bot.spec.name}`} scrollRef={setViewport} surface="secondary">
       <div aria-busy={busy} className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-6 py-6 select-text" data-chat="messages">
-        {chat.messages.length === 0 ? null : (
+        {visible.length === 0 ? null : (
           <VirtualMessages
             bot={bot.id}
             botName={bot.spec.name}
             editing={editing}
-            messages={chat.messages}
+            messages={visible}
             place={place}
             scrollElement={viewport}
-            trailing={chat.live !== null || voiceLine !== null}
+            trailing={chat.live !== null || voiceLine !== null || hiddenTail}
           />
         )}
         {voiceLine === null ? null : <VoiceReply bot={bot.id} place={place} text={voiceLine} />}
