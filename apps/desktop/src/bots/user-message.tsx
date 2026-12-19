@@ -9,6 +9,8 @@ import { mentionLabels } from "./agent-mentions"
 import { MessageActions, ReplyButton } from "./chat-bubble"
 import { hasMedia, messageText } from "./chat-model"
 import { PartView, UserParts } from "./chat-parts"
+import { DesignReviewCard } from "./design-review-card"
+import { parseReviewMessage } from "./design-review-message"
 import type { MessageDto } from "./ipc"
 import type { Owner } from "./tool-row"
 
@@ -141,6 +143,14 @@ export function UserMessage({
   onReply?: () => void
 }) {
   if (editing) return <MessageEditor hasLater={hasLater} message={message} owner={owner} onCancel={onCancel} onSave={onSave} />
+  const review = message.kind === undefined && message.parts.every((part) => part.type === "text" || part.type === "image") ? parseReviewMessage(messageText(message)) : null
+  if (review !== null) {
+    return (
+      <DesignReviewCard owner={owner} parts={message.parts} review={review} sentAtMs={message.sentAtMs}>
+        <UserActions editable={false} text={messageText(message)} onEdit={onEdit} onReply={onReply} />
+      </DesignReviewCard>
+    )
+  }
   return (
     <UserParts owner={owner} parts={message.parts} sentAtMs={message.sentAtMs}>
       <UserActions editable={editable && (message.id ?? 0) > 0 && !offline} text={mentionLabels(messageText(message))} onEdit={onEdit} onReply={onReply} />

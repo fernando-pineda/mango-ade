@@ -17,7 +17,7 @@ vi.mock("./ipc", () => ({
   exportFramesPng: vi.fn(),
 }))
 vi.mock("./export", () => ({ exportFrames: vi.fn(() => Promise.resolve()) }))
-vi.mock("./deliver", () => ({ submitComment: vi.fn(() => Promise.resolve(null)) }))
+vi.mock("./deliver", async (importOriginal) => ({ ...(await importOriginal<typeof import("./deliver")>()), submitComment: vi.fn(() => Promise.resolve(null)), sendUpdates: vi.fn(() => Promise.resolve()) }))
 vi.mock("@/bots/store", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/bots/store")>()), refreshBots: vi.fn(() => Promise.resolve()) }))
 vi.mock("@/components/application/agent-avatar/agent-avatar", () => ({ AgentAvatar: () => null }))
 
@@ -26,7 +26,7 @@ import { botsStore } from "@/bots/store"
 import { schemeStore } from "@/state/theme"
 
 import { camera } from "./canvas"
-import { submitComment } from "./deliver"
+import { sendUpdates, submitComment } from "./deliver"
 import { exportFrames } from "./export"
 import { sampleComment, sampleJourney, sampleSummary } from "./fixture"
 import * as ipc from "./ipc"
@@ -103,7 +103,7 @@ function press(key: string) {
 }
 
 describe("journey review canvas", () => {
-  it("renders frames, decision, labelled and error edges, branch pill, minimap, zoom and a two-tool dock", () => {
+  it("renders frames, decision, labelled and error edges, branch pill, minimap, zoom and a three-tool dock", () => {
     render()
     expect(host.querySelectorAll("[data-shot]")).toHaveLength(2)
     expect(q(".ujr-decision").textContent).toContain("Sign-in method?")
@@ -114,7 +114,7 @@ describe("journey review canvas", () => {
     expect(host.querySelector("[data-minimap]")).not.toBeNull()
     expect(host.querySelector("[data-zoom-controls] [data-fit]")).not.toBeNull()
     const tools = [...host.querySelectorAll("[data-tool]")].map((tool) => tool.getAttribute("data-tool"))
-    expect(tools).toEqual(["comment", "select"])
+    expect(tools).toEqual(["comment", "select", "send"])
     expect(q("[data-author-pill]").textContent).toContain("Builder")
     expect(q("[data-comments-toggle] .ujr-badge").textContent).toBe("1")
     expect(q('[data-pin="1"]').closest("[data-frame]")?.getAttribute("data-frame")).toBe("welcome")
@@ -150,7 +150,29 @@ describe("journey review canvas", () => {
     act(() => {
       q("[data-send-comment]").click()
     })
-    expect(submitComment).toHaveBeenCalledWith({ targetNodeIds: ["email"], pin: { nodeId: "email", xPct: 25, yPct: 75, theme: "light" }, body: "Bigger CTA" }, "light", 3, "Builder")
+    expect(submitComment).toHaveBeenCalledWith({ targetNodeIds: ["email"], pin: { nodeId: "email", xPct: 25, yPct: 75, theme: "light" }, body: "Bigger CTA" }, 3)
+    expect(q("[data-send-comment]").textContent).toBe("Save")
+  })
+
+  it("keeps Send updates disabled until a pending owner comment exists, then sends all of them as one batch", () => {
+    update(() => ({ comments: [sampleComment({ deliveredAtMs: 5 })] }))
+    render()
+    const button = q('[data-tool="send"]') as HTMLButtonElement
+    expect(button.disabled).toBe(true)
+    expect(button.querySelector(".ujr-badge")).toBeNull()
+    act(() => {
+      update(() => ({ comments: [sampleComment({ id: 11, number: 1 }), sampleComment({ id: 12, number: 2 }), sampleComment({ id: 13, number: 3, status: "resolved" }), sampleComment({ id: 14, number: 4, author: "agent" })] }))
+    })
+    expect(button.disabled).toBe(false)
+    expect(button.className).toContain("is-primary")
+    expect(button.querySelector(".ujr-badge")?.textContent).toBe("2")
+    act(() => {
+      button.click()
+    })
+    expect(sendUpdates).toHaveBeenCalledTimes(1)
+    const [sent, theme, bot, name] = vi.mocked(sendUpdates).mock.calls[0] ?? []
+    expect(sent?.map((comment) => comment.number)).toEqual([1, 2])
+    expect([theme, bot, name]).toEqual(["light", 3, "Builder"])
   })
 
   it("pins against the captures on screen when the theme follows the app scheme", () => {
@@ -168,7 +190,7 @@ describe("journey review canvas", () => {
     act(() => {
       q("[data-send-comment]").click()
     })
-    expect(submitComment).toHaveBeenCalledWith({ targetNodeIds: ["email"], pin: { nodeId: "email", xPct: 25, yPct: 75, theme: "dark" }, body: "Dark CTA" }, "dark", 3, "Builder")
+    expect(submitComment).toHaveBeenCalledWith({ targetNodeIds: ["email"], pin: { nodeId: "email", xPct: 25, yPct: 75, theme: "dark" }, body: "Dark CTA" }, 3)
   })
 
   it("selects frames by click, shift-click and marquee, then offers bulk comment and PNG export", () => {
@@ -251,7 +273,7 @@ describe("journey review canvas", () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 })
     render(true)
     expect(q("[data-design-review]").className).toContain("is-mobile")
-    expect([...host.querySelectorAll("[data-tool]")].map((tool) => tool.textContent)).toEqual(["CommentC", "Select framesV"])
+    expect([...host.querySelectorAll("[data-tool]")].map((tool) => tool.textContent)).toEqual(["CommentC", "Select framesV", "Send updates1"])
     expect(host.querySelectorAll("[data-shot]")).toHaveLength(2)
     act(() => {
       q("[data-comments-toggle]").click()

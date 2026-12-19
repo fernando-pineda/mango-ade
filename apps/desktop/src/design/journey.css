@@ -154,7 +154,10 @@
 .ujr-tool { position: relative; display: inline-flex; align-items: center; gap: 7px; height: 36px; padding: 0 14px 0 12px; border: 0; border-radius: 999px; background: none; color: var(--ink-2); font-size: 12px; font-weight: 500; white-space: nowrap; cursor: pointer; transition: color var(--t-fast) ease, background-color var(--t-fast) ease, transform var(--t-fast) var(--ease); }
 .ujr-tool svg, .ujr-actionbar svg { flex-shrink: 0; }
 .ujr-tool[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
-.ujr-tool:active { transform: scale(0.96); }
+.ujr-tool:active:not(:disabled) { transform: scale(0.96); }
+.ujr-tool:disabled { opacity: 0.4; cursor: default; }
+.ujr-tool.is-primary { background: var(--ink); color: var(--bg); }
+.ujr-tool.is-primary .ujr-badge { background: var(--bg); color: var(--ink); }
 .ujr-tool kbd { padding: 0 5px; border-radius: 5px; background: color-mix(in srgb, currentColor 14%, transparent); font: inherit; font-size: 10px; opacity: 0.8; }
 .ujr-actionbar { display: flex; align-items: center; gap: 2px; padding: 4px 4px 4px 14px; border: 0.5px solid var(--line); border-radius: 999px; background: var(--surface); box-shadow: var(--shadow-lg); animation: ujr-rise 260ms var(--spring); white-space: nowrap; }
 .ujr-actionbar > span { margin-right: 6px; color: var(--ink-3); font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -218,6 +221,7 @@
 @media (hover: hover) and (pointer: fine) {
   .ujr-control:hover:not(:disabled) { color: var(--ink); background: var(--fill-hover); }
   .ujr-tool:hover[aria-pressed="false"] { color: var(--ink); background: var(--fill-hover); }
+  .ujr-tool.is-primary:hover:not(:disabled) { background: var(--ink); color: var(--bg); opacity: 0.88; }
   .ujr-branch-trigger:hover { background: var(--fill-hover); color: var(--ink); }
   .ujr-viewport[data-mode="select"] .ujr-shot:hover:not(.is-selected) { border-color: var(--line-hover); box-shadow: var(--shadow-md); }
   .ujr-viewport[data-mode="comment"] .ujr-shot:hover { border-color: var(--line-hover); box-shadow: var(--shadow-md); }

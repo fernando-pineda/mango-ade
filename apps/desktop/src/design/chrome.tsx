@@ -1,8 +1,10 @@
-import { RiAddLine, RiChat3Line, RiCloseLine, RiCursorLine, RiDownload2Line, RiFullscreenLine, RiSubtractLine } from "@remixicon/react"
+import { RiAddLine, RiChat3Line, RiCloseLine, RiCursorLine, RiDownload2Line, RiFullscreenLine, RiSendPlaneLine, RiSubtractLine } from "@remixicon/react"
 import { useEffect, useRef, useState } from "react"
 
 import { MAX_SCALE, MIN_SCALE, type Camera } from "./camera"
+import { useAuthor } from "./agent"
 import { Composer } from "./comments"
+import { pendingUpdates, sendUpdates } from "./deliver"
 import { exportFrames } from "./export"
 import { clearError, clearSelection, designStore, notify, setMode, startBulk } from "./store"
 import type { Theme } from "./types"
@@ -161,6 +163,9 @@ export function Dock({ theme }: { theme: Theme }) {
   const selection = designStore.use((state) => state.selection)
   const draft = designStore.use((state) => state.draft)
   const busy = designStore.use((state) => state.busy)
+  const comments = designStore.use((state) => state.comments)
+  const author = useAuthor()
+  const pending = pendingUpdates(comments)
   const bulk = draft?.kind === "bulk" ? draft : null
   return (
     <div className="ujr-chrome ujr-dock" data-dock="" data-ujr-ui="">
@@ -206,6 +211,21 @@ export function Dock({ theme }: { theme: Theme }) {
           <RiCursorLine aria-hidden size={16} />
           Select frames
           <kbd>V</kbd>
+        </button>
+        <button
+          className={`ujr-tool${pending.length > 0 ? " is-primary" : ""}`}
+          data-pending={pending.length}
+          data-tool="send"
+          disabled={pending.length === 0 || busy}
+          title="Send updates to the agent"
+          type="button"
+          onClick={() => {
+            void sendUpdates(pending, theme, author?.bot.id ?? null, author?.bot.spec.name ?? null)
+          }}
+        >
+          <RiSendPlaneLine aria-hidden size={16} />
+          Send updates
+          {pending.length > 0 ? <span className="ujr-badge">{pending.length}</span> : null}
         </button>
       </div>
     </div>
