@@ -11,19 +11,9 @@ export type VoiceEngine = v.InferOutput<typeof voiceEngineSchema>
 export const actionSpeedSchema = v.picklist(["deliberate", "balanced", "fast"])
 export type ActionSpeed = v.InferOutput<typeof actionSpeedSchema>
 
-export const plannerKindSchema = v.picklist(["local", "cerebras"])
-export type PlannerKind = v.InferOutput<typeof plannerKindSchema>
-
 export const settingsSchema = v.object({
-  engine: plannerKindSchema,
   local_server: v.string(),
   local_models: v.string(),
-  model: v.string(),
-  base_url: v.string(),
-  vault_key: v.string(),
-  escalation_model: v.string(),
-  escalate_on_stall: v.boolean(),
-  reasoning: v.picklist(["none", "low", "medium", "high"]),
   action_speed: actionSpeedSchema,
   custom_instructions: v.string(),
   history_frames: v.number(),
@@ -74,18 +64,9 @@ export const permissionsSchema = v.object({
 export type LivePermissions = v.InferOutput<typeof permissionsSchema>
 export type PermissionKind = "screen_recording" | "accessibility" | "microphone" | "speech_recognition"
 
-export const probeSchema = v.object({
-  ok: v.boolean(),
-  model: v.string(),
-  serverMs: v.nullable(v.number()),
-  wallMs: v.number(),
-  availableModels: v.array(v.string()),
-  error: v.nullable(v.string()),
-})
-export type LatencyProbe = v.InferOutput<typeof probeSchema>
-
 export const liveStateSchema = v.picklist([
   "idle",
+  "loading",
   "listening",
   "seeing",
   "thinking",
@@ -145,10 +126,6 @@ export async function requestLivePermission(kind: PermissionKind): Promise<LiveP
 
 export async function openLivePermissionSettings(kind: PermissionKind): Promise<void> {
   await invoke("live_control_open_permission_settings", { kind })
-}
-
-export async function testCerebras(): Promise<LatencyProbe> {
-  return v.parse(probeSchema, await invoke("live_control_test_cerebras"))
 }
 
 export const localModelSchema = v.object({

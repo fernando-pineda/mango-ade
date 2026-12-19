@@ -7,7 +7,6 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::cerebras::{EscalationPolicy, PlanOutcome, PlanRequest, Planner};
 use crate::driver::{
     AxElement, AxSnapshot, DesktopDriver, DriverError, DriverEvent, ExecAction, OverlayCommand,
     SettlePlan,
@@ -16,6 +15,7 @@ use crate::frame::{Frame, TileHash};
 use crate::geometry::{CoordinateSpace, Mapper, Point, Rect};
 use crate::guard::{self, GuardContext, Verdict};
 use crate::narration::Narration;
+use crate::planner::{EscalationPolicy, PlanOutcome, PlanRequest, Planner};
 use crate::protocol::{Action, Annotation, Mode, OCR_BASE, Target};
 use crate::speech::{Decision, IncrementalDispatcher, SpeechEvent};
 
@@ -87,6 +87,7 @@ impl ActionSpeed {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum LiveCommand {
+    Ready,
     Start { goal: String, mode: Mode },
     Steer { text: String },
     Speech(SpeechEvent),
@@ -101,6 +102,7 @@ pub enum LiveCommand {
 #[serde(rename_all = "snake_case")]
 pub enum LiveState {
     Idle,
+    Loading,
     Listening,
     Seeing,
     Thinking,
@@ -211,7 +213,6 @@ impl LiveEngine {
         let events = driver.subscribe();
         let (narrator, narrating) =
             Narrator::spawn(driver.clone(), config.overlay, config.narration);
-        narrator.state(LiveState::Idle, None);
         let runner = Runner {
             narrator,
             dispatcher: IncrementalDispatcher::new(config.stability),
@@ -513,6 +514,7 @@ impl Runner {
 
     async fn command(&mut self, command: LiveCommand) {
         match command {
+            LiveCommand::Ready => self.state(LiveState::Listening, None),
             LiveCommand::Start { goal, mode } => {
                 self.mode = mode;
                 self.cancel_turn();

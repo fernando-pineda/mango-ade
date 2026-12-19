@@ -92,8 +92,8 @@ class IosProjectTest(unittest.TestCase):
         self.assertNotIn("CODE_SIGN_ENTITLEMENTS", notification)
         self.assertIn('deploymentTarget: "15.0"', notification)
 
-    def entitlements(self, app_group):
-        ios_project.entitlements(ENTITLEMENTS, self.apple, "production", False, app_group)
+    def entitlements(self, app_group, carplay=False):
+        ios_project.entitlements(ENTITLEMENTS, self.apple, "production", False, app_group, carplay)
         with (self.apple / "mango-desktop_iOS" / "Mango.ios.entitlements").open("rb") as fh:
             return plistlib.load(fh)
 
@@ -116,6 +116,77 @@ class IosProjectTest(unittest.TestCase):
             existing = plistlib.load(fh)
         self.assertNotIn(ios_project.APP_GROUPS_KEY, existing)
         self.assertTrue(existing["keep"])
+
+    def carplay(self, enabled):
+        ios_project.carplay(IOS, self.apple, enabled, generate=self.generated.append)
+
+    def info(self):
+        with (self.apple / ios_project.INFO_REL).open("rb") as fh:
+            return plistlib.load(fh)
+
+    def write_info(self, values):
+        path = self.apple / ios_project.INFO_REL
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("wb") as fh:
+            plistlib.dump(values, fh)
+
+    def test_carplay_off_leaves_the_project_info_and_entitlements_untouched(self):
+        self.write_info({"CFBundleDisplayName": "Mango"})
+        self.carplay(False)
+        self.assertEqual(self.project(), PROJECT_YML)
+        self.assertEqual(self.generated, [])
+        self.assertEqual(self.info(), {"CFBundleDisplayName": "Mango"})
+        self.assertFalse((self.apple / ios_project.CARPLAY_TARGET).exists())
+        self.assertNotIn(ios_project.CARPLAY_KEY, self.entitlements(False))
+
+    def test_carplay_on_adds_the_scene_sources_and_entitlement_and_off_removes_them(self):
+        self.write_info({"CFBundleDisplayName": "Mango"})
+        self.carplay(True)
+        text = self.project()
+        self.assertIn("    sources:\n      - path: MangoCarPlay\n      - path: Sources\n", text)
+        self.assertEqual(self.generated, [self.apple])
+        sources = sorted(path.name for path in (self.apple / ios_project.CARPLAY_TARGET).iterdir())
+        self.assertEqual(sources, ["AgentAvatarRenderer.swift", "MangoCarModels.swift", "MangoCarPlaySceneDelegate.swift"])
+        scenes = self.info()[ios_project.SCENE_MANIFEST]["UISceneConfigurations"]
+        car = scenes[ios_project.CARPLAY_ROLE][0]
+        self.assertEqual(car["UISceneClassName"], "CPTemplateApplicationScene")
+        self.assertEqual(car["UISceneDelegateClassName"], "MangoCarPlaySceneDelegate")
+        self.assertEqual(scenes["UIWindowSceneSessionRoleApplication"][0]["UISceneDelegateClassName"], "TaoSceneDelegate")
+        self.assertIn("class MangoCarPlaySceneDelegate", (self.apple / "MangoCarPlay" / "MangoCarPlaySceneDelegate.swift").read_text(encoding="utf-8"))
+
+        self.assertIs(self.info()[ios_project.SCENE_MANIFEST]["UIApplicationSupportsMultipleScenes"], True)
+
+        self.carplay(True)
+        self.assertEqual(self.project(), text)
+        self.assertEqual(len(self.generated), 2)
+
+        self.carplay(False)
+        self.assertEqual(self.project(), PROJECT_YML)
+        self.assertEqual(self.info(), {"CFBundleDisplayName": "Mango"})
+        self.assertFalse((self.apple / ios_project.CARPLAY_TARGET).exists())
+        self.assertEqual(len(self.generated), 3)
+
+    def test_carplay_off_keeps_a_scene_manifest_it_did_not_write(self):
+        other = {ios_project.SCENE_MANIFEST: {"UIApplicationSupportsMultipleScenes": False}}
+        self.write_info(other)
+        self.carplay(False)
+        self.assertEqual(self.info(), other)
+
+    def test_carplay_entitlement_follows_the_flag(self):
+        default = self.apple / "mango-desktop_iOS" / "mango-desktop_iOS.entitlements"
+        default.parent.mkdir(parents=True)
+        with default.open("wb") as fh:
+            plistlib.dump({"keep": True}, fh)
+        self.assertIs(self.entitlements(False, carplay=True)[ios_project.CARPLAY_KEY], True)
+        with default.open("rb") as fh:
+            self.assertIs(plistlib.load(fh)[ios_project.CARPLAY_KEY], True)
+        self.assertNotIn(ios_project.CARPLAY_KEY, self.entitlements(False))
+        with default.open("rb") as fh:
+            self.assertNotIn(ios_project.CARPLAY_KEY, plistlib.load(fh))
+
+    def test_carplay_needs_the_generated_info_plist(self):
+        with self.assertRaises(SystemExit):
+            self.carplay(True)
 
 
 if __name__ == "__main__":

@@ -9,10 +9,6 @@ mod desktop {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use mango_computer_use::cerebras::{
-        CerebrasClient, CerebrasConfig, DEFAULT_BASE_URL, DEFAULT_MODEL, ESCALATION_MODEL,
-        LatencyProbe, ReasoningEffort,
-    };
     use mango_computer_use::driver::{
         DesktopDriver, DriverError, DriverEvent, PermissionKind, Permissions,
     };
@@ -24,42 +20,23 @@ mod desktop {
         VoiceSettings,
     };
     use mango_computer_use::{
-        ActionSpeed, EngineConfig, LiveCommand, LiveEngine, LiveEvent, LiveHandle, LocalPlanner,
-        Mode, Narration, Planner,
+        ActionSpeed, EngineConfig, LiveCommand, LiveEngine, LiveEvent, LiveHandle, LoadStage,
+        LocalPlanner, Mode, Narration, Planner, Startup,
     };
     use serde::{Deserialize, Serialize};
     use tauri::{AppHandle, Emitter, Manager, State};
     use tokio::sync::Mutex;
     use tokio::task::JoinHandle;
 
-    use crate::config::{self, PlaceId};
+    use crate::config;
     use crate::live_local::{InstalledApps, ModelSearch, NotesFile, locate};
-    use crate::place::{CommandError, Places};
-    use crate::vault;
-
-    const DEFAULT_VAULT_KEY: &str = "litellm-cerebras-api-key";
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum PlannerKind {
-        #[default]
-        #[serde(alias = "swooplet")]
-        Local,
-        Cerebras,
-    }
+    use crate::place::CommandError;
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[serde(default)]
     pub struct LiveControlSettings {
-        pub engine: PlannerKind,
         pub local_server: String,
         pub local_models: String,
-        pub model: String,
-        pub base_url: String,
-        pub vault_key: String,
-        pub escalation_model: String,
-        pub escalate_on_stall: bool,
-        pub reasoning: ReasoningEffort,
         pub action_speed: ActionSpeed,
         pub custom_instructions: String,
         pub history_frames: usize,
@@ -79,15 +56,8 @@ mod desktop {
     impl Default for LiveControlSettings {
         fn default() -> Self {
             Self {
-                engine: PlannerKind::default(),
                 local_server: String::new(),
                 local_models: String::new(),
-                model: DEFAULT_MODEL.to_owned(),
-                base_url: DEFAULT_BASE_URL.to_owned(),
-                vault_key: DEFAULT_VAULT_KEY.to_owned(),
-                escalation_model: ESCALATION_MODEL.to_owned(),
-                escalate_on_stall: true,
-                reasoning: ReasoningEffort::High,
                 action_speed: ActionSpeed::Balanced,
                 custom_instructions: String::new(),
                 history_frames: 2,
@@ -132,7 +102,6 @@ mod desktop {
                 space: self.coordinate_space,
                 pause_on_user_input: self.pause_on_user_input,
                 overlay: self.overlay,
-                escalate_on_stall: self.escalate_on_stall,
                 speed: self.action_speed,
                 instructions: match browser {
                     Some(browser) => format!("The user's browser is {browser}: when they say browser, navegador or tabs they mean {browser}, so use open_app {browser}, never another browser.\n{instructions}").trim_end().to_owned(),
@@ -145,20 +114,8 @@ mod desktop {
             }
         }
 
-        fn uses_cerebras(&self) -> bool {
-            self.engine == PlannerKind::Cerebras
-        }
-
         fn local_search(&self) -> ModelSearch {
             ModelSearch::chosen(&self.local_server, &self.local_models)
-        }
-
-        fn validate(&self) -> Result<(), CommandError> {
-            if !self.uses_cerebras() || self.base_url.trim().starts_with("https://") {
-                Ok(())
-            } else {
-                Err(refused("The Cerebras URL must start with https://"))
-            }
         }
 
         fn hotkey_keys(&self) -> Vec<String> {
@@ -171,17 +128,6 @@ mod desktop {
                     other => other.to_owned(),
                 })
                 .collect()
-        }
-
-        fn cerebras(&self) -> CerebrasConfig {
-            CerebrasConfig {
-                base_url: self.base_url.trim_end_matches('/').to_owned(),
-                model: self.model.clone(),
-                escalation_model: Some(self.escalation_model.trim().to_owned())
-                    .filter(|model| !model.is_empty() && *model != self.model),
-                reasoning: self.reasoning,
-                ..CerebrasConfig::default()
-            }
         }
     }
 
@@ -211,7 +157,6 @@ mod desktop {
         driver: Option<Arc<dyn DesktopDriver>>,
         engine: Option<LiveHandle>,
         engine_settings: Option<LiveControlSettings>,
-        client: Option<(CerebrasConfig, String, Arc<CerebrasClient>)>,
         local: Option<Arc<LlamaServer>>,
         forward: Option<JoinHandle<()>>,
         listening: bool,
@@ -410,34 +355,11 @@ mod desktop {
             Ok(driver)
         }
 
-        async fn client(
+        async fn local(
             &self,
-            places: &Places,
-            settings: &LiveControlSettings,
-        ) -> Result<Arc<CerebrasClient>, CommandError> {
-            settings.validate()?;
-            let config = settings.cerebras();
-            {
-                let inner = self.inner.lock().await;
-                if let Some((known, vault_key, client)) = &inner.client
-                    && *known == config
-                    && *vault_key == settings.vault_key
-                {
-                    return Ok(client.clone());
-                }
-            }
-            let connector = places.connector(PlaceId::local())?;
-            let password = vault::password(&connector, settings.vault_key.clone()).await?;
-            let client = Arc::new(
-                CerebrasClient::new(config.clone(), password.expose().to_owned())
-                    .map_err(refused)?,
-            );
-            self.inner.lock().await.client =
-                Some((config, settings.vault_key.clone(), client.clone()));
-            Ok(client)
-        }
-
-        async fn local(&self, files: ModelFiles) -> Result<Arc<LlamaServer>, CommandError> {
+            files: ModelFiles,
+            startup: &Startup,
+        ) -> Result<Arc<LlamaServer>, CommandError> {
             let known = self.inner.lock().await.local.take();
             if let Some(server) = known {
                 if *server.files() == files && server.running().await {
@@ -446,6 +368,7 @@ mod desktop {
                 }
                 server.stop().await;
             }
+            startup.loading(LoadStage::LocalModel).await;
             let server = Arc::new(LlamaServer::start(&files).await.map_err(refused)?);
             self.inner.lock().await.local = Some(server.clone());
             Ok(server)
@@ -453,51 +376,38 @@ mod desktop {
 
         async fn planner(
             &self,
-            places: &Places,
             settings: &LiveControlSettings,
             driver: &dyn DesktopDriver,
+            startup: &Startup,
         ) -> Result<Arc<dyn Planner>, CommandError> {
-            if settings.engine == PlannerKind::Local {
-                let files = locate(&settings.local_search()).map_err(refused)?;
-                let server = self.local(files).await?;
-                let planner = Arc::new(LocalPlanner::new(
-                    server.client(),
-                    Arc::new(InstalledApps::standard()),
-                    Arc::new(NotesFile::standard()),
-                    driver.default_browser().map(str::to_owned),
-                    settings.narration(driver.language()),
-                ));
-                let warm = planner.clone();
-                tokio::spawn(async move { warm.warm().await });
-                return Ok(planner);
-            }
-            let client = self.client(places, settings).await?;
-            let warm = client.clone();
-            tokio::spawn(async move {
-                let _ = warm.models().await;
-            });
-            Ok(client)
+            let files = locate(&settings.local_search()).map_err(refused)?;
+            let server = self.local(files, startup).await?;
+            let planner = Arc::new(LocalPlanner::new(
+                server.client(),
+                Arc::new(InstalledApps::standard()),
+                Arc::new(NotesFile::standard()),
+                driver.default_browser().map(str::to_owned),
+                settings.narration(driver.language()),
+            ));
+            let warm = planner.clone();
+            tokio::spawn(async move { warm.warm().await });
+            Ok(planner)
         }
 
-        async fn engine(
-            &self,
-            app: &AppHandle,
-            places: &Places,
-        ) -> Result<tokio::sync::mpsc::Sender<LiveCommand>, CommandError> {
+        async fn engine(&self, app: &AppHandle, startup: &Startup) -> Result<bool, CommandError> {
             let _starting = self.starting.lock().await;
             let settings = load_settings();
-            settings.validate()?;
             {
                 let inner = self.inner.lock().await;
-                if let (Some(engine), Some(known)) = (&inner.engine, &inner.engine_settings)
-                    && *known == settings
+                if inner.engine.is_some()
+                    && inner.engine_settings.as_ref() == Some(&settings)
                     && inner.driver.as_ref().is_some_and(|driver| driver.alive())
                 {
-                    return Ok(engine.sender());
+                    return Ok(false);
                 }
             }
             let driver = self.driver(app).await?;
-            let planner = self.planner(places, &settings, driver.as_ref()).await?;
+            let planner = self.planner(&settings, driver.as_ref(), startup).await?;
             let previous = {
                 let mut inner = self.inner.lock().await;
                 inner.engine_settings = None;
@@ -514,22 +424,16 @@ mod desktop {
                 config,
                 Arc::new(move |event| emit_event(&handle, event)),
             );
-            let sender = engine.sender();
             let mut inner = self.inner.lock().await;
             inner.engine = Some(engine);
             inner.engine_settings = Some(settings);
-            Ok(sender)
+            Ok(true)
         }
 
-        async fn set_enabled(
-            &self,
-            app: &AppHandle,
-            places: &Places,
-            enabled: bool,
-        ) -> Result<bool, CommandError> {
+        async fn set_enabled(&self, app: &AppHandle, enabled: bool) -> Result<bool, CommandError> {
             log_note(app, "enabled", enabled);
             if enabled {
-                if let Err(error) = self.turn_on(app, places).await {
+                if let Err(error) = self.turn_on(app).await {
                     log_note(app, "enable_failed", format!("{error:?}"));
                     self.turn_off().await;
                     return Err(error);
@@ -541,13 +445,36 @@ mod desktop {
             Ok(enabled)
         }
 
-        async fn turn_on(&self, app: &AppHandle, places: &Places) -> Result<(), CommandError> {
-            self.engine(app, places).await?;
+        async fn turn_on(&self, app: &AppHandle) -> Result<(), CommandError> {
+            let settings = load_settings();
             let driver = self.driver(app).await?;
+            let handle = app.clone();
+            let startup = Startup::new(
+                driver.clone(),
+                Arc::new(move |event| emit_event(&handle, event)),
+                settings.narration(driver.language()),
+                settings.overlay,
+            );
+            self.begin(app, &startup, driver.as_ref())
+                .await
+                .inspect_err(|error| startup.failed(&error.to_string()))
+        }
+
+        async fn begin(
+            &self,
+            app: &AppHandle,
+            startup: &Startup,
+            driver: &dyn DesktopDriver,
+        ) -> Result<(), CommandError> {
+            if !self.engine(app, startup).await? {
+                return Ok(());
+            }
+            startup.loading(LoadStage::Voice).await;
             driver
                 .listen(true, load_settings().voice())
                 .await
                 .map_err(refused)?;
+            self.send(LiveCommand::Ready).await?;
             let mut inner = self.inner.lock().await;
             inner.listening = true;
             inner.enabled = true;
@@ -646,7 +573,6 @@ mod desktop {
         live: State<'_, LiveControl>,
         settings: LiveControlSettings,
     ) -> Result<LiveControlSettings, CommandError> {
-        settings.validate()?;
         let driver = live.inner.lock().await.driver.clone();
         if settings.hotkey != load_settings().hotkey
             && let Some(driver) = driver
@@ -741,15 +667,6 @@ mod desktop {
             .map_err(refused)
     }
 
-    #[tauri::command]
-    pub async fn live_control_test_cerebras(
-        places: State<'_, Places>,
-        live: State<'_, LiveControl>,
-    ) -> Result<LatencyProbe, CommandError> {
-        let client = live.client(&places, &load_settings()).await?;
-        Ok(client.probe().await)
-    }
-
     #[derive(Debug, Clone, Serialize)]
     #[serde(rename_all = "camelCase")]
     pub struct LocalModelDto {
@@ -789,11 +706,10 @@ mod desktop {
     #[tauri::command]
     pub async fn live_control_set_enabled(
         app: AppHandle,
-        places: State<'_, Places>,
         live: State<'_, LiveControl>,
         enabled: bool,
     ) -> Result<bool, CommandError> {
-        live.set_enabled(&app, &places, enabled).await
+        live.set_enabled(&app, enabled).await
     }
 
     #[tauri::command]
@@ -847,14 +763,13 @@ mod desktop {
     #[tauri::command]
     pub async fn live_control_delete_voice_model(
         app: AppHandle,
-        places: State<'_, Places>,
         live: State<'_, LiveControl>,
         engine: VoiceEngine,
     ) -> Result<LiveControlSettings, CommandError> {
         let driver = live.driver(&app).await?;
         driver.delete_voice_model(engine).await.map_err(refused)?;
         if live.inner.lock().await.enabled {
-            live.set_enabled(&app, &places, false).await?;
+            live.set_enabled(&app, false).await?;
         }
         Ok(load_settings())
     }
@@ -864,39 +779,20 @@ mod desktop {
         use super::*;
 
         #[test]
-        fn only_https_cerebras_urls_are_accepted() {
-            assert!(LiveControlSettings::default().validate().is_ok());
-            let plain = LiveControlSettings {
-                engine: PlannerKind::Cerebras,
-                base_url: "http://cerebras.example".to_owned(),
-                ..LiveControlSettings::default()
-            };
-            assert!(plain.validate().is_err());
-        }
-
-        #[test]
-        fn the_local_engine_is_the_default_and_needs_no_cerebras() {
+        fn the_local_model_is_the_only_engine() {
             let settings = LiveControlSettings::default();
-            assert_eq!(settings.engine, PlannerKind::Local);
-            let offline = LiveControlSettings {
-                base_url: "http://cerebras.example".to_owned(),
-                ..settings.clone()
-            };
-            assert!(!offline.uses_cerebras());
-            assert!(offline.validate().is_ok());
-            let text = toml::Table::try_from(&settings).unwrap().to_string();
-            assert!(text.contains("engine = \"local\""));
-            let chosen = |engine: &str| -> LiveControlSettings {
-                format!("model = \"gpt-oss-120b\"\nengine = \"{engine}\"")
-                    .parse::<toml::Table>()
-                    .unwrap()
-                    .try_into()
-                    .unwrap()
-            };
-            assert_eq!(chosen("swooplet").engine, PlannerKind::Local);
-            let earlier = chosen("cerebras");
-            assert_eq!(earlier.engine, PlannerKind::Cerebras);
-            assert!(earlier.uses_cerebras());
+            let table = toml::Table::try_from(&settings).unwrap();
+            for key in [
+                "engine",
+                "model",
+                "base_url",
+                "vault_key",
+                "escalation_model",
+                "escalate_on_stall",
+                "reasoning",
+            ] {
+                assert!(!table.contains_key(key), "{key}");
+            }
             assert_eq!(
                 LiveControlSettings {
                     local_server: " /opt/llama-server ".to_owned(),
@@ -905,6 +801,35 @@ mod desktop {
                 .local_search()
                 .server,
                 Some(PathBuf::from("/opt/llama-server"))
+            );
+        }
+
+        #[test]
+        fn a_config_saved_with_the_removed_cloud_engine_still_loads() {
+            let legacy: LiveControlSettings = r#"
+engine = "cerebras"
+base_url = "https://api.cerebras.ai/v1"
+vault_key = "litellm-cerebras-api-key"
+model = "qwen-3.8-27b"
+escalation_model = "inkling-2-small"
+escalate_on_stall = true
+reasoning = "high"
+hotkey = "Cmd+Space"
+action_speed = "fast"
+"#
+            .parse::<toml::Table>()
+            .unwrap()
+            .try_into()
+            .unwrap();
+            assert_eq!(legacy.hotkey, "Cmd+Space");
+            assert_eq!(legacy.action_speed, ActionSpeed::Fast);
+            assert_eq!(
+                LiveControlSettings {
+                    hotkey: "Cmd+Space".to_owned(),
+                    action_speed: ActionSpeed::Fast,
+                    ..LiveControlSettings::default()
+                },
+                legacy
             );
         }
 
@@ -927,29 +852,17 @@ mod desktop {
             let table = toml::Table::try_from(&settings).unwrap();
             let text = table.to_string();
             assert!(text.contains("voice_engine = \"whisper_large_v3_turbo\""));
-            assert!(text.contains("vault_key = \"litellm-cerebras-api-key\""));
             assert!(!text.contains("mistral"));
             let back: LiveControlSettings =
                 text.parse::<toml::Table>().unwrap().try_into().unwrap();
             assert_eq!(back, settings);
-            let partial: LiveControlSettings = "model = \"gpt-oss-120b\""
+            let partial: LiveControlSettings = "hotkey = \"Ctrl+Space\""
                 .parse::<toml::Table>()
                 .unwrap()
                 .try_into()
                 .unwrap();
-            assert_eq!(partial.model, "gpt-oss-120b");
-            assert_eq!(partial.vault_key, DEFAULT_VAULT_KEY);
             assert_eq!(partial.hotkey, "Ctrl+Space");
             assert_eq!(partial.action_speed, ActionSpeed::Balanced);
-            assert_eq!(
-                partial.cerebras().escalation_model.as_deref(),
-                Some(ESCALATION_MODEL)
-            );
-            let same = LiveControlSettings {
-                model: ESCALATION_MODEL.into(),
-                ..LiveControlSettings::default()
-            };
-            assert_eq!(same.cerebras().escalation_model, None);
         }
 
         #[test]
@@ -974,7 +887,6 @@ mod desktop {
             assert_eq!(engine.history_frames, 3);
             assert_eq!(engine.stability, Duration::from_millis(1_000));
             assert!((settings.voice().vad_sensitivity - 1.0).abs() < f32::EPSILON);
-            assert_eq!(settings.cerebras().model, DEFAULT_MODEL);
         }
     }
 }
@@ -1004,7 +916,6 @@ mod mobile {
         live_control_permissions,
         live_control_request_permission,
         live_control_open_permission_settings,
-        live_control_test_cerebras,
         live_control_local_model,
         live_control_set_enabled,
         live_control_stop,

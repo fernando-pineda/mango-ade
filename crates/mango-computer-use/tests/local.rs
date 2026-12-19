@@ -3,15 +3,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mango_computer_use::driver::{AxElement, AxSnapshot, ElementRef, ExecAction, OverlayCommand};
-use mango_computer_use::geometry::{Point, Rect};
+use mango_computer_use::geometry::{CoordinateSpace, DisplayGeometry, Mapper, Point, Rect};
 use mango_computer_use::local::apps::{App, AppCatalog};
 use mango_computer_use::local::model::{Generated, Lane, LocalModel, ModelError, Question};
 use mango_computer_use::local::notes::Notebook;
+use mango_computer_use::local::prompt::RULES;
 use mango_computer_use::mock::MockDriver;
+use mango_computer_use::planner::PlanRequest;
 use mango_computer_use::protocol::{AnnotationKind, MouseButton};
 use mango_computer_use::{
     EngineConfig, LiveCommand, LiveEngine, LiveEvent, LiveHandle, LiveState, LocalPlanner, Mode,
-    Narration, SpeechEvent, StepTelemetry,
+    Narration, Planner, SpeechEvent, StepTelemetry,
 };
 use tokio::sync::mpsc;
 
@@ -130,13 +132,7 @@ fn harness(model: &Arc<Scripted>) -> Harness {
         ..AxSnapshot::default()
     });
     let pad = Arc::new(Pad::default());
-    let planner = LocalPlanner::new(
-        model.clone(),
-        Arc::new(Apps),
-        pad.clone(),
-        Some("Dia".into()),
-        Narration::En,
-    );
+    let planner = planner(model, &pad);
     let (sender, events) = mpsc::unbounded_channel();
     let handle = LiveEngine::spawn(
         Arc::new(driver.clone()),
@@ -373,5 +369,125 @@ async fn notes_are_kept_and_reach_the_next_order() {
         model.asked()[1]
             .system
             .ends_with("Notes:\nmi jefe: Laura Ortiz")
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_next_order_is_planned_knowing_what_was_asked_before() {
+    let model = Scripted::new(vec![
+        Ok("open WhatsApp"),
+        Ok("do dale a enviar"),
+        Ok("click 3"),
+    ]);
+    let mut live = harness(&model);
+    live.start("abre WhatsApp", Mode::Act).await;
+    live.done().await;
+    live.start("envíalo", Mode::Act).await;
+    live.done().await;
+    let plans: Vec<String> = model
+        .asked()
+        .into_iter()
+        .filter(|question| question.lane == Lane::Orders)
+        .map(|question| question.user)
+        .collect();
+    assert_eq!(
+        plans,
+        [
+            "App: Safari\nSaid: abre WhatsApp",
+            "App: Safari\nEarlier: abre WhatsApp\nSaid: envíalo",
+        ]
+    );
+    assert!(
+        model
+            .asked()
+            .iter()
+            .all(|question| question.system.starts_with(RULES))
+    );
+    assert_eq!(
+        model.asked()[2].user,
+        format!("{SIGHT}\nStep: dale a enviar")
+    );
+}
+
+fn request(goal: &str, history: &[&str]) -> PlanRequest {
+    PlanRequest {
+        goal: goal.into(),
+        finalized: true,
+        mode: Mode::Act,
+        frame: None,
+        snapshot: AxSnapshot {
+            token: "s1".into(),
+            app: "Safari".into(),
+            elements: vec![element(2, "link", "Inbox"), element(9, "button", "Send")],
+            ..AxSnapshot::default()
+        },
+        mapper: Mapper {
+            display: DisplayGeometry::default(),
+            frame_width: 1280,
+            frame_height: 720,
+            space: CoordinateSpace::Normalized,
+        },
+        history: history.iter().map(|line| (*line).to_owned()).collect(),
+        previous: Vec::new(),
+        instructions: String::new(),
+        escalate: false,
+        images: false,
+        step: 1,
+        failure: None,
+    }
+}
+
+fn planner(model: &Arc<Scripted>, pad: &Arc<Pad>) -> LocalPlanner {
+    LocalPlanner::new(
+        model.clone(),
+        Arc::new(Apps),
+        pad.clone(),
+        Some("Dia".into()),
+        Narration::En,
+    )
+}
+
+#[tokio::test]
+async fn the_thread_of_the_session_reaches_the_plan_without_the_engines_own_chatter() {
+    let model = Scripted::new(vec![Ok("none")]);
+    let history = [
+        "user: abre YouTube",
+        "you: open_app YouTube",
+        "you told the user: Abriendo YouTube",
+        "you: replied with no actions; reply done with the answer if the goal is reached, otherwise the next actions",
+        "[NO_CHANGE] nothing on screen or in the element list changed after: open_app YouTube. Do not repeat it.",
+        "you: done, told the user \"Abriendo YouTube\"",
+        "user: sube el volumen",
+        "you: set_volume 80",
+        "you: done, told the user \"\"",
+        "user: busca I want to break free de Queen",
+    ];
+    planner(&model, &Arc::default())
+        .plan(&request("busca I want to break free de Queen", &history))
+        .await
+        .unwrap();
+    assert_eq!(
+        model.asked()[0].user,
+        "App: Safari\nEarlier: abre YouTube\nEarlier: sube el volumen\nSaid: busca I want to break free de Queen"
+    );
+}
+
+#[tokio::test]
+async fn steering_words_stay_closest_to_the_request_when_the_thread_has_more() {
+    let model = Scripted::new(vec![Ok("none")]);
+    let steered = format!(
+        "abre YouTube{}busca Queen",
+        mango_computer_use::engine::STEER_MARK
+    );
+    planner(&model, &Arc::default())
+        .plan(&request(
+            &steered,
+            &["user: pausa la música", "user: abre YouTube"],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        model.asked()[0].user,
+        "App: Safari\nEarlier: pausa la música\nEarlier: abre YouTube\nSaid: busca Queen"
     );
 }

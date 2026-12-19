@@ -1,0 +1,37 @@
+[
+  {
+    "id": "a1",
+    "kind": "voice",
+    "place": "studio",
+    "bot": 7,
+    "atMs": 1797622680000
+  },
+  {
+    "id": "a2",
+    "kind": "approve",
+    "place": "studio",
+    "bot": 4,
+    "atMs": 1797622681000
+  },
+  {
+    "id": "a3",
+    "kind": "hold",
+    "place": "studio",
+    "bot": 4,
+    "atMs": 1797622682000
+  },
+  {
+    "id": "a4",
+    "kind": "refresh",
+    "place": "studio",
+    "bot": 9,
+    "atMs": 1797622683000
+  },
+  {
+    "id": "a5",
+    "kind": "endVoice",
+    "place": "studio",
+    "bot": 7,
+    "atMs": 1797622684000
+  }
+]

@@ -1,15 +1,8 @@
 import type { LiveSettings, LiveStatus } from "./ipc"
 
 export const SETTINGS: LiveSettings = {
-  engine: "local",
   local_server: "",
   local_models: "",
-  model: "qwen-3.8-27b",
-  base_url: "https://api.cerebras.ai/v1",
-  vault_key: "litellm-cerebras-api-key",
-  escalation_model: "inkling-2-small",
-  escalate_on_stall: true,
-  reasoning: "high",
   action_speed: "balanced",
   custom_instructions: "Use Apple Mail for email.",
   history_frames: 2,

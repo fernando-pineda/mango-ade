@@ -87,6 +87,7 @@ pub fn run() -> Result<(), tauri::Error> {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_mango_push::init())
         .plugin(tauri_plugin_mango_widgets::init())
+        .plugin(tauri_plugin_mango_car::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_mango_open::init())
         .plugin(tauri_plugin_mango_media::init())
@@ -354,7 +355,6 @@ pub fn run() -> Result<(), tauri::Error> {
             live_control::live_control_permissions,
             live_control::live_control_request_permission,
             live_control::live_control_open_permission_settings,
-            live_control::live_control_test_cerebras,
             live_control::live_control_local_model,
             live_control::live_control_set_enabled,
             live_control::live_control_stop,

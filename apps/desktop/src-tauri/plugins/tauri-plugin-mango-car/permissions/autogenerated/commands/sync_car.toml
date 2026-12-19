@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-sync-car"
+description = "Enables the sync_car command without any pre-configured scope."
+commands.allow = ["sync_car"]
+
+[[permission]]
+identifier = "deny-sync-car"
+description = "Denies the sync_car command without any pre-configured scope."
+commands.deny = ["sync_car"]

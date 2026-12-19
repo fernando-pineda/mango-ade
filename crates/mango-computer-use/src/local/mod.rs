@@ -11,14 +11,15 @@ pub mod screen;
 pub mod sequence;
 pub mod server;
 pub mod sight;
+pub mod thread;
 
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::cerebras::{PlanOutcome, PlanRequest, Planner, PlannerError};
 use crate::driver::AxSnapshot;
 use crate::engine::STEER_MARK;
 use crate::narration::Narration;
+use crate::planner::{PlanOutcome, PlanRequest, Planner, PlannerError};
 use crate::protocol::{Action, Mode};
 
 use apps::AppCatalog;
@@ -91,10 +92,12 @@ impl Planner for LocalPlanner {
             let (earlier, said) = spoken(&request.goal);
             let screen = sight::screen(&request.snapshot);
             let guide = request.mode == Mode::Guide;
+            let past = thread::said_before(&request.history, &request.goal);
             let heard = Heard {
                 goal: &request.goal,
                 said,
                 earlier: &earlier,
+                past: &past,
                 fresh: request.step <= 1,
                 guide,
                 failure: request.failure.as_deref(),

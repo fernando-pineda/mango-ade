@@ -36,6 +36,7 @@ serde.workspace = true
 serde_json.workspace = true
 tauri = { version = "2.13.0", features = ["macos-private-api"] }
 tauri-plugin-clipboard-manager = "2.5.0"
+tauri-plugin-mango-car = { path = "plugins/tauri-plugin-mango-car" }
 tauri-plugin-mango-media = { path = "plugins/tauri-plugin-mango-media" }
 tauri-plugin-mango-open = { path = "plugins/tauri-plugin-mango-open" }
 tauri-plugin-mango-push = { path = "plugins/tauri-plugin-mango-push" }

@@ -1,13 +1,10 @@
-import { RiComputerLine, RiHardDrive2Line } from "@remixicon/react"
+import { RiHardDrive2Line } from "@remixicon/react"
 import { useEffect, useState } from "react"
 
 import { Chip } from "@/components/base/badges/chip"
-import { SegmentedControl, SegmentedControlItem } from "@/components/base/segmented-control/segmented-control"
-import { localModel, type LiveSettings, type LocalModel, type PlannerKind } from "@/live-control/ipc"
+import { localModel, type LiveSettings, type LocalModel } from "@/live-control/ipc"
 
 import { SettingsGroup, SettingsRow } from "./settings-row"
-
-const ENGINES: readonly PlannerKind[] = ["local", "cerebras"]
 
 export function localModelSummary(model: LocalModel | null): { label: string; detail: string; ready: boolean } {
   if (model === null) return { label: "Checking", detail: "Looking for the local model on this Mac.", ready: false }
@@ -15,11 +12,9 @@ export function localModelSummary(model: LocalModel | null): { label: string; de
   return { label: model.running ? "Running" : "Ready", detail: model.model ?? "", ready: true }
 }
 
-export function LiveEngineGroup({ settings, save }: { settings: LiveSettings; save: (change: Partial<LiveSettings>) => void }) {
+export function LiveEngineGroup({ settings }: { settings: LiveSettings }) {
   const [model, setModel] = useState<LocalModel | null>(null)
-  const local = settings.engine === "local"
   useEffect(() => {
-    if (!local) return
     let current = true
     localModel()
       .then((found) => {
@@ -31,34 +26,15 @@ export function LiveEngineGroup({ settings, save }: { settings: LiveSettings; sa
     return () => {
       current = false
     }
-  }, [local, settings.local_server, settings.local_models])
+  }, [settings.local_server, settings.local_models])
   const summary = localModelSummary(model)
   return (
     <SettingsGroup data-live-engine="" title="Engine">
-      <SettingsRow
-        detail="The local model is small and runs on this Mac: it reads the screen and acts without sending it anywhere. Cerebras plans in the cloud."
-        icon={<RiComputerLine size={16} />}
-        title="Model that sees and controls this Mac"
-      >
-        <SegmentedControl
-          aria-label="Engine"
-          selectedKeys={[settings.engine]}
-          onSelectionChange={(keys) => {
-            const next = ENGINES.find((engine) => keys.has(engine))
-            if (next) save({ engine: next })
-          }}
-        >
-          <SegmentedControlItem id="local">On this Mac</SegmentedControlItem>
-          <SegmentedControlItem id="cerebras">Cerebras</SegmentedControlItem>
-        </SegmentedControl>
+      <SettingsRow data-live-local-model={summary.ready ? "ready" : "missing"} detail={<span className="break-all">{summary.detail}</span>} icon={<RiHardDrive2Line size={16} />} title="Local model">
+        <Chip color={summary.ready ? "lime" : "neutral"} variant="caption">
+          {summary.label}
+        </Chip>
       </SettingsRow>
-      {local ? (
-        <SettingsRow data-live-local-model={summary.ready ? "ready" : "missing"} detail={<span className="break-all">{summary.detail}</span>} icon={<RiHardDrive2Line size={16} />} title="Local model">
-            <Chip color={summary.ready ? "lime" : "neutral"} variant="caption">
-              {summary.label}
-            </Chip>
-          </SettingsRow>
-      ) : null}
     </SettingsGroup>
   )
 }

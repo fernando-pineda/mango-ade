@@ -11,6 +11,7 @@ import android_project
 
 DESKTOP = pathlib.Path(__file__).resolve().parent.parent
 OVERLAY = DESKTOP / "src-tauri" / "android"
+AUTO = DESKTOP / "src-tauri" / "android-auto"
 ICONS = DESKTOP / "src-tauri" / "icons" / "android"
 
 MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
@@ -31,6 +32,16 @@ MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
         </activity>
     </application>
 </manifest>
+"""
+
+
+GRADLE = """plugins {
+    id("com.android.application")
+}
+
+dependencies {
+    implementation("androidx.webkit:webkit:1.14.0")
+}
 """
 
 
@@ -99,6 +110,63 @@ class AndroidProjectTest(unittest.TestCase):
         self.assertEqual([(node.tag, node.get("path")) for node in paths], [("cache-path", "opened/")])
         self.assertTrue((main / "res" / "mipmap-xxxhdpi" / "ic_launcher_foreground.png").is_file())
         self.assertEqual(self.activity().get(android("windowSoftInputMode")), "adjustResize")
+
+    def gradle(self, text=None):
+        path = self.android / "app" / "build.gradle.kts"
+        if text is not None:
+            path.write_text(text, encoding="utf-8")
+        return path.read_text(encoding="utf-8")
+
+    def car_nodes(self):
+        application = self.root().find("application")
+        return [node for node in application if node.tag in ("service", "meta-data")]
+
+    def test_android_auto_off_leaves_the_project_untouched(self):
+        self.gradle(GRADLE)
+        android_project.manifest(self.manifest)
+        before = self.manifest.read_text(encoding="utf-8")
+        android_project.auto(AUTO, self.android, False)
+        self.assertEqual(self.manifest.read_text(encoding="utf-8"), before)
+        self.assertEqual(self.gradle(), GRADLE)
+        self.assertFalse((self.android / "app" / "src" / "main" / "java" / "app" / "mango" / "android" / "car").exists())
+        self.assertFalse((self.android / "app" / "src" / "main" / "res" / "xml" / "automotive_app_desc.xml").exists())
+
+    def test_android_auto_on_declares_the_car_app_and_off_removes_it(self):
+        self.gradle(GRADLE)
+        paths = self.android / "app" / "src" / "main" / "res" / "xml" / "file_paths.xml"
+        paths.parent.mkdir(parents=True)
+        paths.write_text("<paths />", encoding="utf-8")
+        android_project.auto(AUTO, self.android, True)
+        android_project.auto(AUTO, self.android, True)
+        nodes = self.car_nodes()
+        self.assertEqual([node.tag for node in nodes], ["service", "meta-data", "meta-data"])
+        service, car_application, min_api = nodes
+        self.assertEqual(service.get(android("name")), ".car.MangoCarAppService")
+        self.assertEqual(service.get(android("exported")), "true")
+        self.assertEqual(service.find("intent-filter/action").get(android("name")), "androidx.car.app.CarAppService")
+        self.assertEqual(service.find("intent-filter/category").get(android("name")), "androidx.car.app.category.MESSAGING")
+        self.assertEqual(car_application.get(android("name")), "com.google.android.gms.car.application")
+        self.assertEqual(car_application.get(android("resource")), "@xml/automotive_app_desc")
+        self.assertEqual((min_api.get(android("name")), min_api.get(android("value"))), ("androidx.car.app.minCarApiLevel", "7"))
+        self.assertEqual(
+            self.gradle(),
+            GRADLE.replace(
+                "dependencies {\n",
+                'dependencies {\n    implementation("androidx.car.app:app:1.8.0")\n    implementation("androidx.car.app:app-projected:1.8.0")\n',
+            ),
+        )
+        main = self.android / "app" / "src" / "main"
+        car = main / "java" / "app" / "mango" / "android" / "car"
+        self.assertEqual(sorted(path.name for path in car.iterdir()), ["MangoCarAppService.kt", "MangoCarModel.kt", "MangoCarScreens.kt"])
+        desc = ET.parse(main / "res" / "xml" / "automotive_app_desc.xml").getroot()
+        self.assertEqual([node.get("name") for node in desc.findall("uses")], ["template"])
+
+        android_project.auto(AUTO, self.android, False)
+        self.assertEqual(self.car_nodes(), [])
+        self.assertEqual(self.gradle(), GRADLE)
+        self.assertFalse(car.exists())
+        self.assertTrue((main / "res" / "xml" / "file_paths.xml").is_file())
+        self.assertFalse((main / "res" / "xml" / "automotive_app_desc.xml").exists())
 
 
 if __name__ == "__main__":

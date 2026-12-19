@@ -38,15 +38,13 @@ import { AssistantParts } from "./chat-parts"
 import {
   attachChat,
   chatsStore,
+  deliverChat,
   dismissChatError,
   editChatMessage,
   EMPTY_CHAT,
   isChatBusy,
   loadChat,
-  steerChat,
-  steersNext,
   resumeChat,
-  sendChat,
   showChatError,
   watchChat,
   type BotChatState,
@@ -134,8 +132,7 @@ export function useChatActions(place: PlaceId, bot: number, decorate?: (outgoing
       const outgoing = decorate === undefined ? quoted : decorate(quoted)
       setReplyTarget(botKey(place, bot), undefined)
       try {
-        if (steersNext(place, bot)) await steerChat(place, bot, outgoing)
-        else await sendChat(place, bot, outgoing)
+        await deliverChat(place, bot, outgoing)
       } catch {
         await discardStaged(place, bot, stagedUploads(staged))
         restore()

@@ -272,6 +272,10 @@ export async function sendChat(place: PlaceId, bot: number, outgoing: Outgoing):
   })
 }
 
+export function deliverChat(place: PlaceId, bot: number, outgoing: Outgoing): Promise<void> {
+  return steersNext(place, bot) ? steerChat(place, bot, outgoing) : sendChat(place, bot, outgoing)
+}
+
 export async function editChatMessage(place: PlaceId, bot: number, messageId: number, text: string): Promise<void> {
   const original = chatOf(botKey(place, bot)).messages.find((message) => message.id === messageId)
   if (original === undefined) throw new Error("that message is no longer in the chat")
