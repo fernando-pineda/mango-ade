@@ -33,13 +33,17 @@ struct Mark {
 
 final class Overlay {
     private var panels: [(NSPanel, OverlayView, CGRect)] = []
-    private var cursor: CALayer?
-    private var hud: CATextLayer?
+    private let pill = Pill(accent: accent)
     private var marks: [Int: Mark] = [:]
     private var hovered: Int?
     private var monitors: [Any] = []
+    private var visible = false
 
     private func ensurePanels() {
+        if !visible {
+            visible = true
+            panels.forEach { $0.0.orderFrontRegardless() }
+        }
         guard panels.isEmpty, let primary = NSScreen.screens.first else { return }
         let primaryTop = primary.frame.maxY
         for screen in NSScreen.screens {
@@ -96,91 +100,24 @@ final class Overlay {
     func apply(_ command: JSON) {
         let op = command.string("op") ?? ""
         if op == "hide" {
+            pill.hide()
+            visible = false
             panels.forEach { $0.0.orderOut(nil) }
             return
         }
         ensurePanels()
         switch op {
-        case "cursor":
-            if let at = command.point("at") { moveCursor(to: at, glideMs: command.int("glide_ms") ?? 0) }
-        case "ripple":
-            if let at = command.point("at") { ripple(at: at) }
         case "annotate":
             if let rect = command.rect("rect"), let id = command.int("id") { annotate(id: id, rect: rect, command: command) }
         case "dismiss":
             if let id = command.int("id") { remove(id) }
         case "clear":
             Array(marks.keys).forEach(remove)
-            cursor?.removeFromSuperlayer()
-            cursor = nil
         case "hud":
             showHud(command.string("state") ?? "", detail: command.string("detail"))
         default:
             break
         }
-    }
-
-    private func moveCursor(to point: CGPoint, glideMs: Int) {
-        guard let entry = panel(for: point), let root = entry.1.layer else { return }
-        let target = local(point, entry.2)
-        let layer: CALayer
-        if let cursor, cursor.superlayer === root {
-            layer = cursor
-        } else {
-            cursor?.removeFromSuperlayer()
-            let shape = CAShapeLayer()
-            let path = CGMutablePath()
-            path.move(to: .zero)
-            path.addLine(to: CGPoint(x: 0, y: 22))
-            path.addLine(to: CGPoint(x: 6, y: 16))
-            path.addLine(to: CGPoint(x: 11, y: 26))
-            path.addLine(to: CGPoint(x: 15, y: 24))
-            path.addLine(to: CGPoint(x: 10, y: 15))
-            path.addLine(to: CGPoint(x: 18, y: 15))
-            path.closeSubpath()
-            shape.path = path
-            shape.fillColor = accent.cgColor
-            shape.strokeColor = NSColor.white.cgColor
-            shape.lineWidth = 1.5
-            shape.shadowOpacity = 0.35
-            shape.shadowRadius = 3
-            shape.bounds = CGRect(x: 0, y: 0, width: 20, height: 28)
-            shape.anchorPoint = .zero
-            shape.position = target
-            root.addSublayer(shape)
-            cursor = shape
-            return
-        }
-        CATransaction.begin()
-        CATransaction.setAnimationDuration(Double(glideMs) / 1000)
-        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeInEaseOut))
-        if glideMs == 0 { CATransaction.setDisableActions(true) }
-        layer.position = target
-        CATransaction.commit()
-    }
-
-    private func ripple(at point: CGPoint) {
-        guard let entry = panel(for: point), let root = entry.1.layer else { return }
-        let ring = CAShapeLayer()
-        ring.path = CGPath(ellipseIn: CGRect(x: -14, y: -14, width: 28, height: 28), transform: nil)
-        ring.fillColor = accent.withAlphaComponent(0.18).cgColor
-        ring.strokeColor = accent.cgColor
-        ring.lineWidth = 2
-        ring.position = local(point, entry.2)
-        root.addSublayer(ring)
-        let scale = CABasicAnimation(keyPath: "transform.scale")
-        scale.fromValue = 0.4
-        scale.toValue = 1.8
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 1
-        fade.toValue = 0
-        let group = CAAnimationGroup()
-        group.animations = [scale, fade]
-        group.duration = 0.45
-        group.isRemovedOnCompletion = false
-        group.fillMode = .forwards
-        ring.add(group, forKey: "ripple")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { ring.removeFromSuperlayer() }
     }
 
     private func annotate(id: Int, rect: CGRect, command: JSON) {
@@ -300,20 +237,7 @@ final class Overlay {
     }
 
     private func showHud(_ state: String, detail: String?) {
-        guard let view = panels.first?.1, let root = view.layer else { return }
-        let layer = hud ?? CATextLayer()
-        let text = [state, detail].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-        layer.string = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: NSColor.white])
-        layer.backgroundColor = NSColor.black.withAlphaComponent(0.72).cgColor
-        layer.cornerRadius = 12
-        layer.alignmentMode = .center
-        layer.contentsScale = view.window?.backingScaleFactor ?? 2
-        let width = min(420, CGFloat(text.count) * 7.5 + 28)
-        layer.frame = CGRect(x: (root.bounds.width - width) / 2, y: root.bounds.height - 54, width: width, height: 24)
-        layer.isHidden = text.isEmpty
-        if hud == nil {
-            root.addSublayer(layer)
-            hud = layer
-        }
+        guard let view = panels.first?.1 else { return }
+        pill.show([state, detail].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "), in: view)
     }
 }

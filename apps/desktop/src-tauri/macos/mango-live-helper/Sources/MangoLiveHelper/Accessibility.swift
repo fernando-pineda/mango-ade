@@ -4,22 +4,13 @@ import Foundation
 
 let ocrBase = 9000
 
-private let interactiveRoles: Set<String> = [
-    "AXButton", "AXLink", "AXTextField", "AXSecureTextField", "AXTextArea", "AXCheckBox",
-    "AXRadioButton", "AXPopUpButton", "AXComboBox", "AXMenuItem", "AXMenuButton", "AXTab",
-    "AXSlider", "AXSearchField", "AXDisclosureTriangle", "AXIncrementor", "AXColorWell",
-]
+private let fewRows = 5
+private let moved: CGFloat = 4
 
 private let manualAccessibilityApps: Set<String> = [
-    "com.google.Chrome", "company.thebrowser.Browser", "com.tinyspeck.slackmacgap",
+    "com.google.Chrome", "company.thebrowser.Browser", "company.thebrowser.dia", "com.tinyspeck.slackmacgap",
     "com.microsoft.VSCode", "notion.id", "com.hnc.Discord", "com.brave.Browser",
     "com.microsoft.edgemac", "com.figma.Desktop", "com.linear", "md.obsidian",
-]
-
-private let attributes: [String] = [
-    kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute,
-    kAXValueAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXEnabledAttribute,
-    kAXChildrenAttribute, "AXPlaceholderValue",
 ]
 
 private let notifications: [String] = [
@@ -28,14 +19,6 @@ private let notifications: [String] = [
     kAXUIElementDestroyedNotification, kAXFocusedWindowChangedNotification,
     kAXTitleChangedNotification, kAXMainWindowChangedNotification,
 ]
-
-struct ElementKey: Hashable {
-    let element: AXUIElement
-
-    static func == (lhs: ElementKey, rhs: ElementKey) -> Bool { CFEqual(lhs.element, rhs.element) }
-
-    func hash(into hasher: inout Hasher) { hasher.combine(CFHash(element)) }
-}
 
 struct Node: Equatable {
     let id: Int
@@ -46,6 +29,7 @@ struct Node: Equatable {
     let secure: Bool
     let enabled: Bool
     let focused: Bool
+    let selected: Bool
 
     var wire: JSON {
         var object: JSON = [
@@ -53,6 +37,7 @@ struct Node: Equatable {
         ]
         if let value { object["value"] = value }
         if focused { object["focused"] = true }
+        if selected { object["selected"] = true }
         return object
     }
 }
@@ -65,12 +50,14 @@ private func observerCallback(_ observer: AXObserver, _ element: AXUIElement, _ 
 final class Accessibility {
     private var ids: [ElementKey: Int] = [:]
     private var elements: [Int: AXUIElement] = [:]
-    private var nextId = 1
+    private var lastId = 0
     private var counter = 0
     private var nodes: [Node] = []
     private var token = ""
     private var app = ""
     private var windowId: Int?
+    private var windowTitle: String?
+    private var url: String?
     private var dirty = true
     private var changed = false
     private var observer: AXObserver?
@@ -130,106 +117,73 @@ final class Accessibility {
     private func identify(_ element: AXUIElement) -> Int {
         let key = ElementKey(element: element)
         if let id = ids[key] { return id }
-        let id = nextId
-        nextId += 1
-        ids[key] = id
-        elements[id] = element
-        return id
+        repeat { lastId = lastId % (ocrBase - 1) + 1 } while elements[lastId] != nil
+        ids[key] = lastId
+        elements[lastId] = element
+        return lastId
+    }
+
+    private func frame(of element: AXUIElement) -> CGRect? {
+        guard let origin = ScreenWalker.attribute(element, kAXPositionAttribute).flatMap(point),
+              let extent = ScreenWalker.attribute(element, kAXSizeAttribute).flatMap(size)
+        else { return nil }
+        return CGRect(origin: origin, size: extent)
     }
 
     func element(id: Int) throws -> AXUIElement {
-        if dirty { _ = try refresh(maxElements: 150, ocr: { [] }) }
-        guard nodes.contains(where: { $0.id == id }), let element = elements[id] else {
-            throw HelperFailure.stale(id)
-        }
-        var role: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role) == .success else {
-            throw HelperFailure.stale(id)
-        }
+        guard let element = elements[id], let seen = node(id: id), let now = frame(of: element),
+              abs(now.midX - seen.rect.midX) < moved, abs(now.midY - seen.rect.midY) < moved
+        else { throw HelperFailure.stale(id) }
         return element
     }
 
     func node(id: Int) -> Node? { nodes.first { $0.id == id } }
 
-    func snapshot(maxElements: Int, since: String?, ocr: () -> [(String, CGRect)]) throws -> JSON {
-        let previousToken = token
-        let previous = nodes
-        if dirty || nodes.isEmpty { _ = try refresh(maxElements: maxElements, ocr: ocr) }
-        var object: JSON = ["token": token, "app": app]
+    func snapshot(maxElements: Int, ocr: () -> [(String, CGRect)]) throws -> JSON {
+        if dirty || nodes.isEmpty { try refresh(maxElements: maxElements, ocr: ocr) }
+        var object: JSON = ["token": token, "app": app, "full": nodes.map(\.wire)]
         if let windowId { object["window_id"] = windowId }
-        guard let since, since == previousToken else {
-            object["full"] = nodes.map(\.wire)
-            return object
-        }
-        let before = Dictionary(uniqueKeysWithValues: previous.map { ($0.id, $0) })
-        let after = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0) })
-        object["base"] = since
-        object["+"] = nodes.filter { before[$0.id] == nil }.map(\.wire)
-        object["-"] = previous.filter { after[$0.id] == nil }.map(\.id)
-        object["~"] = nodes.filter { node in before[node.id].map { $0 != node } ?? false }.map(\.wire)
+        if let windowTitle { object["window"] = windowTitle }
+        if let url { object["url"] = url }
         return object
     }
 
-    private func refresh(maxElements: Int, ocr: () -> [(String, CGRect)]) throws -> Bool {
+    private func rows(_ pid: pid_t, _ limit: Int) -> [Node] {
+        guard let walk = ScreenWalker.front(pid: pid, limits: WalkLimits()) else { return [] }
+        let screen = ScreenPolicy.screen(window: walk.title, nodes: walk.nodes)
+        windowTitle = screen.window.isEmpty ? nil : screen.window
+        url = screen.url.isEmpty ? nil : screen.url
+        return screen.rows.prefix(limit).map { row in
+            Node(
+                id: identify(walk.elements[row.node]),
+                role: row.role,
+                label: row.name,
+                value: row.value.isEmpty ? nil : row.value,
+                rect: walk.rects[row.node] ?? .zero,
+                secure: walk.secure[row.node],
+                enabled: true,
+                focused: row.focused,
+                selected: row.selected
+            )
+        }
+    }
+
+    private func refresh(maxElements: Int, ocr: () -> [(String, CGRect)]) throws {
         guard AXIsProcessTrusted() else { throw HelperFailure.permission("accessibility") }
-        guard let running = NSWorkspace.shared.frontmostApplication else { return false }
+        guard let running = NSWorkspace.shared.frontmostApplication else { return }
         let pid = running.processIdentifier
-        let application = AXUIElementCreateApplication(pid)
-        enableManualAccessibility(running, application)
+        enableManualAccessibility(running, AXUIElementCreateApplication(pid))
         observe(pid)
         app = running.localizedName ?? running.bundleIdentifier ?? ""
         windowId = frontWindow(pid)
-        var collected: [Node] = []
-        var queue: [AXUIElement] = []
-        var focusedValue: CFTypeRef?
-        var focusedElement: AXUIElement?
-        if AXUIElementCopyAttributeValue(application, kAXFocusedUIElementAttribute as CFString, &focusedValue) == .success,
-           let value = focusedValue, CFGetTypeID(value) == AXUIElementGetTypeID() {
-            focusedElement = (value as! AXUIElement)
-        }
-        var focused: CFTypeRef?
-        if AXUIElementCopyAttributeValue(application, kAXFocusedWindowAttribute as CFString, &focused) == .success,
-           let window = focused, CFGetTypeID(window) == AXUIElementGetTypeID() {
-            queue.append(window as! AXUIElement)
-        } else {
-            queue.append(application)
-        }
-        var visited = 0
-        while !queue.isEmpty && collected.count < maxElements && visited < 5000 {
-            let element = queue.removeFirst()
-            visited += 1
-            var values: CFArray?
-            guard AXUIElementCopyMultipleAttributeValues(element, attributes as CFArray, AXCopyMultipleAttributeOptions(rawValue: 0), &values) == .success,
-                  let list = values as? [AnyObject], list.count == attributes.count
-            else { continue }
-            let role = string(list[0]) ?? ""
-            let subrole = string(list[1]) ?? ""
-            if let children = list[8] as? [AXUIElement] {
-                queue.append(contentsOf: children)
-            }
-            guard interactiveRoles.contains(role) || interactiveRoles.contains(subrole) else { continue }
-            guard let position = point(list[5]), let size = size(list[6]), size.width > 1, size.height > 1 else { continue }
-            let secure = role == "AXSecureTextField" || subrole == "AXSecureTextField"
-            let label = [string(list[2]), string(list[3]), string(list[9])]
-                .compactMap { $0 }
-                .first { !$0.isEmpty } ?? ""
-            let value = secure ? nil : string(list[4]).map { String($0.prefix(80)) }
-            collected.append(Node(
-                id: identify(element),
-                role: role,
-                label: String(label.prefix(80)),
-                value: value,
-                rect: CGRect(origin: position, size: size),
-                secure: secure,
-                enabled: (list[7] as? Bool) ?? true,
-                focused: focusedElement.map { CFEqual($0, element) } ?? false
-            ))
-        }
-        if collected.count < 5 {
+        windowTitle = nil
+        url = nil
+        var collected = rows(pid, maxElements)
+        if collected.count < fewRows {
             for (index, hit) in ocr().prefix(maxElements - collected.count).enumerated() {
                 collected.append(Node(
-                    id: ocrBase + index + 1, role: "OCRText", label: String(hit.0.prefix(80)),
-                    value: nil, rect: hit.1, secure: false, enabled: true, focused: false
+                    id: ocrBase + index + 1, role: "text", label: String(hit.0.prefix(80)),
+                    value: nil, rect: hit.1, secure: false, enabled: true, focused: false, selected: false
                 ))
             }
         }
@@ -241,9 +195,7 @@ final class Accessibility {
             counter += 1
             token = "s\(counter)"
             nodes = collected
-            return true
         }
-        return false
     }
 
     private func frontWindow(_ pid: pid_t) -> Int? {
@@ -253,12 +205,6 @@ final class Accessibility {
         return list.first {
             ($0[kCGWindowOwnerPID as String] as? Int32) == pid && ($0[kCGWindowLayer as String] as? Int) == 0
         }?[kCGWindowNumber as String] as? Int
-    }
-
-    private func string(_ value: AnyObject) -> String? {
-        if let text = value as? String { return text }
-        if let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() { return number.stringValue }
-        return nil
     }
 
     private func point(_ value: AnyObject) -> CGPoint? {

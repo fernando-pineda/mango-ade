@@ -1,17 +1,19 @@
-import { RiComputerLine, RiEyeLine, RiMicLine, RiShieldUserLine, RiVoiceprintLine, type RemixiconComponentType } from "@remixicon/react"
+import { RiComputerLine, RiEyeLine, RiMicLine, RiShieldUserLine, type RemixiconComponentType } from "@remixicon/react"
+
+import { useEffect } from "react"
 
 import { Chip } from "@/components/base/badges/chip"
 import { Button } from "@/components/base/buttons/button"
+import { report } from "@/lib/report"
 import { SettingsGroup, SettingsRow } from "@/settings/settings-row"
 
 import { openLivePermissionSettings, requestLivePermission, type LivePermissions, type PermissionKind, type PermissionState } from "./ipc"
-import { liveStore } from "./store"
+import { liveStore, refreshPermissions } from "./store"
 
 const ROWS: readonly { kind: PermissionKind; key: keyof LivePermissions; title: string; detail: string; icon: RemixiconComponentType }[] = [
   { kind: "screen_recording", key: "screenRecording", title: "Screen Recording", detail: "Lets Live Control see the screen. Frames stay in memory.", icon: RiEyeLine },
   { kind: "accessibility", key: "accessibility", title: "Accessibility", detail: "Reads buttons and fields, clicks and types for you.", icon: RiShieldUserLine },
   { kind: "microphone", key: "microphone", title: "Microphone", detail: "Hears your voice. Speech is recognized on this Mac.", icon: RiMicLine },
-  { kind: "speech_recognition", key: "speechRecognition", title: "Speech Recognition", detail: "Apple on-device speech engine.", icon: RiVoiceprintLine },
 ]
 
 const LABELS: Record<PermissionState, string> = {
@@ -21,16 +23,26 @@ const LABELS: Record<PermissionState, string> = {
   not_required: "Not needed",
 }
 
-export function needsAttention(permissions: LivePermissions | null): boolean {
-  return permissions !== null && ROWS.some((row) => permissions[row.key] === "denied" || permissions[row.key] === "not_determined")
+function useFreshPermissions() {
+  useEffect(() => {
+    const refresh = () => {
+      if (document.visibilityState === "visible") refreshPermissions().catch(report)
+    }
+    window.addEventListener("focus", refresh)
+    document.addEventListener("visibilitychange", refresh)
+    return () => {
+      window.removeEventListener("focus", refresh)
+      document.removeEventListener("visibilitychange", refresh)
+    }
+  }, [])
 }
 
-export function PermissionsChecklist({ always = false }: { always?: boolean }) {
+export function PermissionsChecklist() {
   const permissions = liveStore.use((view) => view.permissions)
   const platform = liveStore.use((view) => view.status?.platform ?? null)
+  useFreshPermissions()
   if (platform === null) return null
   if (platform !== "macos") {
-    if (!always) return null
     return (
       <SettingsGroup data-live-permissions="linux" title="Permissions">
         <SettingsRow
@@ -41,7 +53,7 @@ export function PermissionsChecklist({ always = false }: { always?: boolean }) {
       </SettingsGroup>
     )
   }
-  if (permissions === null || (!always && !needsAttention(permissions))) return null
+  if (permissions === null) return null
   const update = (next: LivePermissions) => {
     liveStore.set({ ...liveStore.get(), permissions: next })
   }
@@ -54,25 +66,26 @@ export function PermissionsChecklist({ always = false }: { always?: boolean }) {
             <Chip color={state === "granted" ? "lime" : state === "denied" ? "rose" : "yellow"} variant="caption">
               {LABELS[state]}
             </Chip>
-            {state === "not_determined" ? (
-              <Button
-                size="small"
-                onClick={() => {
-                  void requestLivePermission(row.kind).then(update)
-                }}
-              >
-                Grant
-              </Button>
-            ) : state === "denied" ? (
-              <Button
-                size="small"
-                variant="secondary"
-                onClick={() => {
-                  void openLivePermissionSettings(row.kind)
-                }}
-              >
-                Open System Settings
-              </Button>
+            {state === "denied" || state === "not_determined" ? (
+              <>
+                <Button
+                  size="small"
+                  onClick={() => {
+                    requestLivePermission(row.kind).then(update).catch(report)
+                  }}
+                >
+                  Grant
+                </Button>
+                <Button
+                  size="small"
+                  variant="secondary"
+                  onClick={() => {
+                    openLivePermissionSettings(row.kind).catch(report)
+                  }}
+                >
+                  Open System Settings
+                </Button>
+              </>
             ) : null}
           </SettingsRow>
         )

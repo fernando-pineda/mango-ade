@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+team="${APPLE_TEAM_ID:-JV42856K58}"
+security find-identity -v -p codesigning | awk '$2 ~ /^[0-9A-F]{40}$/ { print $2 }' | while read -r hash; do
+  if security find-certificate -a -Z -p | awk -v hash="$hash" '/SHA-1 hash:/ { keep = ($3 == hash) } keep' |
+    openssl x509 -noout -subject 2>/dev/null | grep -Eq "OU ?= ?$team(/|,|$)"; then
+    echo "$hash"
+    exit 0
+  fi
+done

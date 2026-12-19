@@ -181,6 +181,15 @@ impl X11Driver {
                     .map_err(|error| DriverError::Failed(format!("open {name}: {error}")))?;
             }
             ExecAction::Menu { .. } => return Err(DriverError::Unsupported("menu paths on Linux")),
+            ExecAction::QuitApp { .. } => {
+                return Err(DriverError::Unsupported("quitting apps on Linux"));
+            }
+            ExecAction::Volume { .. } => {
+                return Err(DriverError::Unsupported("volume control on Linux"));
+            }
+            ExecAction::Brightness { .. } => {
+                return Err(DriverError::Unsupported("brightness control on Linux"));
+            }
             ExecAction::OpenUrl { url } => {
                 if !allowed_url(url) {
                     return Err(DriverError::Failed(

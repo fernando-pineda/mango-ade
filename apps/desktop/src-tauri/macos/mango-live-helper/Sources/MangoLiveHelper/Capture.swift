@@ -50,10 +50,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
             throw HelperFailure.message("no display to capture")
         }
         let mine = ProcessInfo.processInfo.processIdentifier
-        let parent = getppid()
-        let excluded = content.applications.filter {
-            $0.processID == mine || $0.processID == parent || $0.bundleIdentifier == "app.mango.desktop"
-        }
+        let excluded = content.applications.filter { $0.processID == mine }
         let filter = SCContentFilter(display: display, excludingApplications: excluded, exceptingWindows: [])
         let configuration = SCStreamConfiguration()
         let scale = min(1.0, min(Double(maxWidth) / Double(display.width), Double(maxHeight) / Double(display.height)))

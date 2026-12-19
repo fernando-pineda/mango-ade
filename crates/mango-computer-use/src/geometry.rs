@@ -49,6 +49,12 @@ impl Default for DisplayGeometry {
     }
 }
 
+impl DisplayGeometry {
+    pub fn points(&self) -> (u32, u32) {
+        (self.width.round() as u32, self.height.round() as u32)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CoordinateSpace {

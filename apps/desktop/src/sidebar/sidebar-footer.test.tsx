@@ -5,24 +5,31 @@ import type { PlaceSnapshot } from "@/lib/ipc"
 import type { KeepAwake } from "@/state/keep-awake"
 import { viewStore } from "@/state/view"
 
-import { SidebarFooterNav } from "./sidebar-footer"
+import { SidebarFooterNav, type LiveToggle } from "./sidebar-footer"
 
 const HOST: PlaceSnapshot = { place: "host", label: "vps", status: { kind: "connected", daemonVersion: "1", display: true }, sessions: [] }
 const MAC: PlaceSnapshot = { place: "mac", label: "Mac", status: { kind: "lost", reason: "gone" }, sessions: [] }
 
 const OFF: KeepAwake = { supported: true, active: false, issue: null, pending: false }
+const LIVE_OFF: LiveToggle = { enabled: false, pending: false, error: null }
 
-function render(places: readonly PlaceSnapshot[], touch = false, keepAwake?: KeepAwake) {
+function render(places: readonly PlaceSnapshot[], touch = false, keepAwake?: KeepAwake, live?: LiveToggle) {
   return renderToStaticMarkup(
     <SidebarFooterNav
       keepAwake={keepAwake}
+      live={live}
       machines={null}
       places={places}
       touch={touch}
       onSelect={() => undefined}
       onToggleKeepAwake={() => undefined}
+      onToggleLive={() => undefined}
     />,
   )
+}
+
+function liveButton(html: string): string {
+  return /<button(?=[^>]*aria-label="Live Control")[^>]*>/.exec(html)?.[0] ?? ""
 }
 
 function keepAwakeButton(html: string): string {
@@ -124,5 +131,32 @@ describe("sidebar footer", () => {
       expect(html).toContain("grid-cols-3")
       expect(html).not.toContain('aria-label="Keep awake"')
     }
+  })
+
+  it("puts the Live Control toggle right of Keep awake as the fifth desktop button", () => {
+    const html = render([HOST], false, OFF, LIVE_OFF)
+    expect(html).toContain("grid-cols-5")
+    const order = ["Vault", "Settings", "Machines", "Keep awake", "Live Control"].map((label) => html.indexOf(`aria-label="${label}"`))
+    expect(order.every((index) => index >= 0)).toBe(true)
+    expect(order).toEqual([...order].sort((left, right) => left - right))
+    const button = liveButton(html)
+    expect(button).toContain('aria-pressed="false"')
+    expect(button).toContain('title="Live Control (off)"')
+    expect(html).not.toContain("data-live-control-dot")
+  })
+
+  it("shows Live Control on with a green dot, busy while switching and the reason it failed", () => {
+    const on = render([HOST], false, OFF, { enabled: true, pending: false, error: null })
+    expect(liveButton(on)).toContain('aria-pressed="true"')
+    expect(liveButton(on)).toContain('title="Live Control (on)"')
+    expect(on).toMatch(/<span(?=[^>]*bg-emerald-400)[^>]*data-live-control-dot=""/)
+    expect(liveButton(render([HOST], false, OFF, { ...LIVE_OFF, pending: true }))).toContain('disabled=""')
+    const failed = render([HOST], false, OFF, { ...LIVE_OFF, error: "microphone permission is missing" })
+    expect(liveButton(failed)).toContain('title="Live Control (microphone permission is missing)"')
+    expect(failed).toMatch(/<span(?=[^>]*bg-red-500)[^>]*data-live-control-dot=""/)
+  })
+
+  it("keeps Live Control off the touch drawer", () => {
+    expect(render([HOST], true, OFF, LIVE_OFF)).not.toContain("Live Control")
   })
 })

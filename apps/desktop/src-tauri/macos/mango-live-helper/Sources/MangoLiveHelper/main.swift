@@ -18,7 +18,12 @@ func handle(_ request: JSON) async throws -> Any? {
     let op = request.string("op") ?? ""
     switch op {
     case "hello":
-        return ["version": protocolVersion, "os": ProcessInfo.processInfo.operatingSystemVersionString] as JSON
+        return [
+            "version": protocolVersion,
+            "os": ProcessInfo.processInfo.operatingSystemVersionString,
+            "language": Locale.preferredLanguages.first ?? Locale.current.identifier,
+            "defaultBrowser": URL(string: "https://example.com").flatMap { NSWorkspace.shared.urlForApplication(toOpen: $0) }.map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") } ?? NSNull(),
+        ] as JSON
     case "capture_start":
         try await capture.start(
             fps: request.int("fps") ?? 15,
@@ -56,7 +61,6 @@ func handle(_ request: JSON) async throws -> Any? {
     case "accessibility":
         return try accessibility.snapshot(
             maxElements: request.int("max_elements") ?? 150,
-            since: request.string("since"),
             ocr: { capture.recognizeText(display: capture.displayRect()) }
         )
     case "execute":
@@ -85,26 +89,35 @@ func handle(_ request: JSON) async throws -> Any? {
     case "listen":
         if request.bool("on") ?? false {
             try await voice.start(
-                engine: request.string("engine") ?? "apple_on_device",
                 locale: request.string("locale"),
                 thresholdDb: Float(request.double("vad_threshold_db") ?? -45),
-                silenceMs: request.int("silence_ms") ?? 650
+                silenceMs: request.int("silence_ms") ?? 650,
+                microphone: request.string("microphone") ?? ""
             )
         } else {
-            await voice.stop()
+            voice.stop()
         }
         return nil
+    case "microphones":
+        return Microphones.list()
     case "voice_models":
         return await voice.models()
     case "download_voice_model":
-        voice.download(request.string("engine") ?? "")
+        voice.download()
+        return nil
+    case "cancel_voice_model_download":
+        voice.cancelDownload()
+        return nil
+    case "delete_voice_model":
+        await voice.delete()
         return nil
     case "speak":
         voice.speak(request.string("text") ?? "")
         return nil
     case "shutdown":
+        overlay.apply(["op": "hide"])
         await capture.stop()
-        await voice.stop()
+        voice.stop()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { exit(0) }
         return nil
     default:
@@ -130,6 +143,17 @@ Thread.detachNewThread {
         overlay.apply(["op": "hide"])
         exit(0)
     }
+}
+
+let signals = [SIGINT, SIGTERM, SIGHUP, SIGQUIT].map { number in
+    signal(number, SIG_IGN)
+    let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+    source.setEventHandler {
+        overlay.apply(["op": "hide"])
+        exit(0)
+    }
+    source.resume()
+    return source
 }
 
 monitor.start()

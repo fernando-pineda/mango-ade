@@ -11,46 +11,61 @@ mod desktop {
 
     use mango_computer_use::cerebras::{
         CerebrasClient, CerebrasConfig, DEFAULT_BASE_URL, DEFAULT_MODEL, ESCALATION_MODEL,
-        LatencyProbe,
+        LatencyProbe, ReasoningEffort,
     };
     use mango_computer_use::driver::{
         DesktopDriver, DriverError, DriverEvent, PermissionKind, Permissions,
     };
+    use mango_computer_use::driver::{OverlayCommand, PermissionState};
     use mango_computer_use::geometry::CoordinateSpace;
+    use mango_computer_use::local::server::{LlamaServer, ModelFiles};
     use mango_computer_use::voice::{
-        CATALOG, VoiceEngine, VoiceLanguage, VoiceModelInfo, VoiceModelStatus, VoiceSettings,
+        CATALOG, Microphone, VoiceEngine, VoiceLanguage, VoiceModelInfo, VoiceModelStatus,
+        VoiceSettings,
     };
     use mango_computer_use::{
-        ActionSpeed, EngineConfig, LiveCommand, LiveEngine, LiveEvent, LiveHandle, Mode,
-        SpeechEvent,
+        ActionSpeed, EngineConfig, LiveCommand, LiveEngine, LiveEvent, LiveHandle, LocalPlanner,
+        Mode, Narration, Planner,
     };
     use serde::{Deserialize, Serialize};
-    use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+    use tauri::{AppHandle, Emitter, Manager, State};
     use tokio::sync::Mutex;
     use tokio::task::JoinHandle;
 
     use crate::config::{self, PlaceId};
+    use crate::live_local::{InstalledApps, ModelSearch, NotesFile, locate};
     use crate::place::{CommandError, Places};
     use crate::vault;
 
-    pub const HUD_LABEL: &str = "live-control-hud";
     const DEFAULT_VAULT_KEY: &str = "litellm-cerebras-api-key";
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum PlannerKind {
+        #[default]
+        #[serde(alias = "swooplet")]
+        Local,
+        Cerebras,
+    }
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[serde(default)]
     pub struct LiveControlSettings {
+        pub engine: PlannerKind,
+        pub local_server: String,
+        pub local_models: String,
         pub model: String,
         pub base_url: String,
         pub vault_key: String,
         pub escalation_model: String,
         pub escalate_on_stall: bool,
+        pub reasoning: ReasoningEffort,
         pub action_speed: ActionSpeed,
         pub custom_instructions: String,
         pub history_frames: usize,
         pub coordinate_space: CoordinateSpace,
         pub mode: Mode,
         pub hotkey: String,
-        pub confirm_sensitive: bool,
         pub pause_on_user_input: bool,
         pub overlay: bool,
         pub speak_feedback: bool,
@@ -58,30 +73,35 @@ mod desktop {
         pub voice_language: VoiceLanguage,
         pub vad_sensitivity: f32,
         pub stability_ms: u64,
+        pub microphone: String,
     }
 
     impl Default for LiveControlSettings {
         fn default() -> Self {
             Self {
+                engine: PlannerKind::default(),
+                local_server: String::new(),
+                local_models: String::new(),
                 model: DEFAULT_MODEL.to_owned(),
                 base_url: DEFAULT_BASE_URL.to_owned(),
                 vault_key: DEFAULT_VAULT_KEY.to_owned(),
                 escalation_model: ESCALATION_MODEL.to_owned(),
                 escalate_on_stall: true,
+                reasoning: ReasoningEffort::High,
                 action_speed: ActionSpeed::Balanced,
                 custom_instructions: String::new(),
                 history_frames: 2,
                 coordinate_space: CoordinateSpace::Normalized,
                 mode: Mode::Act,
                 hotkey: "Ctrl+Space".to_owned(),
-                confirm_sensitive: true,
                 pause_on_user_input: true,
                 overlay: true,
                 speak_feedback: false,
-                voice_engine: VoiceEngine::AppleOnDevice,
+                voice_engine: VoiceEngine::WhisperLargeV3Turbo,
                 voice_language: VoiceLanguage::Auto,
                 vad_sensitivity: 0.6,
                 stability_ms: 180,
+                microphone: String::new(),
             }
         }
     }
@@ -93,18 +113,31 @@ mod desktop {
                 language: self.voice_language,
                 vad_sensitivity: self.vad_sensitivity.clamp(0.0, 1.0),
                 speak_feedback: self.speak_feedback,
+                microphone: self.microphone.clone(),
             }
         }
 
-        fn engine(&self) -> EngineConfig {
+        fn narration(&self, system: Option<&str>) -> Narration {
+            match self.voice_language {
+                VoiceLanguage::Es => Narration::Es,
+                VoiceLanguage::En => Narration::En,
+                VoiceLanguage::Auto => Narration::for_language(system),
+            }
+        }
+
+        fn engine(&self, system_language: Option<&str>, browser: Option<&str>) -> EngineConfig {
+            let instructions = self.custom_instructions.trim();
             EngineConfig {
+                narration: self.narration(system_language),
                 space: self.coordinate_space,
-                confirm_sensitive: self.confirm_sensitive,
                 pause_on_user_input: self.pause_on_user_input,
                 overlay: self.overlay,
                 escalate_on_stall: self.escalate_on_stall,
                 speed: self.action_speed,
-                instructions: self.custom_instructions.trim().to_owned(),
+                instructions: match browser {
+                    Some(browser) => format!("The user's browser is {browser}: when they say browser, navegador or tabs they mean {browser}, so use open_app {browser}, never another browser.\n{instructions}").trim_end().to_owned(),
+                    None => instructions.to_owned(),
+                },
                 history_frames: self.history_frames.min(3),
                 speak_feedback: self.speak_feedback,
                 stability: Duration::from_millis(self.stability_ms.clamp(0, 1_000)),
@@ -112,8 +145,16 @@ mod desktop {
             }
         }
 
+        fn uses_cerebras(&self) -> bool {
+            self.engine == PlannerKind::Cerebras
+        }
+
+        fn local_search(&self) -> ModelSearch {
+            ModelSearch::chosen(&self.local_server, &self.local_models)
+        }
+
         fn validate(&self) -> Result<(), CommandError> {
-            if self.base_url.trim().starts_with("https://") {
+            if !self.uses_cerebras() || self.base_url.trim().starts_with("https://") {
                 Ok(())
             } else {
                 Err(refused("The Cerebras URL must start with https://"))
@@ -138,6 +179,7 @@ mod desktop {
                 model: self.model.clone(),
                 escalation_model: Some(self.escalation_model.trim().to_owned())
                     .filter(|model| !model.is_empty() && *model != self.model),
+                reasoning: self.reasoning,
                 ..CerebrasConfig::default()
             }
         }
@@ -159,7 +201,7 @@ mod desktop {
         pub reason: Option<String>,
         pub running: bool,
         pub listening: bool,
-        pub hud_open: bool,
+        pub enabled: bool,
         pub settings: LiveControlSettings,
         pub voice_catalog: &'static [VoiceModelInfo],
     }
@@ -170,14 +212,17 @@ mod desktop {
         engine: Option<LiveHandle>,
         engine_settings: Option<LiveControlSettings>,
         client: Option<(CerebrasConfig, String, Arc<CerebrasClient>)>,
+        local: Option<Arc<LlamaServer>>,
         forward: Option<JoinHandle<()>>,
         listening: bool,
+        enabled: bool,
     }
 
     #[derive(Default)]
     pub struct LiveControl {
         inner: Mutex<Inner>,
         starting: Mutex<()>,
+        log: std::sync::Mutex<()>,
     }
 
     fn platform() -> &'static str {
@@ -200,7 +245,13 @@ mod desktop {
         }
         let exe = std::env::current_exe().ok()?;
         let beside = exe.parent()?.join("mango-live-helper");
-        beside.is_file().then_some(beside)
+        if beside.is_file() || !cfg!(debug_assertions) {
+            return beside.is_file().then_some(beside);
+        }
+        let built = exe
+            .parent()?
+            .join("mango-live-helper/release/mango-live-helper");
+        built.is_file().then_some(built)
     }
 
     async fn open_driver() -> Result<Arc<dyn DesktopDriver>, DriverError> {
@@ -239,7 +290,58 @@ mod desktop {
         }
     }
 
+    const LOG_FILE: &str = "live-control.log";
+    const LOG_LIMIT: u64 = 16 * 1024 * 1024;
+
+    fn log_path(app: &AppHandle) -> Option<PathBuf> {
+        app.path().app_log_dir().ok().map(|dir| dir.join(LOG_FILE))
+    }
+
+    fn write_log(app: &AppHandle, entry: &serde_json::Value) {
+        use std::io::Write as _;
+        let Some(path) = log_path(app) else {
+            return;
+        };
+        let Some(live) = app.try_state::<LiveControl>() else {
+            return;
+        };
+        let _guard = live
+            .log
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if std::fs::metadata(&path).is_ok_and(|meta| meta.len() > LOG_LIMIT) {
+            let _ = std::fs::rename(&path, path.with_extension("log.1"));
+        }
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis());
+        let line = serde_json::json!({ "at_ms": at, "entry": entry });
+        let written = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| {
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&path)
+            })
+            .and_then(|mut file| writeln!(file, "{line}"));
+        if let Err(error) = written {
+            eprintln!("Live Control log not written: {error}");
+        }
+    }
+
+    fn log_note(app: &AppHandle, kind: &str, message: impl ToString) {
+        write_log(
+            app,
+            &serde_json::json!({ "type": kind, "message": message.to_string() }),
+        );
+    }
+
     fn emit_event(app: &AppHandle, event: LiveEvent) {
+        if let Ok(entry) = serde_json::to_value(&event) {
+            write_log(app, &entry);
+        }
         let (name, delivered) = match &event {
             LiveEvent::State { .. } => (
                 "live-control://state",
@@ -253,10 +355,6 @@ mod desktop {
             LiveEvent::Transcript { .. } => (
                 "live-control://transcript",
                 app.emit("live-control://transcript", &event),
-            ),
-            LiveEvent::Confirmation { .. } => (
-                "live-control://confirmation",
-                app.emit("live-control://confirmation", &event),
             ),
             LiveEvent::Say { .. } => ("live-control://say", app.emit("live-control://say", &event)),
             LiveEvent::Error { .. } => (
@@ -280,6 +378,10 @@ mod desktop {
                 inner.engine = None;
                 inner.engine_settings = None;
                 inner.listening = false;
+                if inner.enabled {
+                    inner.enabled = false;
+                    let _ = app.emit("live-control://enabled", false);
+                }
                 if let Some(forward) = inner.forward.take() {
                     forward.abort();
                 }
@@ -297,9 +399,7 @@ mod desktop {
                             let _ = handle.emit("live-control://level", rms);
                         }
                         Ok(DriverEvent::Hotkey) => {
-                            if let Err(error) = toggle_hud(&handle) {
-                                eprintln!("Live Control HUD not toggled: {error:?}");
-                            }
+                            let _ = handle.emit("live-control://hotkey", ());
                         }
                         Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
@@ -337,6 +437,48 @@ mod desktop {
             Ok(client)
         }
 
+        async fn local(&self, files: ModelFiles) -> Result<Arc<LlamaServer>, CommandError> {
+            let known = self.inner.lock().await.local.take();
+            if let Some(server) = known {
+                if *server.files() == files && server.running().await {
+                    self.inner.lock().await.local = Some(server.clone());
+                    return Ok(server);
+                }
+                server.stop().await;
+            }
+            let server = Arc::new(LlamaServer::start(&files).await.map_err(refused)?);
+            self.inner.lock().await.local = Some(server.clone());
+            Ok(server)
+        }
+
+        async fn planner(
+            &self,
+            places: &Places,
+            settings: &LiveControlSettings,
+            driver: &dyn DesktopDriver,
+        ) -> Result<Arc<dyn Planner>, CommandError> {
+            if settings.engine == PlannerKind::Local {
+                let files = locate(&settings.local_search()).map_err(refused)?;
+                let server = self.local(files).await?;
+                let planner = Arc::new(LocalPlanner::new(
+                    server.client(),
+                    Arc::new(InstalledApps::standard()),
+                    Arc::new(NotesFile::standard()),
+                    driver.default_browser().map(str::to_owned),
+                    settings.narration(driver.language()),
+                ));
+                let warm = planner.clone();
+                tokio::spawn(async move { warm.warm().await });
+                return Ok(planner);
+            }
+            let client = self.client(places, settings).await?;
+            let warm = client.clone();
+            tokio::spawn(async move {
+                let _ = warm.models().await;
+            });
+            Ok(client)
+        }
+
         async fn engine(
             &self,
             app: &AppHandle,
@@ -355,7 +497,7 @@ mod desktop {
                 }
             }
             let driver = self.driver(app).await?;
-            let client = self.client(places, &settings).await?;
+            let planner = self.planner(places, &settings, driver.as_ref()).await?;
             let previous = {
                 let mut inner = self.inner.lock().await;
                 inner.engine_settings = None;
@@ -364,15 +506,12 @@ mod desktop {
             if let Some(previous) = previous {
                 previous.shutdown().await;
             }
-            let warm = client.clone();
-            tokio::spawn(async move {
-                let _ = warm.models().await;
-            });
             let handle = app.clone();
+            let config = settings.engine(driver.language(), driver.default_browser());
             let engine = LiveEngine::spawn(
                 driver,
-                client,
-                settings.engine(),
+                planner,
+                config,
                 Arc::new(move |event| emit_event(&handle, event)),
             );
             let sender = engine.sender();
@@ -380,6 +519,72 @@ mod desktop {
             inner.engine = Some(engine);
             inner.engine_settings = Some(settings);
             Ok(sender)
+        }
+
+        async fn set_enabled(
+            &self,
+            app: &AppHandle,
+            places: &Places,
+            enabled: bool,
+        ) -> Result<bool, CommandError> {
+            log_note(app, "enabled", enabled);
+            if enabled {
+                if let Err(error) = self.turn_on(app, places).await {
+                    log_note(app, "enable_failed", format!("{error:?}"));
+                    self.turn_off().await;
+                    return Err(error);
+                }
+            } else {
+                self.turn_off().await;
+            }
+            let _ = app.emit("live-control://enabled", enabled);
+            Ok(enabled)
+        }
+
+        async fn turn_on(&self, app: &AppHandle, places: &Places) -> Result<(), CommandError> {
+            self.engine(app, places).await?;
+            let driver = self.driver(app).await?;
+            driver
+                .listen(true, load_settings().voice())
+                .await
+                .map_err(refused)?;
+            let mut inner = self.inner.lock().await;
+            inner.listening = true;
+            inner.enabled = true;
+            Ok(())
+        }
+
+        async fn turn_off(&self) {
+            let (engine, driver, local) = {
+                let mut inner = self.inner.lock().await;
+                inner.enabled = false;
+                inner.listening = false;
+                inner.engine_settings = None;
+                (
+                    inner.engine.take(),
+                    inner.driver.clone(),
+                    inner.local.take(),
+                )
+            };
+            if let Some(driver) = &driver {
+                let _ = driver.listen(false, load_settings().voice()).await;
+            }
+            if let Some(engine) = engine {
+                engine.shutdown().await;
+            }
+            if let Some(local) = local {
+                local.stop().await;
+            }
+            if let Some(driver) = driver {
+                let _ = driver.set_agent_active(false).await;
+                let _ = driver.overlay(&OverlayCommand::Hide).await;
+            }
+        }
+
+        pub fn shutdown(&self) {
+            tauri::async_runtime::block_on(async {
+                let _ = tokio::time::timeout(Duration::from_secs(2), self.turn_off()).await;
+            });
         }
 
         async fn send(&self, command: LiveCommand) -> Result<(), CommandError> {
@@ -398,7 +603,6 @@ mod desktop {
 
     #[tauri::command]
     pub async fn live_control_status(
-        app: AppHandle,
         live: State<'_, LiveControl>,
     ) -> Result<StatusDto, CommandError> {
         let settings = load_settings();
@@ -431,7 +635,7 @@ mod desktop {
             reason,
             running: inner.engine.is_some(),
             listening: inner.listening,
-            hud_open: app.get_webview_window(HUD_LABEL).is_some(),
+            enabled: inner.enabled,
             settings,
             voice_catalog: CATALOG,
         })
@@ -452,9 +656,42 @@ mod desktop {
                 Err(error) => return Err(refused(error)),
             }
         }
+        let previous = load_settings();
         let table = toml::Table::try_from(&settings).map_err(refused)?;
         config::save_live_control(&table).map_err(refused)?;
+        let listening = {
+            let inner = live.inner.lock().await;
+            inner.listening.then(|| inner.driver.clone()).flatten()
+        };
+        if let Some(driver) = listening
+            && previous.voice() != settings.voice()
+        {
+            let voice = settings.voice();
+            driver.listen(true, voice).await.map_err(refused)?;
+        }
         Ok(load_settings())
+    }
+
+    #[tauri::command]
+    pub fn live_control_open_logs(app: AppHandle) -> Result<(), CommandError> {
+        use tauri_plugin_opener::OpenerExt as _;
+        let path = log_path(&app).ok_or_else(|| refused("No log folder for Live Control"))?;
+        if !path.is_file() {
+            log_note(&app, "opened", "logs");
+        }
+        app.opener().reveal_item_in_dir(path).map_err(refused)
+    }
+
+    #[tauri::command]
+    pub async fn live_control_microphones(
+        app: AppHandle,
+        live: State<'_, LiveControl>,
+    ) -> Result<Vec<Microphone>, CommandError> {
+        live.driver(&app)
+            .await?
+            .microphones()
+            .await
+            .map_err(refused)
     }
 
     #[tauri::command]
@@ -462,7 +699,22 @@ mod desktop {
         app: AppHandle,
         live: State<'_, LiveControl>,
     ) -> Result<Permissions, CommandError> {
-        Ok(live.driver(&app).await?.permissions().await)
+        let permissions = live.driver(&app).await?.permissions().await;
+        let stale = permissions.screen_recording != PermissionState::Granted && {
+            let mut inner = live.inner.lock().await;
+            let idle = inner.engine.is_none() && !inner.enabled;
+            if idle && let Some(driver) = inner.driver.take() {
+                drop(driver);
+                if let Some(forward) = inner.forward.take() {
+                    forward.abort();
+                }
+            }
+            idle
+        };
+        if stale {
+            return Ok(live.driver(&app).await?.permissions().await);
+        }
+        Ok(permissions)
     }
 
     #[tauri::command]
@@ -498,49 +750,50 @@ mod desktop {
         Ok(client.probe().await)
     }
 
+    #[derive(Debug, Clone, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct LocalModelDto {
+        pub found: bool,
+        pub running: bool,
+        pub server: Option<String>,
+        pub model: Option<String>,
+        pub reason: Option<String>,
+    }
+
     #[tauri::command]
-    pub async fn live_control_start(
+    pub async fn live_control_local_model(
+        live: State<'_, LiveControl>,
+    ) -> Result<LocalModelDto, CommandError> {
+        let running = match live.inner.lock().await.local.clone() {
+            Some(server) => server.running().await,
+            None => false,
+        };
+        Ok(match locate(&load_settings().local_search()) {
+            Ok(files) => LocalModelDto {
+                found: true,
+                running,
+                server: Some(files.server.display().to_string()),
+                model: Some(files.model.display().to_string()),
+                reason: None,
+            },
+            Err(error) => LocalModelDto {
+                found: false,
+                running,
+                server: None,
+                model: None,
+                reason: Some(error.to_string()),
+            },
+        })
+    }
+
+    #[tauri::command]
+    pub async fn live_control_set_enabled(
         app: AppHandle,
         places: State<'_, Places>,
         live: State<'_, LiveControl>,
-        goal: String,
-        mode: Mode,
-    ) -> Result<(), CommandError> {
-        let goal = goal.trim().to_owned();
-        if goal.is_empty() {
-            return Err(refused("Tell Live Control what to do"));
-        }
-        let engine = live.engine(&app, &places).await?;
-        engine
-            .send(LiveCommand::Start { goal, mode })
-            .await
-            .map_err(|_| refused("Live Control stopped"))
-    }
-
-    #[tauri::command]
-    pub async fn live_control_steer(
-        live: State<'_, LiveControl>,
-        text: String,
-    ) -> Result<(), CommandError> {
-        live.send(LiveCommand::Steer { text }).await
-    }
-
-    #[tauri::command]
-    pub async fn live_control_set_mode(
-        live: State<'_, LiveControl>,
-        mode: Mode,
-    ) -> Result<(), CommandError> {
-        live.send(LiveCommand::SetMode(mode)).await
-    }
-
-    #[tauri::command]
-    pub async fn live_control_pause(live: State<'_, LiveControl>) -> Result<(), CommandError> {
-        live.send(LiveCommand::Pause).await
-    }
-
-    #[tauri::command]
-    pub async fn live_control_resume(live: State<'_, LiveControl>) -> Result<(), CommandError> {
-        live.send(LiveCommand::Resume).await
+        enabled: bool,
+    ) -> Result<bool, CommandError> {
+        live.set_enabled(&app, &places, enabled).await
     }
 
     #[tauri::command]
@@ -549,71 +802,6 @@ mod desktop {
             Err(CommandError::Refused(_)) | Ok(()) => Ok(()),
             Err(error) => Err(error),
         }
-    }
-
-    #[tauri::command]
-    pub async fn live_control_confirm(
-        live: State<'_, LiveControl>,
-        approve: bool,
-    ) -> Result<(), CommandError> {
-        live.send(LiveCommand::Confirm { approve }).await
-    }
-
-    #[tauri::command]
-    pub async fn live_control_dismiss_annotation(
-        live: State<'_, LiveControl>,
-        id: u64,
-    ) -> Result<(), CommandError> {
-        live.send(LiveCommand::DismissAnnotation { id }).await
-    }
-
-    #[tauri::command]
-    pub async fn live_control_voice_start(
-        app: AppHandle,
-        places: State<'_, Places>,
-        live: State<'_, LiveControl>,
-    ) -> Result<(), CommandError> {
-        live.engine(&app, &places).await?;
-        let driver = live.driver(&app).await?;
-        driver
-            .listen(true, load_settings().voice())
-            .await
-            .map_err(refused)?;
-        live.inner.lock().await.listening = true;
-        Ok(())
-    }
-
-    #[tauri::command]
-    pub async fn live_control_voice_stop(
-        app: AppHandle,
-        live: State<'_, LiveControl>,
-    ) -> Result<(), CommandError> {
-        let driver = live.driver(&app).await?;
-        live.inner.lock().await.listening = false;
-        driver
-            .listen(false, load_settings().voice())
-            .await
-            .map_err(refused)
-    }
-
-    #[tauri::command]
-    pub async fn live_control_voice_transcript(
-        app: AppHandle,
-        places: State<'_, Places>,
-        live: State<'_, LiveControl>,
-        text: String,
-        is_final: bool,
-    ) -> Result<(), CommandError> {
-        let engine = live.engine(&app, &places).await?;
-        let event = if is_final {
-            SpeechEvent::Final { text }
-        } else {
-            SpeechEvent::Partial { text }
-        };
-        engine
-            .send(LiveCommand::Speech(event))
-            .await
-            .map_err(|_| refused("Live Control stopped"))
     }
 
     #[tauri::command]
@@ -643,125 +831,32 @@ mod desktop {
             .map_err(refused)
     }
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum HudDock {
-        Left,
-        Center,
-        Right,
-    }
-
-    const HUD_WIDTH: f64 = 560.0;
-    const HUD_HEIGHT: f64 = 68.0;
-    const HUD_MARGIN: f64 = 16.0;
-    const HUD_TOP: f64 = 36.0;
-
-    fn hud_position(monitor: &tauri::Monitor, edge: HudDock) -> (f64, f64) {
-        let scale = monitor.scale_factor();
-        let left = f64::from(monitor.position().x) / scale;
-        let width = f64::from(monitor.size().width) / scale;
-        let x = match edge {
-            HudDock::Left => left + HUD_MARGIN,
-            HudDock::Center => left + (width - HUD_WIDTH) / 2.0,
-            HudDock::Right => left + width - HUD_WIDTH - HUD_MARGIN,
-        };
-        (x, f64::from(monitor.position().y) / scale + HUD_TOP)
-    }
-
-    fn hud_changed(app: &AppHandle, open: bool) {
-        if let Err(error) = app.emit("live-control://hud", open) {
-            eprintln!("live-control://hud not delivered: {error}");
-        }
-    }
-
-    fn open_hud(app: &AppHandle) -> Result<(), CommandError> {
-        if let Some(window) = app.get_webview_window(HUD_LABEL) {
-            window.show().map_err(refused)?;
-            window.set_focus().map_err(refused)?;
-            hud_changed(app, true);
-            return Ok(());
-        }
-        let (x, y) = app
-            .primary_monitor()
-            .ok()
-            .flatten()
-            .map_or((400.0, HUD_TOP), |monitor| {
-                hud_position(&monitor, HudDock::Center)
-            });
-        let window = WebviewWindowBuilder::new(app, HUD_LABEL, WebviewUrl::App("hud.html".into()))
-            .title("Live Control")
-            .inner_size(HUD_WIDTH, HUD_HEIGHT)
-            .position(x, y)
-            .decorations(false)
-            .transparent(true)
-            .shadow(false)
-            .resizable(false)
-            .always_on_top(true)
-            .visible_on_all_workspaces(true)
-            .skip_taskbar(true)
-            .content_protected(true)
-            .build()
-            .map_err(refused)?;
-        let handle = app.clone();
-        window.on_window_event(move |event| {
-            if matches!(event, tauri::WindowEvent::Destroyed) {
-                hud_changed(&handle, false);
-            }
-        });
-        hud_changed(app, true);
-        Ok(())
-    }
-
-    fn close_hud(app: &AppHandle) -> Result<(), CommandError> {
-        match app.get_webview_window(HUD_LABEL) {
-            Some(window) => window.close().map_err(refused),
-            None => {
-                hud_changed(app, false);
-                Ok(())
-            }
-        }
-    }
-
-    fn toggle_hud(app: &AppHandle) -> Result<bool, CommandError> {
-        if app.get_webview_window(HUD_LABEL).is_some() {
-            close_hud(app)?;
-            Ok(false)
-        } else {
-            open_hud(app)?;
-            Ok(true)
-        }
-    }
-
     #[tauri::command]
-    pub fn live_control_open_hud(app: AppHandle) -> Result<(), CommandError> {
-        open_hud(&app)
-    }
-
-    #[tauri::command]
-    pub fn live_control_toggle_hud(app: AppHandle) -> Result<bool, CommandError> {
-        toggle_hud(&app)
-    }
-
-    #[tauri::command]
-    pub fn live_control_dock_hud(app: AppHandle, edge: HudDock) -> Result<(), CommandError> {
-        let window = app
-            .get_webview_window(HUD_LABEL)
-            .ok_or_else(|| refused("The Live Control HUD is closed"))?;
-        let monitor = window
-            .current_monitor()
-            .ok()
-            .flatten()
-            .or_else(|| app.primary_monitor().ok().flatten())
-            .ok_or_else(|| refused("No display for the HUD"))?;
-        let (x, y) = hud_position(&monitor, edge);
-        window
-            .set_position(tauri::LogicalPosition::new(x, y))
+    pub async fn live_control_cancel_voice_model_download(
+        app: AppHandle,
+        live: State<'_, LiveControl>,
+        engine: VoiceEngine,
+    ) -> Result<(), CommandError> {
+        live.driver(&app)
+            .await?
+            .cancel_voice_model_download(engine)
+            .await
             .map_err(refused)
     }
 
     #[tauri::command]
-    pub fn live_control_close_hud(app: AppHandle) -> Result<(), CommandError> {
-        close_hud(&app)
+    pub async fn live_control_delete_voice_model(
+        app: AppHandle,
+        places: State<'_, Places>,
+        live: State<'_, LiveControl>,
+        engine: VoiceEngine,
+    ) -> Result<LiveControlSettings, CommandError> {
+        let driver = live.driver(&app).await?;
+        driver.delete_voice_model(engine).await.map_err(refused)?;
+        if live.inner.lock().await.enabled {
+            live.set_enabled(&app, &places, false).await?;
+        }
+        Ok(load_settings())
     }
 
     #[cfg(test)]
@@ -772,10 +867,45 @@ mod desktop {
         fn only_https_cerebras_urls_are_accepted() {
             assert!(LiveControlSettings::default().validate().is_ok());
             let plain = LiveControlSettings {
+                engine: PlannerKind::Cerebras,
                 base_url: "http://cerebras.example".to_owned(),
                 ..LiveControlSettings::default()
             };
             assert!(plain.validate().is_err());
+        }
+
+        #[test]
+        fn the_local_engine_is_the_default_and_needs_no_cerebras() {
+            let settings = LiveControlSettings::default();
+            assert_eq!(settings.engine, PlannerKind::Local);
+            let offline = LiveControlSettings {
+                base_url: "http://cerebras.example".to_owned(),
+                ..settings.clone()
+            };
+            assert!(!offline.uses_cerebras());
+            assert!(offline.validate().is_ok());
+            let text = toml::Table::try_from(&settings).unwrap().to_string();
+            assert!(text.contains("engine = \"local\""));
+            let chosen = |engine: &str| -> LiveControlSettings {
+                format!("model = \"gpt-oss-120b\"\nengine = \"{engine}\"")
+                    .parse::<toml::Table>()
+                    .unwrap()
+                    .try_into()
+                    .unwrap()
+            };
+            assert_eq!(chosen("swooplet").engine, PlannerKind::Local);
+            let earlier = chosen("cerebras");
+            assert_eq!(earlier.engine, PlannerKind::Cerebras);
+            assert!(earlier.uses_cerebras());
+            assert_eq!(
+                LiveControlSettings {
+                    local_server: " /opt/llama-server ".to_owned(),
+                    ..settings
+                }
+                .local_search()
+                .server,
+                Some(PathBuf::from("/opt/llama-server"))
+            );
         }
 
         #[test]
@@ -790,14 +920,13 @@ mod desktop {
         #[test]
         fn settings_round_trip_through_toml_with_defaults() {
             let settings = LiveControlSettings {
-                voice_engine: VoiceEngine::ParakeetTdtV3,
                 voice_language: VoiceLanguage::Es,
                 mode: Mode::Guide,
                 ..LiveControlSettings::default()
             };
             let table = toml::Table::try_from(&settings).unwrap();
             let text = table.to_string();
-            assert!(text.contains("voice_engine = \"parakeet_tdt_v3\""));
+            assert!(text.contains("voice_engine = \"whisper_large_v3_turbo\""));
             assert!(text.contains("vault_key = \"litellm-cerebras-api-key\""));
             assert!(!text.contains("mistral"));
             let back: LiveControlSettings =
@@ -810,7 +939,6 @@ mod desktop {
                 .unwrap();
             assert_eq!(partial.model, "gpt-oss-120b");
             assert_eq!(partial.vault_key, DEFAULT_VAULT_KEY);
-            assert!(partial.confirm_sensitive);
             assert_eq!(partial.hotkey, "Ctrl+Space");
             assert_eq!(partial.action_speed, ActionSpeed::Balanced);
             assert_eq!(
@@ -829,7 +957,6 @@ mod desktop {
             let settings = LiveControlSettings {
                 stability_ms: 5_000,
                 vad_sensitivity: 3.0,
-                confirm_sensitive: false,
                 ..LiveControlSettings::default()
             };
             let engine = LiveControlSettings {
@@ -837,11 +964,15 @@ mod desktop {
                 history_frames: 9,
                 ..settings.clone()
             }
-            .engine();
+            .engine(None, None);
             assert_eq!(engine.instructions, "Use Apple Mail for email.");
+            let with_browser = settings.engine(None, Some("Dia"));
+            assert_eq!(
+                with_browser.instructions,
+                "The user's browser is Dia: when they say browser, navegador or tabs they mean Dia, so use open_app Dia, never another browser."
+            );
             assert_eq!(engine.history_frames, 3);
             assert_eq!(engine.stability, Duration::from_millis(1_000));
-            assert!(!engine.confirm_sensitive);
             assert!((settings.voice().vad_sensitivity - 1.0).abs() < f32::EPSILON);
             assert_eq!(settings.cerebras().model, DEFAULT_MODEL);
         }
@@ -874,22 +1005,14 @@ mod mobile {
         live_control_request_permission,
         live_control_open_permission_settings,
         live_control_test_cerebras,
-        live_control_start,
-        live_control_steer,
-        live_control_set_mode,
-        live_control_pause,
-        live_control_resume,
+        live_control_local_model,
+        live_control_set_enabled,
         live_control_stop,
-        live_control_confirm,
-        live_control_dismiss_annotation,
-        live_control_voice_start,
-        live_control_voice_stop,
-        live_control_voice_transcript,
         live_control_voice_models,
+        live_control_microphones,
+        live_control_open_logs,
         live_control_download_voice_model,
-        live_control_open_hud,
-        live_control_dock_hud,
-        live_control_toggle_hud,
-        live_control_close_hud,
+        live_control_cancel_voice_model_download,
+        live_control_delete_voice_model,
     );
 }

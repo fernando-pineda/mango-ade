@@ -13,6 +13,8 @@ mod keep_alive;
 mod links;
 mod live_control;
 #[cfg(desktop)]
+mod live_local;
+#[cfg(desktop)]
 mod local_daemon;
 mod media;
 mod mods;
@@ -355,23 +357,15 @@ pub fn run() -> Result<(), tauri::Error> {
             live_control::live_control_request_permission,
             live_control::live_control_open_permission_settings,
             live_control::live_control_test_cerebras,
-            live_control::live_control_start,
-            live_control::live_control_steer,
-            live_control::live_control_set_mode,
-            live_control::live_control_pause,
-            live_control::live_control_resume,
+            live_control::live_control_local_model,
+            live_control::live_control_set_enabled,
             live_control::live_control_stop,
-            live_control::live_control_confirm,
-            live_control::live_control_dismiss_annotation,
-            live_control::live_control_voice_start,
-            live_control::live_control_voice_stop,
-            live_control::live_control_voice_transcript,
             live_control::live_control_voice_models,
+            live_control::live_control_microphones,
+            live_control::live_control_open_logs,
             live_control::live_control_download_voice_model,
-            live_control::live_control_open_hud,
-            live_control::live_control_dock_hud,
-            live_control::live_control_toggle_hud,
-            live_control::live_control_close_hud,
+            live_control::live_control_cancel_voice_model_download,
+            live_control::live_control_delete_voice_model,
         ])
         .build(tauri::generate_context!())?
         .run(|app, event| {
@@ -384,6 +378,12 @@ pub fn run() -> Result<(), tauri::Error> {
                 && let Some(keep_alive) = app.try_state::<KeepAlive>()
             {
                 keep_alive.shutdown_manual_keep_awake();
+            }
+            #[cfg(desktop)]
+            if let tauri::RunEvent::Exit = event
+                && let Some(live) = app.try_state::<live_control::LiveControl>()
+            {
+                live.shutdown();
             }
         });
     Ok(())

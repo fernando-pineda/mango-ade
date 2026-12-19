@@ -15,13 +15,13 @@ use crate::driver::{
 use crate::frame::{Frame, TileHash};
 use crate::geometry::{CoordinateSpace, Mapper, Point, Rect};
 use crate::guard::{self, GuardContext, Verdict};
-use crate::protocol::{Action, Annotation, Mode, Target};
+use crate::narration::Narration;
+use crate::protocol::{Action, Annotation, Mode, OCR_BASE, Target};
 use crate::speech::{Decision, IncrementalDispatcher, SpeechEvent};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct EngineConfig {
     pub space: CoordinateSpace,
-    pub confirm_sensitive: bool,
     pub pause_on_user_input: bool,
     pub overlay: bool,
     pub escalate_on_stall: bool,
@@ -34,14 +34,13 @@ pub struct EngineConfig {
     pub settle_no_change: Duration,
     pub settle_timeout: Duration,
     pub frame_poll: Duration,
-    pub max_steps: u32,
+    pub narration: Narration,
 }
 
 impl Default for EngineConfig {
     fn default() -> Self {
         Self {
             space: CoordinateSpace::Normalized,
-            confirm_sensitive: true,
             pause_on_user_input: true,
             overlay: true,
             escalate_on_stall: true,
@@ -54,7 +53,7 @@ impl Default for EngineConfig {
             settle_no_change: Duration::from_millis(350),
             settle_timeout: Duration::from_millis(1500),
             frame_poll: Duration::from_millis(25),
-            max_steps: 40,
+            narration: Narration::default(),
         }
     }
 }
@@ -95,7 +94,6 @@ pub enum LiveCommand {
     Pause,
     Resume,
     Stop,
-    Confirm { approve: bool },
     DismissAnnotation { id: u64 },
 }
 
@@ -109,7 +107,6 @@ pub enum LiveState {
     Acting,
     Settling,
     Holding,
-    Confirming,
     Paused,
     PausedByUser,
     Done,
@@ -143,6 +140,7 @@ pub struct StepTelemetry {
     pub actions: Vec<ActionRecord>,
     pub overlay_annotations: u32,
     pub summary: Option<String>,
+    pub reasoning: Option<String>,
     pub tokens_per_sec: Option<f64>,
     pub app: String,
     pub cancelled: bool,
@@ -165,10 +163,6 @@ pub enum LiveEvent {
         #[serde(rename = "final")]
         is_final: bool,
     },
-    Confirmation {
-        reason: String,
-        actions: Vec<Action>,
-    },
     Say {
         text: String,
     },
@@ -183,6 +177,7 @@ pub type EventSink = Arc<dyn Fn(LiveEvent) + Send + Sync>;
 pub struct LiveHandle {
     commands: mpsc::Sender<LiveCommand>,
     task: JoinHandle<()>,
+    narrator: Option<JoinHandle<()>>,
 }
 
 impl LiveHandle {
@@ -197,6 +192,9 @@ impl LiveHandle {
     pub async fn shutdown(self) {
         drop(self.commands);
         let _ = self.task.await;
+        if let Some(narrator) = self.narrator {
+            let _ = narrator.await;
+        }
     }
 }
 
@@ -211,7 +209,11 @@ impl LiveEngine {
     ) -> LiveHandle {
         let (commands, receiver) = mpsc::channel(64);
         let events = driver.subscribe();
+        let (narrator, narrating) =
+            Narrator::spawn(driver.clone(), config.overlay, config.narration);
+        narrator.state(LiveState::Idle, None);
         let runner = Runner {
+            narrator,
             dispatcher: IncrementalDispatcher::new(config.stability),
             policy: EscalationPolicy::new(config.escalate_on_stall),
             driver,
@@ -228,17 +230,25 @@ impl LiveEngine {
             last_hash: None,
             frames: Vec::new(),
             frame_changed: true,
+            stalled: 0,
+            recent: Vec::new(),
+            dead: Vec::new(),
+            look: false,
+            idle: false,
             errored: false,
             held: false,
-            confirmation: None,
             started: Instant::now(),
             annotations: 0,
             failures: 0,
+            failure: None,
+            prepared: false,
             retry_at: None,
+            resume_at: None,
         };
         LiveHandle {
             commands,
             task: tokio::spawn(runner.run(receiver, events)),
+            narrator: narrating,
         }
     }
 }
@@ -255,7 +265,23 @@ enum Pause {
     User,
 }
 
+pub const STEER_MARK: &str = "\nUpdate from the user: ";
+
+pub fn latest_request(goal: &str) -> &str {
+    goal.rsplit_once(STEER_MARK)
+        .map_or(goal, |(_, update)| update)
+        .trim()
+}
+
 const MAX_FAILURES: u32 = 3;
+const STALL_LIMIT: u32 = 4;
+const REPEAT_LIMIT: u32 = 3;
+const SCROLL_LIMIT: u32 = 6;
+const LABELED_ENOUGH: usize = 8;
+const PLAIN_ROLES: [&str; 2] = ["text", "image"];
+const RECENT_TURNS: usize = 6;
+const USER_IDLE: Duration = Duration::from_secs(2);
+const THREAD_LINES: usize = 40;
 const RETRY_BACKOFF: Duration = Duration::from_millis(600);
 
 struct RunningTurn {
@@ -269,10 +295,6 @@ enum Outcome {
     Continue,
     Done(String),
     Held,
-    Confirm {
-        reason: String,
-        actions: Vec<Action>,
-    },
     Cancelled,
     Failed(String),
 }
@@ -285,6 +307,12 @@ struct TurnResult {
     history: Vec<String>,
     errored: bool,
     annotations: u64,
+    said: bool,
+    signatures: Vec<String>,
+    unchanged: bool,
+    look: bool,
+    idle: bool,
+    failure: Option<String>,
 }
 
 enum Wake {
@@ -293,9 +321,76 @@ enum Wake {
     Turn(Result<Box<TurnResult>, tokio::task::JoinError>),
     Tick,
     Retry,
+    Resume,
+}
+
+#[derive(Clone)]
+struct Narrator {
+    commands: Option<mpsc::UnboundedSender<OverlayCommand>>,
+    language: Narration,
+}
+
+impl Narrator {
+    fn spawn(
+        driver: Arc<dyn DesktopDriver>,
+        enabled: bool,
+        language: Narration,
+    ) -> (Self, Option<JoinHandle<()>>) {
+        if !enabled {
+            return (
+                Self {
+                    commands: None,
+                    language,
+                },
+                None,
+            );
+        }
+        let (commands, mut queue) = mpsc::unbounded_channel::<OverlayCommand>();
+        let task = tokio::spawn(async move {
+            let mut caption: Option<OverlayCommand> = None;
+            while let Some(command) = queue.recv().await {
+                if caption.as_ref() == Some(&command) {
+                    continue;
+                }
+                let _ = driver.overlay(&command).await;
+                caption = Some(command);
+            }
+        });
+        (
+            Self {
+                commands: Some(commands),
+                language,
+            },
+            Some(task),
+        )
+    }
+
+    fn send(&self, command: OverlayCommand) {
+        if let Some(commands) = &self.commands {
+            let _ = commands.send(command);
+        }
+    }
+
+    fn caption(&self, text: Option<String>) {
+        if let Some(text) = text {
+            self.send(OverlayCommand::Hud {
+                state: text,
+                detail: None,
+            });
+        }
+    }
+
+    fn state(&self, state: LiveState, detail: Option<&str>) {
+        self.caption(self.language.state(state, detail));
+    }
+
+    fn action(&self, action: &Action, snapshot: &AxSnapshot) {
+        self.caption(self.language.action(action, snapshot));
+    }
 }
 
 struct Runner {
+    narrator: Narrator,
     driver: Arc<dyn DesktopDriver>,
     planner: Arc<dyn Planner>,
     config: EngineConfig,
@@ -312,13 +407,20 @@ struct Runner {
     last_hash: Option<TileHash>,
     frames: Vec<Frame>,
     frame_changed: bool,
+    stalled: u32,
+    recent: Vec<Vec<String>>,
+    dead: Vec<String>,
+    look: bool,
+    idle: bool,
     errored: bool,
     held: bool,
-    confirmation: Option<(String, Vec<Action>)>,
     started: Instant,
     annotations: u64,
     failures: u32,
+    failure: Option<String>,
+    prepared: bool,
     retry_at: Option<Instant>,
+    resume_at: Option<Instant>,
 }
 
 async fn join(turn: &mut Option<RunningTurn>) -> Result<Box<TurnResult>, tokio::task::JoinError> {
@@ -337,7 +439,7 @@ impl Runner {
         loop {
             self.dispatcher.set_engaged(self.goal.is_some());
             if self.turn.is_none() && self.ready() {
-                self.launch(None);
+                self.launch();
             }
             let deadline = self.dispatcher.deadline().map(|after| self.started + after);
             let wake = tokio::select! {
@@ -346,6 +448,7 @@ impl Runner {
                 result = join(&mut self.turn) => Wake::Turn(result),
                 () = sleep_until(deadline), if deadline.is_some() => Wake::Tick,
                 () = sleep_until(self.retry_at), if self.retry_at.is_some() => Wake::Retry,
+                () = sleep_until(self.resume_at), if self.resume_at.is_some() => Wake::Resume,
             };
             match wake {
                 Wake::Command(None) => break,
@@ -357,6 +460,13 @@ impl Runner {
                 }
                 Wake::Turn(result) => self.finish(result).await,
                 Wake::Retry => self.retry_at = None,
+                Wake::Resume => {
+                    self.resume_at = None;
+                    if self.paused == Some(Pause::User) {
+                        self.paused = None;
+                        self.state(self.idle_state(), None);
+                    }
+                }
                 Wake::Tick => {
                     if let Some(decision) = self.dispatcher.tick(self.now()) {
                         self.decide(decision).await;
@@ -372,12 +482,18 @@ impl Runner {
     }
 
     fn ready(&self) -> bool {
-        self.goal.is_some()
+        self.goal
+            .as_ref()
+            .is_some_and(|goal| goal.finalized || self.planner.speculative())
             && self.retry_at.is_none()
             && self.paused.is_none()
-            && self.confirmation.is_none()
             && !self.held
-            && self.step < self.config.max_steps
+    }
+
+    fn note(&mut self, line: String) {
+        self.history.push(line);
+        let keep = self.history.len().saturating_sub(THREAD_LINES);
+        self.history.drain(..keep);
     }
 
     fn emit(&self, event: LiveEvent) {
@@ -385,6 +501,7 @@ impl Runner {
     }
 
     fn state(&self, state: LiveState, detail: Option<String>) {
+        self.narrator.state(state, detail.as_deref());
         self.emit(LiveEvent::State {
             state,
             goal: self.goal.as_ref().map(|goal| goal.text.clone()),
@@ -410,11 +527,10 @@ impl Runner {
                 match self.goal.take() {
                     Some(goal) => {
                         self.goal = Some(Goal {
-                            text: format!("{}\nUpdate from the user: {text}", goal.text),
+                            text: format!("{}{STEER_MARK}{text}", goal.text),
                             finalized: true,
                         });
                         self.held = false;
-                        self.confirmation = None;
                         self.paused = None;
                         self.policy.reset();
                     }
@@ -449,30 +565,22 @@ impl Runner {
                 let _ = self.driver.overlay(&command).await;
                 self.emit(LiveEvent::Overlay(command));
             }
-            LiveCommand::Confirm { approve } => {
-                let Some((reason, actions)) = self.confirmation.take() else {
-                    return;
-                };
-                if approve {
-                    self.history.push(format!("user approved: {reason}"));
-                    self.launch(Some(actions));
-                } else {
-                    self.history.push(format!(
-                        "user rejected: {reason}; choose another way or finish"
-                    ));
-                    self.state(self.idle_state(), None);
-                }
-            }
         }
     }
 
     async fn speech(&mut self, event: SpeechEvent) {
         let decision = match &event {
+            SpeechEvent::Began => {
+                self.prepared = false;
+                self.read_ahead();
+                None
+            }
             SpeechEvent::Partial { text } => {
                 self.emit(LiveEvent::Transcript {
                     text: text.clone(),
                     is_final: false,
                 });
+                self.read_ahead();
                 self.dispatcher.on_partial(text, self.now())
             }
             SpeechEvent::Final { text } => {
@@ -480,12 +588,26 @@ impl Runner {
                     text: text.clone(),
                     is_final: true,
                 });
+                self.prepared = false;
                 Some(self.dispatcher.on_final(text))
             }
         };
         if let Some(decision) = decision {
             self.decide(decision).await;
         }
+    }
+
+    fn read_ahead(&mut self) {
+        if self.prepared || self.turn.is_some() || !self.planner.reads_ahead() {
+            return;
+        }
+        self.prepared = true;
+        let (driver, planner) = (self.driver.clone(), self.planner.clone());
+        tokio::spawn(async move {
+            if let Ok(snapshot) = driver.accessibility().await {
+                planner.prepare(&snapshot).await;
+            }
+        });
     }
 
     async fn decide(&mut self, decision: Decision) {
@@ -502,7 +624,6 @@ impl Runner {
             Decision::Finalize { goal } => self.extend(goal, true),
             Decision::Interrupt { goal } => {
                 self.cancel_turn();
-                self.confirmation = None;
                 self.held = false;
                 if self.config.overlay {
                     let _ = self.driver.overlay(&OverlayCommand::Clear).await;
@@ -523,17 +644,27 @@ impl Runner {
     }
 
     fn begin(&mut self, text: String, finalized: bool) {
+        if self.goal.take().is_some_and(|goal| goal.finalized) {
+            self.note("you: stopped there because the user spoke again".into());
+        }
+        if finalized {
+            self.note(format!("user: {text}"));
+        }
         self.generation += 1;
         self.goal = Some(Goal { text, finalized });
         self.step = 0;
-        self.history.clear();
         self.held = false;
-        self.confirmation = None;
         self.paused = None;
         self.errored = false;
         self.failures = 0;
+        self.failure = None;
         self.retry_at = None;
         self.frame_changed = true;
+        self.stalled = 0;
+        self.recent.clear();
+        self.dead.clear();
+        self.look = false;
+        self.idle = false;
         self.frames.clear();
         self.policy.reset();
         self.state(LiveState::Seeing, None);
@@ -542,10 +673,19 @@ impl Runner {
     fn extend(&mut self, text: String, finalized: bool) {
         match self.goal.as_mut() {
             Some(goal) => {
+                let heard = finalized && !goal.finalized;
                 goal.text = text;
                 goal.finalized = goal.finalized || finalized;
+                if heard {
+                    let line = format!("user: {}", goal.text);
+                    self.note(line);
+                }
                 if finalized {
                     self.held = false;
+                    if self.paused == Some(Pause::User) {
+                        self.paused = None;
+                        self.resume_at = None;
+                    }
                 }
                 self.state(self.idle_state(), Some("Goal updated".into()));
             }
@@ -558,8 +698,6 @@ impl Runner {
             LiveState::PausedByUser
         } else if self.paused.is_some() {
             LiveState::Paused
-        } else if self.confirmation.is_some() {
-            LiveState::Confirming
         } else if self.held {
             LiveState::Holding
         } else if self.turn.is_some() {
@@ -581,8 +719,8 @@ impl Runner {
         self.cancel_turn();
         self.goal = None;
         self.held = false;
-        self.confirmation = None;
         self.paused = None;
+        self.prepared = false;
         self.dispatcher = IncrementalDispatcher::new(self.config.stability);
         let _ = self.driver.set_agent_active(false).await;
         if self.config.overlay {
@@ -594,9 +732,12 @@ impl Runner {
     async fn driver_event(&mut self, event: DriverEvent) {
         match event {
             DriverEvent::UserInput { .. } => {
-                if self.turn.is_some() && self.config.pause_on_user_input {
+                if self.paused == Some(Pause::User) {
+                    self.resume_at = Some(Instant::now() + USER_IDLE);
+                } else if self.turn.is_some() && self.config.pause_on_user_input {
                     self.cancel_turn();
                     self.paused = Some(Pause::User);
+                    self.resume_at = Some(Instant::now() + USER_IDLE);
                     let _ = self.driver.set_agent_active(false).await;
                     self.state(LiveState::PausedByUser, Some("You moved the mouse".into()));
                 }
@@ -604,7 +745,7 @@ impl Runner {
             DriverEvent::KillSwitch => self.stop().await,
             DriverEvent::AnnotationDismissed { id } => {
                 self.emit(LiveEvent::Overlay(OverlayCommand::Dismiss { id }));
-                self.history.push(format!("user dismissed annotation {id}"));
+                self.note(format!("user dismissed annotation {id}"));
             }
             DriverEvent::Speech(event) => self.speech(event).await,
             DriverEvent::Error { message } => self.emit(LiveEvent::Error { message }),
@@ -612,14 +753,15 @@ impl Runner {
         }
     }
 
-    fn launch(&mut self, preset: Option<Vec<Action>>) {
+    fn launch(&mut self) {
         let Some(goal) = self.goal.clone() else {
             return;
         };
         self.step += 1;
-        let escalate = preset.is_none() && self.policy.next_turn(self.frame_changed, self.errored);
+        let escalate = self.policy.next_turn(self.frame_changed, self.errored);
         let cancel = CancellationToken::new();
         let context = TurnContext {
+            narrator: self.narrator.clone(),
             driver: self.driver.clone(),
             planner: self.planner.clone(),
             config: self.config.clone(),
@@ -629,10 +771,13 @@ impl Runner {
             mode: self.mode,
             step: self.step,
             history: self.history.clone(),
+            dead: self.dead.clone(),
+            look: self.look,
+            idle: self.idle,
             escalate,
+            failure: self.failure.clone(),
             previous: self.frames.clone(),
             last_hash: self.last_hash,
-            preset,
             annotation_base: self.annotations,
         };
         self.turn = Some(RunningTurn {
@@ -664,6 +809,7 @@ impl Runner {
         if !matches!(result.outcome, Outcome::Failed(_)) {
             self.failures = 0;
         }
+        self.failure.clone_from(&result.failure);
         self.annotations = result.annotations;
         self.frame_changed = match (result.hash, self.last_hash) {
             (Some(now), Some(before)) => now.differs(&before),
@@ -673,7 +819,9 @@ impl Runner {
             self.last_hash = result.hash;
         }
         self.errored = result.errored;
-        self.history.extend(result.history);
+        for line in &result.history {
+            self.note(line.clone());
+        }
         if let Some(frame) = result.frame {
             self.frames.push(frame);
             let keep = self.config.history_frames;
@@ -681,16 +829,63 @@ impl Runner {
                 self.frames.drain(..self.frames.len() - keep);
             }
         }
+        self.stalled = if self.frame_changed {
+            0
+        } else if result.signatures.is_empty() {
+            self.stalled
+        } else {
+            self.stalled + 1
+        };
+        self.look = result.look || result.unchanged;
+        self.idle = result.idle;
+        if result.unchanged {
+            self.frame_changed = false;
+            self.note(format!(
+                "[NO_CHANGE] nothing on screen or in the element list changed after: {}. Do not repeat it; use another element from the list, a keyboard shortcut or a menu.",
+                result.signatures.join(", ")
+            ));
+            self.dead.extend(result.signatures.iter().cloned());
+        } else if !result.signatures.is_empty() {
+            self.dead.clear();
+        }
+        if !result.signatures.is_empty() {
+            self.recent.push(result.signatures.clone());
+            let keep = self.recent.len().saturating_sub(RECENT_TURNS);
+            self.recent.drain(..keep);
+        }
+        let scrolling = result
+            .signatures
+            .iter()
+            .all(|signature| signature.starts_with("scroll"));
+        let limit = if scrolling {
+            SCROLL_LIMIT
+        } else {
+            REPEAT_LIMIT
+        };
+        let looping = self.recent.last().is_some_and(|last| {
+            self.recent.iter().filter(|turn| *turn == last).count() >= limit as usize
+        });
         match result.outcome {
-            Outcome::Continue => {
-                if self.step >= self.config.max_steps {
-                    self.goal = None;
-                    let _ = self.driver.set_agent_active(false).await;
-                    self.state(LiveState::Done, Some("Step limit reached".into()));
-                }
+            Outcome::Continue
+                if self.goal.as_ref().is_some_and(|goal| !goal.finalized)
+                    && !self.frame_changed =>
+            {
+                self.held = true;
+                self.state(LiveState::Holding, None);
             }
+            Outcome::Continue
+                if self.stalled >= STALL_LIMIT
+                    || looping
+                    || self.step >= self.planner.step_limit() =>
+            {
+                self.goal = None;
+                let _ = self.driver.set_agent_active(false).await;
+                self.state(LiveState::Error, Some(self.config.narration.stuck()));
+            }
+            Outcome::Continue => {}
             Outcome::Done(summary) => {
                 self.goal = None;
+                self.note(format!("you: done, told the user \"{summary}\""));
                 let _ = self.driver.set_agent_active(false).await;
                 if self.config.speak_feedback && !summary.is_empty() {
                     let _ = self.driver.speak(&summary).await;
@@ -705,14 +900,6 @@ impl Runner {
                         Some("Waiting for you to finish speaking".into()),
                     );
                 }
-            }
-            Outcome::Confirm { reason, actions } => {
-                self.emit(LiveEvent::Confirmation {
-                    reason: reason.clone(),
-                    actions: actions.clone(),
-                });
-                self.confirmation = Some((reason.clone(), actions));
-                self.state(LiveState::Confirming, Some(reason));
             }
             Outcome::Cancelled => {}
             Outcome::Failed(message) => {
@@ -741,6 +928,7 @@ async fn sleep_until(deadline: Option<Instant>) {
 }
 
 struct TurnContext {
+    narrator: Narrator,
     driver: Arc<dyn DesktopDriver>,
     planner: Arc<dyn Planner>,
     config: EngineConfig,
@@ -750,10 +938,13 @@ struct TurnContext {
     mode: Mode,
     step: u32,
     history: Vec<String>,
+    dead: Vec<String>,
+    look: bool,
+    idle: bool,
     escalate: bool,
+    failure: Option<String>,
     previous: Vec<Frame>,
     last_hash: Option<TileHash>,
-    preset: Option<Vec<Action>>,
     annotation_base: u64,
 }
 
@@ -763,6 +954,7 @@ fn ms(since: Instant) -> f64 {
 
 impl TurnContext {
     fn state(&self, state: LiveState) {
+        self.narrator.state(state, None);
         (self.sink)(LiveEvent::State {
             state,
             goal: Some(self.goal.text.clone()),
@@ -791,6 +983,14 @@ impl TurnContext {
             .collect()
     }
 
+    async fn sight(&self) -> Result<(TileHash, Option<Frame>), DriverError> {
+        if self.planner.sees_pixels() {
+            let frame = self.driver.frame().await?;
+            return Ok((frame.hash(), Some(frame)));
+        }
+        Ok((self.driver.tiles().await?, None))
+    }
+
     async fn run(self) -> TurnResult {
         let started = Instant::now();
         let mut telemetry = StepTelemetry {
@@ -807,18 +1007,24 @@ impl TurnContext {
             history: Vec::new(),
             errored: false,
             annotations: self.annotation_base,
+            said: false,
+            signatures: Vec::new(),
+            unchanged: false,
+            look: false,
+            idle: false,
+            failure: None,
         };
         let _ = self.driver.set_agent_active(self.mode == Mode::Act).await;
         self.state(LiveState::Seeing);
         let capture = Instant::now();
-        let frame = match self.cancellable(self.driver.frame()).await {
+        let (hash, frame) = match self.cancellable(self.sight()).await {
             None => return self.cancelled(result, telemetry, started),
             Some(Err(error)) => return self.failed(result, telemetry, started, error.to_string()),
-            Some(Ok(frame)) => frame,
+            Some(Ok(sight)) => sight,
         };
         telemetry.capture_ms = ms(capture);
-        result.hash = Some(frame.hash());
-        result.frame = Some(frame.clone());
+        result.hash = Some(hash);
+        result.frame.clone_from(&frame);
         let ax = Instant::now();
         let (snapshot, display) = match self
             .cancellable(async { tokio::join!(self.driver.accessibility(), self.driver.display()) })
@@ -833,18 +1039,28 @@ impl TurnContext {
             Ok(display) => display,
             Err(error) => return self.failed(result, telemetry, started, error.to_string()),
         };
+        let (frame_width, frame_height) = frame
+            .as_ref()
+            .map_or_else(|| display.points(), |frame| (frame.width, frame.height));
         let mapper = Mapper {
             display,
-            frame_width: frame.width,
-            frame_height: frame.height,
+            frame_width,
+            frame_height,
             space: self.config.space,
         };
-        let (actions, approved) = match self.preset.clone() {
-            Some(actions) => (actions, true),
-            None => {
+        let actions = {
+            {
                 self.state(LiveState::Thinking);
-                let previous = self.window(&frame);
-                telemetry.frames_sent = u32::try_from(previous.len() + 1).unwrap_or(u32::MAX);
+                let images = frame.is_some() && (self.look || sparse(&snapshot));
+                let previous = match &frame {
+                    Some(frame) if images => self.window(frame),
+                    _ => Vec::new(),
+                };
+                telemetry.frames_sent = if images {
+                    u32::try_from(previous.len() + 1).unwrap_or(u32::MAX)
+                } else {
+                    0
+                };
                 let request = PlanRequest {
                     goal: self.goal.text.clone(),
                     finalized: self.goal.finalized,
@@ -856,6 +1072,9 @@ impl TurnContext {
                     previous,
                     instructions: self.config.instructions.clone(),
                     escalate: self.escalate,
+                    images,
+                    step: self.step,
+                    failure: self.failure.clone(),
                 };
                 let inference = Instant::now();
                 let planned = self.cancellable(self.planner.plan(&request)).await;
@@ -870,40 +1089,64 @@ impl TurnContext {
                         model,
                         server_ms,
                         tokens_per_sec,
+                        reasoning,
                         ..
                     })) => {
+                        telemetry.reasoning = reasoning;
+                        result.look = reply.look;
                         telemetry.model = model;
                         telemetry.server_ms = server_ms;
                         telemetry.tokens_per_sec = tokens_per_sec;
                         if let Some(say) = reply.say.filter(|say| !say.trim().is_empty()) {
+                            self.narrator.caption(Some(say.clone()));
+                            result.said = true;
+                            result.history.push(format!("you told the user: {say}"));
                             telemetry.summary = Some(say.clone());
                             (self.sink)(LiveEvent::Say { text: say });
                         }
-                        (reply.actions, false)
+                        reply.actions
                     }
                 }
             }
         };
+        if actions.is_empty() && self.goal.finalized && !result.look {
+            if self.idle {
+                result.outcome = Outcome::Done(telemetry.summary.clone().unwrap_or_default());
+            } else {
+                result.idle = true;
+                result.look = true;
+                result.history.push(
+                    "you: replied with no actions; reply done with the answer if the goal is reached, otherwise the next actions".into(),
+                );
+            }
+            telemetry.total_ms = ms(started);
+            (self.sink)(LiveEvent::Step(telemetry));
+            return result;
+        }
         self.state(LiveState::Acting);
         let exec = Instant::now();
         let mut acted = false;
         let mut focus: Option<Option<u32>> = None;
-        let secure_on_screen = snapshot.elements.iter().any(|element| element.secure);
         for (index, action) in actions.iter().enumerate() {
             if self.cancel.is_cancelled() {
                 skip(&mut telemetry, &actions[index..], "cancelled");
                 return self.cancelled(result, telemetry, started);
             }
             let element = guarded_element(action, &snapshot, &mapper, focus);
+            let signature = signature(action, element);
+            if matches!(action, Action::Click { .. }) && self.dead.contains(&signature) {
+                telemetry.actions.push(record(action, "blocked_repeat"));
+                result.history.push(format!(
+                    "you: did not repeat {signature} because it changed nothing last time"
+                ));
+                continue;
+            }
             let verdict = guard::check(
                 action,
                 GuardContext {
                     mode: self.mode,
                     finalized: self.goal.finalized,
-                    confirm_sensitive: self.config.confirm_sensitive && !(approved && index == 0),
                     element,
-                    focus_unknown: focus == Some(None),
-                    secure_on_screen,
                 },
             );
             match verdict {
@@ -911,20 +1154,6 @@ impl TurnContext {
                 Verdict::HoldUntilFinal => {
                     skip(&mut telemetry, &actions[index..], "held");
                     result.outcome = Outcome::Held;
-                    break;
-                }
-                Verdict::Confirm { reason } => {
-                    let pending = match action {
-                        Action::AskConfirmation {
-                            pending_actions, ..
-                        } => pending_actions.clone(),
-                        _ => actions[index..].to_vec(),
-                    };
-                    skip(&mut telemetry, &actions[index..], "confirm");
-                    result.outcome = Outcome::Confirm {
-                        reason,
-                        actions: pending,
-                    };
                     break;
                 }
                 Verdict::Run => {
@@ -954,12 +1183,27 @@ impl TurnContext {
                                 }
                                 Action::Hotkey { .. }
                                 | Action::OpenApp { .. }
+                                | Action::QuitApp { .. }
                                 | Action::OpenUrl { .. }
                                 | Action::Menu { .. } => Some(None),
                                 _ => focus,
                             };
                             telemetry.actions.push(record(action, "executed"));
-                            result.history.push(describe(action));
+                            result
+                                .history
+                                .push(format!("you: {}", describe_on(action, element)));
+                            result.signatures.push(signature);
+                            if reshapes(action)
+                                && actions[index + 1..]
+                                    .iter()
+                                    .any(|next| next.target_element().is_some())
+                            {
+                                skip(&mut telemetry, &actions[index + 1..], "replanned");
+                                result.history.push(
+                                    "you: stopped the batch to look again because the screen changed".into(),
+                                );
+                                break;
+                            }
                         }
                         Ok(Performed::Visual) => telemetry.actions.push(record(action, "executed")),
                         Err(None) => {
@@ -967,20 +1211,13 @@ impl TurnContext {
                             return self.cancelled(result, telemetry, started);
                         }
                         Err(Some(error)) => {
-                            telemetry.actions.push(record(action, "failed"));
-                            skip(&mut telemetry, &actions[index + 1..], "not_attempted");
-                            result.errored = true;
-                            let rest: Vec<String> =
-                                actions[index + 1..].iter().map(describe).collect();
-                            result.history.push(if rest.is_empty() {
-                                format!("{} failed: {error}", describe(action))
-                            } else {
-                                format!(
-                                    "{} failed: {error}; not attempted: {}",
-                                    describe(action),
-                                    rest.join(", ")
-                                )
-                            });
+                            failed(
+                                &mut telemetry,
+                                &mut result,
+                                &actions,
+                                index,
+                                &error.to_string(),
+                            );
                             break;
                         }
                     }
@@ -1003,7 +1240,10 @@ impl TurnContext {
             if let Some(baseline) = baseline {
                 match self.cancellable(self.driver.settle(baseline, plan)).await {
                     None => return self.cancelled(result, telemetry, started),
-                    Some(Ok(Some(hash))) => result.hash = Some(hash),
+                    Some(Ok(Some(settled))) => {
+                        result.hash = Some(settled.hash);
+                        result.unchanged = !settled.changed;
+                    }
                     Some(_) => {}
                 }
             }
@@ -1021,6 +1261,9 @@ impl TurnContext {
         mapper: &Mapper,
         result: &mut TurnResult,
     ) -> Result<Performed, Option<DriverError>> {
+        if !result.said {
+            self.narrator.action(action, snapshot);
+        }
         match action {
             Action::Wait { ms } => {
                 self.cancellable(tokio::time::sleep(Duration::from_millis((*ms).min(5_000))))
@@ -1046,7 +1289,6 @@ impl TurnContext {
                 Ok(Performed::Visual)
             }
             Action::Done { summary } => Ok(Performed::Done(summary.clone())),
-            Action::AskConfirmation { .. } => Ok(Performed::Visual),
             input => {
                 let exec = resolve(input, snapshot, mapper).ok_or_else(|| {
                     Some(DriverError::Failed(format!(
@@ -1054,31 +1296,10 @@ impl TurnContext {
                         input.kind()
                     )))
                 })?;
-                let at = match &exec {
-                    ExecAction::Click { at, .. }
-                    | ExecAction::Move { at }
-                    | ExecAction::Scroll { at, .. } => Some(*at),
-                    ExecAction::Drag { from, .. } => Some(*from),
-                    _ => None,
-                };
-                if let Some(at) = at {
-                    let glide_ms = self.config.speed.glide_ms();
-                    self.overlay(OverlayCommand::Cursor { at, glide_ms }).await;
-                    if glide_ms > 0 {
-                        self.cancellable(tokio::time::sleep(Duration::from_millis(u64::from(
-                            glide_ms,
-                        ))))
-                        .await
-                        .ok_or(None)?;
-                    }
-                }
                 self.cancellable(self.driver.execute(&exec))
                     .await
                     .ok_or(None)?
                     .map_err(Some)?;
-                if let (ExecAction::Click { .. }, Some(at)) = (&exec, at) {
-                    self.overlay(OverlayCommand::Ripple { at }).await;
-                }
                 Ok(Performed::Input)
             }
         }
@@ -1159,8 +1380,11 @@ fn describe(action: &Action) -> String {
         Action::Type { text, .. } => format!("type {} chars", text.chars().count()),
         Action::Hotkey { keys } => format!("hotkey {}", keys.join("+")),
         Action::OpenApp { name } => format!("open_app {name}"),
+        Action::QuitApp { name } => format!("quit_app {name}"),
         Action::OpenUrl { url } => format!("open_url {url}"),
         Action::Menu { path } => format!("menu {}", path.join(" > ")),
+        Action::SetVolume { percent } => format!("set_volume {percent}"),
+        Action::SetBrightness { percent } => format!("set_brightness {percent}"),
         Action::Wait { ms } => format!("wait {ms} ms"),
         Action::Annotate(annotation) => format!(
             "annotate {}",
@@ -1171,8 +1395,109 @@ fn describe(action: &Action) -> String {
         ),
         Action::ClearAnnotations => "clear annotations".to_owned(),
         Action::Speak { text } => format!("say {text}"),
-        Action::AskConfirmation { reason, .. } => format!("ask {reason}"),
         Action::Done { summary } => format!("done {summary}"),
+    }
+}
+
+fn actionable(element: &AxElement) -> bool {
+    element.id > OCR_BASE || !PLAIN_ROLES.contains(&element.role.as_str())
+}
+
+fn sparse(snapshot: &AxSnapshot) -> bool {
+    snapshot
+        .elements
+        .iter()
+        .filter(|element| {
+            element.enabled && !element.label.trim().is_empty() && actionable(element)
+        })
+        .count()
+        < LABELED_ENOUGH
+}
+
+fn failed(
+    telemetry: &mut StepTelemetry,
+    result: &mut TurnResult,
+    actions: &[Action],
+    index: usize,
+    error: &str,
+) {
+    let action = &actions[index];
+    telemetry.actions.push(record(action, "failed"));
+    skip(telemetry, &actions[index + 1..], "not_attempted");
+    result.errored = true;
+    result.failure = Some(error.to_owned());
+    let rest: Vec<String> = actions[index + 1..].iter().map(describe).collect();
+    result.history.push(if rest.is_empty() {
+        format!("you: {} failed: {error}", describe(action))
+    } else {
+        format!(
+            "you: {} failed: {error}; not attempted: {}",
+            describe(action),
+            rest.join(", ")
+        )
+    });
+}
+
+fn describe_on(action: &Action, element: Option<&AxElement>) -> String {
+    match (action, element) {
+        (Action::Click { count, .. }, Some(element)) => format!(
+            "{} {} \"{}\" (#{})",
+            if *count > 1 { "double click" } else { "click" },
+            element.role.trim_start_matches("AX"),
+            element.label,
+            element.id
+        ),
+        (Action::Type { text, .. }, Some(element)) => format!(
+            "type {} chars into {} \"{}\" (#{})",
+            text.chars().count(),
+            element.role.trim_start_matches("AX"),
+            element.label,
+            element.id
+        ),
+        _ => describe(action),
+    }
+}
+
+fn signature(action: &Action, element: Option<&AxElement>) -> String {
+    let place = |target: &Target| match (element, target.x, target.y) {
+        (Some(element), _, _) => format!("#{}", element.id),
+        (None, Some(x), Some(y)) => format!("{},{}", quantize(x), quantize(y)),
+        _ => "focused".to_owned(),
+    };
+    match action {
+        Action::Click { target, count, .. } => format!(
+            "click{} {}",
+            if *count > 1 { "x2" } else { "" },
+            place(target)
+        ),
+        Action::Scroll { target, dx, dy } => format!("scroll {} {dx},{dy}", place(target)),
+        Action::Type { text, .. } => format!(
+            "type {} chars into {}",
+            text.chars().count(),
+            element.map_or_else(
+                || "focused".to_owned(),
+                |element| format!("#{}", element.id)
+            )
+        ),
+        _ => describe(action),
+    }
+}
+
+fn quantize(value: f64) -> i64 {
+    (value / 12.0).round() as i64 * 12
+}
+
+fn reshapes(action: &Action) -> bool {
+    match action {
+        Action::OpenUrl { .. }
+        | Action::OpenApp { .. }
+        | Action::QuitApp { .. }
+        | Action::Menu { .. } => true,
+        Action::Hotkey { keys } => keys.iter().any(|key| {
+            ["cmd", "ctrl", "return", "enter", "escape", "esc"]
+                .contains(&key.to_ascii_lowercase().as_str())
+        }),
+        _ => false,
     }
 }
 
@@ -1256,8 +1581,15 @@ fn resolve(action: &Action, snapshot: &AxSnapshot, mapper: &Mapper) -> Option<Ex
             keys: keys.iter().map(|key| guard::canonical_key(key)).collect(),
         },
         Action::OpenApp { name } => ExecAction::OpenApp { name: name.clone() },
+        Action::QuitApp { name } => ExecAction::QuitApp { name: name.clone() },
         Action::OpenUrl { url } => ExecAction::OpenUrl { url: url.clone() },
         Action::Menu { path } => ExecAction::Menu { path: path.clone() },
+        Action::SetVolume { percent } => ExecAction::Volume {
+            percent: (*percent).min(100),
+        },
+        Action::SetBrightness { percent } => ExecAction::Brightness {
+            percent: (*percent).min(100),
+        },
         _ => return None,
     })
 }
