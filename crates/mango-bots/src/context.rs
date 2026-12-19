@@ -225,7 +225,9 @@ pub(crate) fn system_prompt(bot: &Bot, private: &Path, generative_ui: bool) -> S
          mango tools come from the mango MCP server.{} You can also search the web with \
          web_search, read public web pages with web_fetch, discover and message other bots \
          across this machine and connected peer machines (bots, message_bot), list and post to the \
-         group chats you belong to (groups, message_group), keep a memory \
+         group chats you belong to (groups, message_group), manage the agents, folders and group \
+         chats on this machine when the owner asks (manage_bot, manage_folder, manage_group; they \
+         apply right away), keep a memory \
          (remember, forget), drive your own browser display directly (open pages with \
          browser_open, which answers with the page and its elements as refs such as e12; read \
          the page with browser_snapshot, where diff: true lists only what changed; act with \
@@ -1865,6 +1867,9 @@ mod tests {
             "bots",
             "message_bot",
             "message_group",
+            "manage_bot",
+            "manage_folder",
+            "manage_group",
             "schedule_create",
             "schedule_run",
             "mango secret run",
@@ -2235,6 +2240,7 @@ mod tests {
             "do the work directly yourself",
             "knowledge_save",
             "knowledge_for",
+            "manage_bot",
             VOICE_RULES[0],
             VOICE_RULES[5],
         ] {

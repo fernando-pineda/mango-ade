@@ -45,6 +45,7 @@ use crate::store::Store;
 use crate::tui_model;
 use crate::web_search;
 
+mod admin;
 mod group_chat;
 
 use group_chat::{GroupState, group_turn, refresh_group_sessions, turn_events};
@@ -116,6 +117,7 @@ const MAX_TASK_PROMPT_BYTES: usize = 64 * 1024;
 const MAX_TASK_OUTPUT_BYTES: usize = 4096;
 const MAX_TASKS_PER_BOT: usize = 50;
 pub(crate) const GROUP_TOOLS: &[&str] = &["groups", "message_group"];
+pub(crate) use admin::ADMIN_TOOLS;
 const TASK_GRACE: Duration = Duration::from_secs(60);
 const REPORT_BROADCAST_CAPACITY: usize = 256;
 const WAITING_ALERT_DEDUP: Duration = Duration::from_secs(30);
@@ -5056,6 +5058,11 @@ impl<H: Host> Shared<H> {
                     self.clone()
                         .group_tool(bot, &name, &input, group)
                         .await
+                        .map(Outcome::Text)
+                } else if ADMIN_TOOLS.contains(&name.as_str()) {
+                    tokio::spawn(self.clone().admin_tool(bot, name, input))
+                        .await
+                        .map_err(|error| error.to_string())?
                         .map(Outcome::Text)
                 } else if custom_ui::TOOLS.contains(&name.as_str()) {
                     let shared = self.clone();
