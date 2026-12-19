@@ -179,6 +179,7 @@ impl Host for QuicBotHost {
                         replying: item.replying,
                         local: false,
                         avatar: Some(item.bot.spec.avatar),
+                        folder: None,
                     });
                 }
             }
@@ -278,7 +279,6 @@ impl MachineNode {
                 compact_after: DEFAULT_COMPACT_AFTER,
                 compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
                 turn_idle_timeout: DEFAULT_TURN_IDLE_TIMEOUT,
-                side_reply_timeout: Duration::ZERO,
                 max_workers: DEFAULT_MAX_WORKERS,
             },
             host.clone(),
@@ -329,6 +329,7 @@ impl MachineNode {
                 instructions: String::new(),
                 workspace: None,
                 extra_args: String::new(),
+                orchestrate: true,
             }))
             .await
             .unwrap()
@@ -594,7 +595,6 @@ async fn bidirectional_cross_machine_bot_discovery_and_messaging_over_quic() {
             compact_after: DEFAULT_COMPACT_AFTER,
             compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
             turn_idle_timeout: DEFAULT_TURN_IDLE_TIMEOUT,
-            side_reply_timeout: Duration::ZERO,
             max_workers: DEFAULT_MAX_WORKERS,
         },
         mac.host.clone(),

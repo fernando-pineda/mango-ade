@@ -1,4 +1,4 @@
-import { chatsStore, queueChat, queuesNext, sendChat } from "@/bots/chat-store"
+import { chatsStore, steerChat, steersNext, sendChat } from "@/bots/chat-store"
 import type { MediaInput, Outgoing } from "@/bots/ipc"
 import { botKey } from "@/bots/store"
 import type { PlaceId } from "@/lib/ipc"
@@ -72,7 +72,7 @@ function accepted(place: PlaceId, bot: number, turn: Promise<void>): Promise<voi
 }
 
 export async function sendToAgent(place: PlaceId, bot: number, outgoing: Outgoing): Promise<void> {
-  if (queuesNext(place, bot)) return queueChat(place, bot, outgoing, false)
+  if (steersNext(place, bot)) return steerChat(place, bot, outgoing)
   return accepted(place, bot, sendChat(place, bot, outgoing))
 }
 

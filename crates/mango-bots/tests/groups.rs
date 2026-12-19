@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use mango_bots::{
     BotsConfig, BotsService, DEFAULT_COMPACT_MIN_MESSAGES, DEFAULT_MAX_WORKERS,
-    DEFAULT_SIDE_REPLY_TIMEOUT, DEFAULT_TURN_IDLE_TIMEOUT,
+    DEFAULT_TURN_IDLE_TIMEOUT,
 };
 use mango_client::{Client, Events};
 use mango_protocol::bots::{
@@ -45,7 +45,6 @@ async fn open(dir: &Path) -> Daemon {
             compact_after: Duration::from_secs(3600),
             compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
             turn_idle_timeout: DEFAULT_TURN_IDLE_TIMEOUT,
-            side_reply_timeout: DEFAULT_SIDE_REPLY_TIMEOUT,
             max_workers: DEFAULT_MAX_WORKERS,
         },
         FakeHost::new(PLACE),
@@ -873,6 +872,8 @@ async fn an_agent_lists_its_groups_and_posts_to_one_from_its_one_to_one_chat_und
             "id": group.0,
             "target": format!("{PLACE}:{}", group.0),
             "name": "Launch",
+            "folder_id": null,
+            "folder_name": null,
             "members": [{ "id": ada.0, "name": "Ada" }, { "id": bob.0, "name": "Bob" }],
         }])
     );

@@ -10,7 +10,7 @@ pub enum Bots {}
 
 impl Family for Bots {
     const ID: FamilyId = FamilyId::BOTS;
-    const VERSION: u16 = 29;
+    const VERSION: u16 = 30;
     type Request = BotsRequest;
     type Response = BotsResponse;
     type Event = BotEvent;
@@ -40,6 +40,12 @@ pub struct BotSpec {
     pub workspace: Option<String>,
     #[serde(default)]
     pub extra_args: String,
+    #[serde(default = "orchestrates_by_default")]
+    pub orchestrate: bool,
+}
+
+fn orchestrates_by_default() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,6 +108,8 @@ pub struct PeerBot {
     pub replying: bool,
     pub local: bool,
     pub avatar: Option<Avatar>,
+    #[serde(default)]
+    pub folder: Option<Folder>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1558,6 +1566,7 @@ mod tests {
                 instructions: String::new(),
                 workspace: None,
                 extra_args: String::new(),
+                orchestrate: true,
             };
             let decoded: BotSpec =
                 postcard::from_bytes(&postcard::to_stdvec(&spec).unwrap()).unwrap();
@@ -1783,6 +1792,7 @@ mod tests {
             instructions: "custom instructions".to_owned(),
             workspace: Some("/home/alice/repo".to_owned()),
             extra_args: "--model glm-5 --settings '{\"a\":1}'".to_owned(),
+            orchestrate: true,
         };
         let create = BotsRequest::Create(spec.clone());
         let encoded = postcard::to_stdvec(&create).unwrap();
@@ -2246,7 +2256,7 @@ mod tests {
             postcard::from_bytes::<UiComponent>(&encoded).unwrap(),
             widget
         );
-        assert_eq!(Bots::VERSION, 29);
+        assert_eq!(Bots::VERSION, 30);
     }
 
     #[test]
@@ -2306,7 +2316,7 @@ mod tests {
         let part = Part::Ui(options);
         let encoded = postcard::to_stdvec(&part).unwrap();
         assert_eq!(postcard::from_bytes::<Part>(&encoded).unwrap(), part);
-        assert_eq!(Bots::VERSION, 29);
+        assert_eq!(Bots::VERSION, 30);
     }
 
     #[test]
@@ -2689,5 +2699,43 @@ mod tests {
             assert_eq!(encoded[0], index, "{event:?}");
             assert_eq!(postcard::from_bytes::<BotEvent>(&encoded).unwrap(), event);
         }
+    }
+
+    #[test]
+    fn orchestrate_and_peer_folders_round_trip() {
+        let spec = BotSpec {
+            name: "Pip".to_owned(),
+            avatar: Avatar {
+                shape: "petal".to_owned(),
+                color: "#ff6a1a".to_owned(),
+                eyes: None,
+            },
+            provider: "demo".to_owned(),
+            model: None,
+            effort: None,
+            soul: String::new(),
+            instructions: String::new(),
+            workspace: None,
+            extra_args: String::new(),
+            orchestrate: false,
+        };
+        let decoded: BotSpec = postcard::from_bytes(&postcard::to_stdvec(&spec).unwrap()).unwrap();
+        assert_eq!(decoded, spec);
+        let peer = PeerBot {
+            place: "vps".to_owned(),
+            bot: BotId(2),
+            name: "Ada".to_owned(),
+            provider: "demo".to_owned(),
+            replying: false,
+            local: false,
+            avatar: None,
+            folder: Some(Folder {
+                id: FolderId(3),
+                name: "Ops".to_owned(),
+            }),
+        };
+        let decoded: PeerBot = postcard::from_bytes(&postcard::to_stdvec(&peer).unwrap()).unwrap();
+        assert_eq!(decoded, peer);
+        assert_eq!(Bots::VERSION, 30);
     }
 }

@@ -5,7 +5,7 @@ import { BotStatusAvatar } from "@/bots/bot-avatar"
 import { BotGalleryToggle, BotImageGallery, GALLERY_PANEL_ID } from "@/bots/bot-image-gallery"
 import { botSubtitle, useBotPanels, useBotViewed } from "@/bots/bot-panels"
 import { useAgentSuggestions } from "@/bots/agent-mention-input"
-import { chatAvatarState, ChatTranscript, QueuedMessages, useBotChat, useChatActions } from "@/bots/chat"
+import { chatAvatarState, ChatTranscript, useBotChat, useChatActions } from "@/bots/chat"
 import { isChatBusy } from "@/bots/chat-store"
 import { useBotDraft, useBotDraftFiles } from "@/bots/drafts"
 import { ReplyPreview } from "@/bots/chat-bubble"
@@ -49,7 +49,7 @@ function LoadedBotPane({
   const chat = useBotChat(place, bot.id, listed.replying)
   const draft = useBotDraft(place, bot.id)
   const draftFiles = useBotDraftFiles(place, bot.id)
-  const { submit, stop, setDraft, setFiles, unqueue, steerQueued } = useChatActions(place, bot.id)
+  const { submit, stop, setDraft, setFiles } = useChatActions(place, bot.id)
   const { handlers, dialogs, screenOpen, covered } = useBotPanels(place, bot)
   const sidebarOpen = botSidebarStore.use((open) => open)
   const galleryOpen = botGalleryStore.use((open) => open) && !sidebarOpen
@@ -103,19 +103,16 @@ function LoadedBotPane({
         allowSubmitWhileBusy
         attachments={!talking}
         above={
-          <>
-            {reply === undefined ? null : (
-              <ReplyPreview
-                className="mb-2"
-                place={place}
-                target={reply}
-                onCancel={() => {
-                  setReplyTarget(botKey(place, bot.id), undefined)
-                }}
-              />
-            )}
-            <QueuedMessages className="mb-2" queue={chat.queue} replying={busy} onRemove={unqueue} onSteer={steerQueued} />
-          </>
+          reply === undefined ? null : (
+            <ReplyPreview
+              className="mb-2"
+              place={place}
+              target={reply}
+              onCancel={() => {
+                setReplyTarget(botKey(place, bot.id), undefined)
+              }}
+            />
+          )
         }
         beforeSubmit={
           talking ? (

@@ -11,8 +11,8 @@ use mango_bots::{
 };
 use mango_client::{Client, Events};
 use mango_protocol::bots::{
-    BotEvent, BotFile, BotId, BotNotificationKind, Bots, BotsError, BotsRequest, BotsResponse,
-    ChatMessage, Part, QueuedMessage, Role,
+    BotEvent, BotFile, BotId, BotNotificationKind, BotSpec, Bots, BotsError, BotsRequest,
+    BotsResponse, ChatMessage, Part, QueuedMessage, Role,
 };
 use support::{Daemon, FakeAgent, FakeHost, bot_spec};
 
@@ -40,7 +40,6 @@ async fn open(dir: &Path) -> Daemon {
             compact_after: Duration::from_secs(3600),
             compact_min_messages: DEFAULT_COMPACT_MIN_MESSAGES,
             turn_idle_timeout: DEFAULT_TURN_IDLE_TIMEOUT,
-            side_reply_timeout: Duration::ZERO,
             max_workers: DEFAULT_MAX_WORKERS,
         },
         FakeHost::new("local"),
@@ -487,7 +486,7 @@ async fn every_watcher_sees_the_owner_message_the_settled_reply_and_the_turn_sta
 }
 
 #[tokio::test]
-async fn queued_messages_wait_in_order_can_be_removed_and_run_after_the_turn() {
+async fn a_queued_message_steers_the_running_turn_and_queue_controls_are_no_ops() {
     let dir = scratch("queue");
     let daemon = open(&dir).await;
     let bot = daemon.create_bot("Queued").await;
@@ -496,38 +495,29 @@ async fn queued_messages_wait_in_order_can_be_removed_and_run_after_the_turn() {
 
     let held = send(&daemon, bot, "hold");
     daemon.agent.wait_commands(1).await;
-    for text in ["first", "second", "third"] {
-        assert_eq!(
-            daemon.request(queue(bot, text)).await,
-            BotsResponse::Accepted
-        );
-    }
-    let (_, queued) = history(&daemon, bot).await;
-    let waiting: Vec<&str> = queued.iter().map(|queued| queued.text.as_str()).collect();
-    assert_eq!(waiting, ["first", "second", "third"]);
     assert_eq!(
-        daemon
-            .request(BotsRequest::Unqueue {
-                bot,
-                id: queued[1].id,
-            })
-            .await,
+        daemon.request(queue(bot, "instead")).await,
         BotsResponse::Accepted
     );
-    assert!(matches!(
-        daemon
-            .request(BotsRequest::Unqueue {
-                bot,
-                id: queued[1].id,
-            })
-            .await,
-        BotsResponse::Error(_)
-    ));
+    assert!(history(&daemon, bot).await.1.is_empty());
+    for request in [
+        BotsRequest::Unqueue { bot, id: 1 },
+        BotsRequest::SteerQueued { bot, id: 1 },
+    ] {
+        assert_eq!(daemon.request(request).await, BotsResponse::Accepted);
+    }
     daemon.agent.release();
     held.await.unwrap();
     let seen = until_idle(&mut events, bot).await;
 
-    assert_eq!(daemon.agent.commands(), ["hold", "first", "third"]);
+    assert_eq!(daemon.agent.commands(), ["hold", "instead"]);
+    assert!(daemon.agent.prompts()[1].contains("<mango-steer>"));
+    assert!(
+        !seen
+            .iter()
+            .any(|event| matches!(event, BotEvent::Queue { .. } | BotEvent::Side { .. })),
+        "{seen:?}"
+    );
     let (stored, left) = history(&daemon, bot).await;
     assert!(left.is_empty());
     assert_eq!(
@@ -535,44 +525,17 @@ async fn queued_messages_wait_in_order_can_be_removed_and_run_after_the_turn() {
         [
             owner("hold"),
             reply("hold"),
-            owner("first"),
-            reply("first"),
-            owner("third"),
-            reply("third"),
+            owner("instead"),
+            reply("instead"),
         ]
     );
-    let queues: Vec<Vec<String>> = seen
-        .iter()
-        .filter_map(|event| match event {
-            BotEvent::Queue { queue, .. } => {
-                Some(queue.iter().map(|queued| queued.text.clone()).collect())
-            }
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        queues,
-        [
-            vec!["first"],
-            vec!["first", "second"],
-            vec!["first", "second", "third"],
-            vec!["first", "third"],
-            vec!["third"],
-            vec![],
-        ]
-    );
-    let turns = seen
-        .iter()
-        .filter(|event| matches!(event, BotEvent::Turn { .. }))
-        .count();
-    assert_eq!(turns, 2, "chained turns keep the bot replying: {seen:?}");
 
     daemon.stop().await;
     let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test]
-async fn steering_interrupts_the_turn_and_runs_before_the_queue() {
+async fn rapid_steers_merge_in_order_into_the_next_turn() {
     let dir = scratch("steer");
     let daemon = open(&dir).await;
     let bot = daemon.create_bot("Steered").await;
@@ -581,83 +544,133 @@ async fn steering_interrupts_the_turn_and_runs_before_the_queue() {
 
     let held = send(&daemon, bot, "hold");
     daemon.agent.wait_commands(1).await;
-    assert_eq!(
-        daemon.request(queue(bot, "later")).await,
-        BotsResponse::Accepted
-    );
-    assert_eq!(
-        daemon
-            .request(BotsRequest::Steer {
-                bot,
-                text: "instead".to_owned(),
-                images: Vec::new(),
-                videos: Vec::new(),
-                files: Vec::new(),
-                reply_to: None,
-            })
-            .await,
-        BotsResponse::Accepted
-    );
+    for text in ["first", "second"] {
+        assert_eq!(
+            daemon.request(steer(bot, text)).await,
+            BotsResponse::Accepted
+        );
+    }
     daemon.agent.release();
     held.await.unwrap();
     until_idle(&mut events, bot).await;
 
-    assert_eq!(daemon.agent.commands(), ["hold", "instead", "later"]);
-    let prompts = daemon.agent.prompts();
-    assert!(prompts[1].contains("<mango-steer>"), "{}", prompts[1]);
-    assert!(!prompts[2].contains("<mango-steer>"), "{}", prompts[2]);
+    assert_eq!(daemon.agent.commands(), ["hold", "second"]);
+    let prompt = &daemon.agent.prompts()[1];
+    assert!(prompt.contains("<mango-steer>"), "{prompt}");
+    assert!(prompt.contains("first\n\nsecond"), "{prompt}");
     let (stored, _) = history(&daemon, bot).await;
     assert_eq!(
         texts(&stored),
         [
             owner("hold"),
             reply("hold"),
-            owner("instead"),
-            reply("instead"),
-            owner("later"),
-            reply("later"),
+            owner("first\n\nsecond"),
+            reply("second"),
         ]
     );
-
-    let held = send(&daemon, bot, "hold");
-    daemon.agent.wait_commands(4).await;
-    assert_eq!(
-        daemon.request(queue(bot, "promoted")).await,
-        BotsResponse::Accepted
-    );
-    let (_, queued) = history(&daemon, bot).await;
-    assert_eq!(
-        daemon
-            .request(BotsRequest::SteerQueued {
-                bot,
-                id: queued[0].id,
-            })
-            .await,
-        BotsResponse::Accepted
-    );
-    daemon.agent.release();
-    held.await.unwrap();
-    until_idle(&mut events, bot).await;
-    assert_eq!(daemon.agent.commands()[3..], ["hold", "promoted"]);
-    assert!(daemon.agent.prompts()[4].contains("<mango-steer>"));
-    assert!(history(&daemon, bot).await.1.is_empty());
 
     daemon.stop().await;
     let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test]
-async fn stopping_a_turn_pauses_the_queue_and_new_messages_wait_behind_it() {
-    let dir = scratch("pause");
+async fn a_steer_on_a_turn_that_never_answered_carries_the_earlier_message() {
+    let dir = scratch("unanswered");
     let daemon = open(&dir).await;
-    let bot = daemon.create_bot("Paused").await;
+    let bot = daemon.create_bot("Unanswered").await;
+    let mut phone = Client::connect_unix(&daemon.socket).await.unwrap();
+    let mut events = watch(&mut phone).await;
+
+    let held = send(&daemon, bot, "please hang");
+    daemon.agent.wait_commands(1).await;
+    assert_eq!(
+        daemon.request(steer(bot, "and this")).await,
+        BotsResponse::Accepted
+    );
+    held.await.unwrap();
+    until_idle(&mut events, bot).await;
+
+    assert_eq!(daemon.agent.commands(), ["please hang", "and this"]);
+    let prompt = &daemon.agent.prompts()[1];
+    assert!(prompt.contains("<mango-unanswered>"), "{prompt}");
+    assert!(prompt.contains("- please hang"), "{prompt}");
+    assert!(prompt.contains("<mango-steer>"), "{prompt}");
+
+    daemon.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_steer_while_the_agent_starts_carries_the_earlier_text_and_attachments() {
+    let dir = scratch("unanswered-cold");
+    let daemon = open(&dir).await;
+    let bot = daemon.create_bot("Cold").await;
+    let mut phone = Client::connect_unix(&daemon.socket).await.unwrap();
+    let mut events = watch(&mut phone).await;
+
+    daemon.agent.hold_starts();
+    assert_eq!(
+        daemon
+            .request(BotsRequest::Send {
+                bot,
+                text: "look at this".to_owned(),
+                images: Vec::new(),
+                videos: Vec::new(),
+                files: vec![BotFile {
+                    mime_type: "text/plain".to_owned(),
+                    name: Some("notes.txt".to_owned()),
+                    data: b"notes".to_vec(),
+                    upload: None,
+                }],
+                reply_to: None,
+            })
+            .await,
+        BotsResponse::Accepted
+    );
+    while events.next().await.unwrap().unwrap()
+        != (BotEvent::Turn {
+            bot,
+            replying: true,
+        })
+    {}
+    assert_eq!(
+        daemon.request(steer(bot, "and this")).await,
+        BotsResponse::Accepted
+    );
+    daemon.agent.release_starts();
+    until_idle(&mut events, bot).await;
+
+    let prompts = daemon.agent.prompts();
+    assert_eq!(prompts.len(), 1);
+    let prompt = &prompts[0];
+    assert!(prompt.contains("and this"), "{prompt}");
+    assert!(prompt.contains("<mango-unanswered>"), "{prompt}");
+    assert!(prompt.contains("- look at this"), "{prompt}");
+    assert!(
+        prompt.contains("and this\n\nAttached files in your workspace"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("(name: notes.txt, mime: text/plain"),
+        "{prompt}"
+    );
+
+    daemon.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn stopping_a_turn_keeps_a_pending_steer_and_runs_it() {
+    let dir = scratch("stop-steer");
+    let daemon = open(&dir).await;
+    let bot = daemon.create_bot("Stopped").await;
     let mut phone = Client::connect_unix(&daemon.socket).await.unwrap();
     let mut events = watch(&mut phone).await;
 
     let held = send(&daemon, bot, "hold");
     daemon.agent.wait_commands(1).await;
     assert_eq!(
-        daemon.request(queue(bot, "waiting")).await,
+        daemon.request(steer(bot, "redirect")).await,
         BotsResponse::Accepted
     );
     let stop = daemon.request(BotsRequest::Stop(bot));
@@ -665,21 +678,48 @@ async fn stopping_a_turn_pauses_the_queue_and_new_messages_wait_behind_it() {
     assert_eq!(stop.await, BotsResponse::Accepted);
     held.await.unwrap();
     until_idle(&mut events, bot).await;
-    assert_eq!(daemon.agent.commands(), ["hold"]);
-    let queued: Vec<String> = history(&daemon, bot)
-        .await
-        .1
-        .into_iter()
-        .map(|queued| queued.text)
-        .collect();
-    assert_eq!(queued, ["waiting"]);
+    assert_eq!(daemon.agent.commands(), ["hold", "redirect"]);
 
+    let held = send(&daemon, bot, "hold");
+    daemon.agent.wait_commands(3).await;
     assert_eq!(
-        daemon.request(queue(bot, "next")).await,
+        daemon.request(steer(bot, "after the update")).await,
         BotsResponse::Accepted
     );
+    let workspace = dir.join("project");
+    std::fs::create_dir(&workspace).unwrap();
+    assert!(matches!(
+        daemon
+            .request(BotsRequest::Update {
+                bot,
+                spec: BotSpec {
+                    workspace: Some(workspace.display().to_string()),
+                    ..bot_spec("Stopped")
+                },
+            })
+            .await,
+        BotsResponse::Bot(_)
+    ));
+    daemon.agent.release();
+    held.await.unwrap();
     until_idle(&mut events, bot).await;
-    assert_eq!(daemon.agent.commands(), ["hold", "waiting", "next"]);
+    assert_eq!(
+        daemon.agent.commands(),
+        ["hold", "redirect", "hold", "after the update"]
+    );
+    assert_eq!(
+        daemon.agent.sessions().last().unwrap()["cwd"],
+        workspace.display().to_string()
+    );
+
+    let held = send(&daemon, bot, "hold");
+    daemon.agent.wait_commands(5).await;
+    let stop = daemon.request(BotsRequest::Stop(bot));
+    daemon.agent.release();
+    assert_eq!(stop.await, BotsResponse::Accepted);
+    held.await.unwrap();
+    until_idle(&mut events, bot).await;
+    assert_eq!(daemon.agent.commands().len(), 5);
 
     daemon.stop().await;
     let _ = std::fs::remove_dir_all(dir);
@@ -804,10 +844,6 @@ async fn a_mango_update_starts_every_chat_on_a_fresh_session_once() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-fn waiting(queue: &[QueuedMessage]) -> Vec<&str> {
-    queue.iter().map(|queued| queued.text.as_str()).collect()
-}
-
 fn steer(bot: BotId, text: &str) -> BotsRequest {
     BotsRequest::Steer {
         bot,
@@ -820,150 +856,103 @@ fn steer(bot: BotId, text: &str) -> BotsRequest {
 }
 
 #[tokio::test]
-async fn a_failed_turn_pauses_the_queue_until_the_owner_queues_again() {
-    let dir = scratch("failed");
+async fn a_steer_on_a_report_turn_that_never_answered_keeps_the_report() {
+    let dir = scratch("report-steer");
     let daemon = open(&dir).await;
-    let bot = daemon.create_bot("Failing").await;
+    let bot = daemon.create_bot("Reported").await;
     let mut phone = Client::connect_unix(&daemon.socket).await.unwrap();
     let mut events = watch(&mut phone).await;
 
-    let held = send(&daemon, bot, "hold");
-    daemon.agent.wait_commands(1).await;
-    for text in ["fail", "after"] {
-        assert_eq!(
-            daemon.request(queue(bot, text)).await,
-            BotsResponse::Accepted
-        );
-    }
-    daemon.agent.release();
-    held.await.unwrap();
+    send(&daemon, bot, "hi").await.unwrap();
     until_idle(&mut events, bot).await;
-    assert_eq!(daemon.agent.commands(), ["hold", "fail"]);
-    assert_eq!(waiting(&history(&daemon, bot).await.1), ["after"]);
-
     assert_eq!(
-        daemon.request(queue(bot, "again")).await,
+        daemon
+            .request(BotsRequest::ReceivePeerMessage {
+                bot,
+                from_place: "vps".to_owned(),
+                from_bot: BotId(9),
+                from_name: "Scout".to_owned(),
+                from_avatar: None,
+                message: "report-hang: build finished on vps".to_owned(),
+            })
+            .await,
+        BotsResponse::Accepted
+    );
+    daemon.agent.wait_commands(2).await;
+    assert_eq!(
+        daemon.request(steer(bot, "status?")).await,
         BotsResponse::Accepted
     );
     until_idle(&mut events, bot).await;
-    assert_eq!(daemon.agent.commands(), ["hold", "fail", "after", "again"]);
+
+    let prompts = daemon.agent.prompts();
+    assert_eq!(prompts.len(), 3);
+    assert!(
+        prompts[2].contains("build finished on vps"),
+        "{}",
+        prompts[2]
+    );
+    assert!(prompts[2].contains("<mango-steer>"), "{}", prompts[2]);
+    assert!(!prompts[2].contains("<mango-context>"), "{}", prompts[2]);
 
     daemon.stop().await;
     let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test]
-async fn a_steer_waiting_on_a_stopped_or_discarded_turn_goes_back_to_the_queue() {
-    let dir = scratch("requeue");
+async fn a_report_turn_discarded_by_a_settings_edit_keeps_the_report() {
+    let dir = scratch("report-update");
     let daemon = open(&dir).await;
-    let bot = daemon.create_bot("Requeued").await;
+    let bot = daemon.create_bot("Edited").await;
     let mut phone = Client::connect_unix(&daemon.socket).await.unwrap();
     let mut events = watch(&mut phone).await;
 
-    let held = send(&daemon, bot, "hold");
-    daemon.agent.wait_commands(1).await;
-    assert_eq!(
-        daemon.request(steer(bot, "redirect")).await,
-        BotsResponse::Accepted
-    );
-    let stop = daemon.request(BotsRequest::Stop(bot));
-    daemon.agent.release();
-    assert_eq!(stop.await, BotsResponse::Accepted);
-    held.await.unwrap();
+    send(&daemon, bot, "hi").await.unwrap();
     until_idle(&mut events, bot).await;
-    assert_eq!(daemon.agent.commands(), ["hold"]);
-    assert_eq!(waiting(&history(&daemon, bot).await.1), ["redirect"]);
-
-    let held = send(&daemon, bot, "hold");
-    daemon.agent.wait_commands(2).await;
     assert_eq!(
-        daemon.request(steer(bot, "second")).await,
+        daemon
+            .request(BotsRequest::ReceivePeerMessage {
+                bot,
+                from_place: "vps".to_owned(),
+                from_bot: BotId(9),
+                from_name: "Scout".to_owned(),
+                from_avatar: None,
+                message: "report-hang: deploy finished on vps".to_owned(),
+            })
+            .await,
         BotsResponse::Accepted
     );
+    daemon.agent.wait_commands(2).await;
     assert!(matches!(
         daemon
             .request(BotsRequest::Update {
                 bot,
-                spec: bot_spec("Requeued"),
+                spec: bot_spec("Edited again"),
             })
             .await,
         BotsResponse::Bot(_)
     ));
-    daemon.agent.release();
-    held.await.unwrap();
     until_idle(&mut events, bot).await;
-    assert_eq!(daemon.agent.commands(), ["hold", "hold"]);
-    assert_eq!(
-        waiting(&history(&daemon, bot).await.1),
-        ["second", "redirect"]
-    );
+    send(&daemon, bot, "status?").await.unwrap();
+    until_idle(&mut events, bot).await;
+
+    let prompts = daemon.agent.prompts();
+    let last = prompts.last().unwrap();
+    let fresh = last.rsplit("</mango-context>").next().unwrap();
+    assert!(fresh.contains("deploy finished on vps"), "{last}");
+    assert!(last.ends_with("status?"), "{last}");
 
     daemon.stop().await;
     let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test]
-async fn removing_a_queued_message_deletes_its_stored_attachments() {
-    let dir = scratch("attachments");
-    let daemon = open(&dir).await;
-    let bot = daemon.create_bot("Attached").await;
-    let held = send(&daemon, bot, "hold");
-    daemon.agent.wait_commands(1).await;
-    assert_eq!(
-        daemon
-            .request(BotsRequest::Queue {
-                bot,
-                text: String::new(),
-                images: Vec::new(),
-                videos: Vec::new(),
-                files: vec![BotFile {
-                    mime_type: "text/plain".to_owned(),
-                    name: Some("notes.txt".to_owned()),
-                    data: b"queued notes".to_vec(),
-                    upload: None,
-                }],
-                reply_to: None,
-            })
-            .await,
-        BotsResponse::Accepted
-    );
-    let attachments = dir
-        .join("bots")
-        .join("workspace")
-        .join(bot.0.to_string())
-        .join("attachments");
-    let stored = || std::fs::read_dir(&attachments).map_or(0, |entries| entries.count());
-    assert_eq!(stored(), 1);
-    let queued = history(&daemon, bot).await.1;
-    assert_eq!(queued[0].attachments, ["notes.txt"]);
-    assert_eq!(
-        daemon
-            .request(BotsRequest::Unqueue {
-                bot,
-                id: queued[0].id,
-            })
-            .await,
-        BotsResponse::Accepted
-    );
-    assert_eq!(stored(), 0);
-    daemon.agent.release();
-    held.await.unwrap();
-
-    daemon.stop().await;
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[tokio::test]
-async fn a_new_watcher_starts_from_the_running_turn_and_the_queue() {
+async fn a_new_watcher_starts_from_the_running_turn_without_a_queue() {
     let dir = scratch("snapshot");
     let daemon = open(&dir).await;
     let bot = daemon.create_bot("Snapshot").await;
     let held = send(&daemon, bot, "hold");
     daemon.agent.wait_commands(1).await;
-    assert_eq!(
-        daemon.request(queue(bot, "next")).await,
-        BotsResponse::Accepted
-    );
 
     let mut phone = Client::connect_unix(&daemon.socket).await.unwrap();
     let mut events = watch(&mut phone).await;
@@ -974,17 +963,15 @@ async fn a_new_watcher_starts_from_the_running_turn_and_the_queue() {
             replying: true,
         }
     );
-    let BotEvent::Queue {
-        bot: queued_bot,
-        queue,
-    } = events.next().await.unwrap().unwrap()
-    else {
-        panic!("expected the queue snapshot");
-    };
-    assert_eq!((queued_bot, waiting(&queue)), (bot, vec!["next"]));
     daemon.agent.release();
     held.await.unwrap();
-    until_idle(&mut events, bot).await;
+    let seen = until_idle(&mut events, bot).await;
+    assert!(
+        !seen
+            .iter()
+            .any(|event| matches!(event, BotEvent::Queue { .. })),
+        "{seen:?}"
+    );
 
     daemon.stop().await;
     let _ = std::fs::remove_dir_all(dir);

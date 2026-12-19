@@ -2,8 +2,8 @@ use std::fmt::Write;
 use std::path::Path;
 
 use mango_protocol::bots::{
-    Bot, BotId, BotSpec, ChatMessage, Effort, GenerationStatus, ImageGeneration, Model, Part, Role,
-    SessionOptions, UiComponent,
+    Bot, BotId, BotSpec, ChatMessage, Effort, Folder, GenerationStatus, Group, ImageGeneration,
+    Model, Part, Role, SessionOptions, UiComponent,
 };
 use mango_protocol::session::SessionInfo;
 use serde_json::{Value, json};
@@ -16,7 +16,6 @@ const COMPACTION_EARLIER_CHARS: usize = 480;
 const MODE_AUTO: &str = "auto";
 const MODE_DEFAULT: &str = "default";
 const MODE_BYPASS: &str = "bypassPermissions";
-const READ_ONLY_MODES: &[&str] = &["read-only", "readonly", "plan"];
 
 pub(crate) const VOICE_RULES: &[&str] = &[
     "- In replies to the owner, use a warm, plain and human voice, like a friendly teammate.",
@@ -27,7 +26,18 @@ pub(crate) const VOICE_RULES: &[&str] = &[
     "- These brevity rules always apply, however complex the topic; they are not optional style advice.",
 ];
 
-pub(crate) fn base_prompt(bot_id: u64) -> String {
+pub(crate) fn base_prompt(bot_id: u64, orchestrate: bool) -> String {
+    if !orchestrate {
+        return format!(
+            "Base rules (always apply, they are not part of the bot's settings):\n\
+             - Execution rule (never skip it): never announce what you are about to check, run or look up and then end your turn without calling a tool; a promise is not work. Call the tool first, in this same turn, and reply with the verified result. Do every task yourself, coding and implementation included, right now with your native tools (shell, file read and edit) or your mango tools, then report what you found or changed.\n\
+             - You work alone: the owner turned worker orchestration off for you, so never launch or delegate to workers (`create_agent`, `prompt_agent`); do the work directly yourself.\n\
+             - Before you change a project, look up project knowledge with the knowledge tools (`knowledge_for` on the absolute path of the files or directory involved, `knowledge_search`, `knowledge_get`) and follow it.\n\
+             - Each time the owner decides or corrects something, or a task closes, call `knowledge_save` in that same turn, before your reply: kind \"memory\" for owner decisions and corrections, kind \"wiki\" for lessons and E2E outcomes, with the absolute project path as `path`. Do not finish a turn with something worth keeping unsaved.\n\
+             {}",
+            VOICE_RULES.join("\n")
+        );
+    }
     format!(
         "Base rules (always apply, they are not part of the bot's settings):\n\
          - Execution rule (never skip it): never announce what you are about to check, run, look up or delegate and then end your turn without calling a tool; a promise is not work. Call the tool first, in this same turn, and reply with the verified result or with the outcome of the worker you launched. Quick checks, read-only lookups, CLI and environment checks, and anything the owner asks you to do directly: run them right now with your native tools (shell, file read) or your mango tools, then report what you found. Coding and implementation tasks: delegate them to a worker (`create_agent`, `prompt_agent`) in this same turn and tell the owner which worker has it.\n\
@@ -171,22 +181,53 @@ Write the file to a temporary folder (mktemp -d), send it to the owner's device 
 with Taildrop (tailscale file cp <file> <device>:) or open it there over the tailnet, and tell the \
 owner its name.";
 
+const ORCHESTRATOR_ROLE: &str = "You talk with the owner in a chat and orchestrate your own \
+workers: terminal sessions you launch with create_agent (you choose the coding agent program, its \
+args and the project directory).";
+
+const SOLO_ROLE: &str = "You talk with the owner in a chat and do the owner's work directly \
+yourself with your coding agent's native tools (shell, file read and edit) and your mango tools. \
+The owner turned worker orchestration off for you: never launch or delegate to worker sessions \
+(create_agent, prompt_agent).";
+
+const OWN_WORKERS: &str = " You see and act only on your own workers: agents lists them, \
+prompt_agent delegates a task to one, read_agent and wait_agent inspect its terminal, and \
+close_agent closes it when it is finished or unneeded. Sessions the owner started are not yours \
+and are refused. Workers sit directly under you and cannot start sessions of their own; inside a \
+worker, the coding agent may use its own in-process subagents.";
+
+fn orchestration(bot_id: u64) -> String {
+    format!(
+        "\n\n\
+         Orchestration: whenever the owner asks to send, run, or delegate a task, check your \
+         workers with agents first, then delegate to a suitable worker via prompt_agent \
+         (non-blocking) or launch a new worker with create_agent when none fits, or handle the \
+         request directly with your own tools when appropriate. prompt_agent sends the task and \
+         returns immediately so you stay free to assist the owner. Do not call wait_agent after \
+         delegating unless the owner explicitly asks you to wait. Your workers report back via \
+         `mango report {bot_id} \"<message>\"` for findings, owner decisions, investigation results, \
+         deliverables, opened PRs, failures, blockers, and questions that need you or the owner, \
+         never intermediate progress updates or chatter; a report wakes you so you can tell the \
+         owner. Close workers you no longer need, there is a limit of live workers per bot. To \
+         open the interactive OpenCode TUI on a specific model and variant, call create_agent with \
+         program `opencode` and args `[\"--model\", \"provider/model#variant\"]`: mango pre-creates the \
+         session on that model and opens the full TUI on it. Never use `opencode run`, which is \
+         headless. If create_agent or prompt_agent reports that a worker is blocked on an interactive \
+         workspace trust, permission, login, or question/choice prompt, read it with agent_prompt. {PROMPT_POLICY}"
+    )
+}
+
 pub(crate) fn system_prompt(bot: &Bot, private: &Path, generative_ui: bool) -> String {
     let spec = &bot.spec;
     let mut prompt = format!(
         "{}\n\n\
-         You are {} (bot id: {}), a bot in mango, the owner's workspace for coding agents. You \
-         talk with the owner in a chat and orchestrate your own workers: terminal sessions you \
-         launch with create_agent (you choose the coding agent program, its args and the project \
-         directory). Your mango tools come from the mango MCP server. You see and act only on \
-         your own workers: agents lists them, prompt_agent delegates a task to one, read_agent \
-         and wait_agent inspect its terminal, and close_agent closes it when it is finished or \
-         unneeded. Sessions the owner started are not yours and are refused. Workers sit \
-         directly under you and cannot start sessions of their own; inside a worker, the coding \
-         agent may use its own in-process subagents. You can also search the web with \
+         You are {} (bot id: {}), a bot in mango, the owner's workspace for coding agents. {} Your \
+         mango tools come from the mango MCP server.{} You can also search the web with \
          web_search, read public web pages with web_fetch, discover and message other bots \
          across this machine and connected peer machines (bots, message_bot), list and post to the \
-         group chats you belong to (groups, message_group), keep a memory \
+         group chats you belong to (groups, message_group), manage the agents, folders and group \
+         chats on this machine when the owner asks (manage_bot, manage_folder, manage_group; they \
+         apply right away), keep a memory \
          (remember, forget), drive your own browser display directly (open pages with \
          browser_open, which answers with the page and its elements as refs such as e12; read \
          the page with browser_snapshot, where diff: true lists only what changed; act with \
@@ -211,28 +252,22 @@ pub(crate) fn system_prompt(bot: &Bot, private: &Path, generative_ui: bool) -> S
          logs. Unless the owner restricted your provider, you also keep your coding agent's \
          native tools (shell, file read and edit) and its own MCP servers for work the owner \
          asks you to do directly.\n\n\
-         {}\n\n\
-         Orchestration: whenever the owner asks to send, run, or delegate a task, check your \
-         workers with agents first, then delegate to a suitable worker via prompt_agent \
-         (non-blocking) or launch a new worker with create_agent when none fits, or handle the \
-         request directly with your own tools when appropriate. prompt_agent sends the task and \
-         returns immediately so you stay free to assist the owner. Do not call wait_agent after \
-         delegating unless the owner explicitly asks you to wait. Your workers report back via \
-         `mango report {} \"<message>\"` for findings, owner decisions, investigation results, \
-         deliverables, opened PRs, failures, blockers, and questions that need you or the owner, \
-         never intermediate progress updates or chatter; a report wakes you so you can tell the \
-         owner. Close workers you no longer need, there is a limit of live workers per bot. To \
-         open the interactive OpenCode TUI on a specific model and variant, call create_agent with \
-         program `opencode` and args `[\"--model\", \"provider/model#variant\"]`: mango pre-creates the \
-         session on that model and opens the full TUI on it. Never use `opencode run`, which is \
-         headless. If create_agent or prompt_agent reports that a worker is blocked on an interactive \
-         workspace trust, permission, login, or question/choice prompt, read it with agent_prompt. {}",
-        base_prompt(bot.id.0),
+         {}{}",
+        base_prompt(bot.id.0, spec.orchestrate),
         spec.name,
         bot.id.0,
+        if spec.orchestrate {
+            ORCHESTRATOR_ROLE
+        } else {
+            SOLO_ROLE
+        },
+        if spec.orchestrate { OWN_WORKERS } else { "" },
         FILE_SHARING,
-        bot.id.0,
-        PROMPT_POLICY
+        if spec.orchestrate {
+            orchestration(bot.id.0)
+        } else {
+            String::new()
+        },
     );
     write!(prompt, "\n\n{MANGO_APPS}").ok();
     write!(prompt, "\n\n{MANGO_WIDGETS}").ok();
@@ -260,11 +295,55 @@ pub(crate) fn system_prompt(bot: &Bot, private: &Path, generative_ui: bool) -> S
     prompt
 }
 
-pub(crate) fn with_turn_reminder(text: &str) -> String {
-    if text.is_empty() {
-        format!("<mango-reminder>\n{TURN_REMINDER}\n</mango-reminder>")
+pub(crate) const SOLO_TURN_REMINDER: &str = "\
+Mango bot reminder: never announce what you are about to check, run or look up and then end your turn without calling a tool; call the tool first in this same turn and reply with the verified result. Do every task yourself right now with your native tools and your mango tools, coding and implementation included; worker orchestration is off for you, so never delegate to workers. Look up project knowledge with the knowledge tools before you change a project and save decisions and lessons with knowledge_save. Reply warm and plain, answer first, and keep every base brevity rule.";
+
+pub(crate) fn turn_reminder(orchestrate: bool) -> &'static str {
+    if orchestrate {
+        TURN_REMINDER
     } else {
-        format!("<mango-reminder>\n{TURN_REMINDER}\n</mango-reminder>\n\n{text}")
+        SOLO_TURN_REMINDER
+    }
+}
+
+pub(crate) fn organization(
+    place: &str,
+    folder: Option<&Folder>,
+    groups: &[(Group, Option<Folder>)],
+) -> String {
+    let folder_line = |folder: Option<&Folder>| match folder {
+        Some(folder) => format!("folder {} (id {})", folder.name, folder.id.0),
+        None => "no folder (root)".to_owned(),
+    };
+    let groups_line = if groups.is_empty() {
+        "none".to_owned()
+    } else {
+        groups
+            .iter()
+            .map(|(group, folder)| {
+                format!(
+                    "{} (target {place}:{}, {})",
+                    group.spec.name,
+                    group.id.0,
+                    folder_line(folder.as_ref())
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    format!(
+        "<mango-organization>\nOn this machine ({place}) you are in {}. Your group chats: {groups_line}. \
+         The bots and groups tools show every agent's and group's folder.\n</mango-organization>",
+        folder_line(folder)
+    )
+}
+
+pub(crate) fn with_turn_reminder(text: &str, orchestrate: bool) -> String {
+    let reminder = turn_reminder(orchestrate);
+    if text.is_empty() {
+        format!("<mango-reminder>\n{reminder}\n</mango-reminder>")
+    } else {
+        format!("<mango-reminder>\n{reminder}\n</mango-reminder>\n\n{text}")
     }
 }
 
@@ -356,16 +435,19 @@ const STEER: &str = "The owner stopped your previous reply mid-turn to redirect 
 message below. Everything you did and wrote so far still stands: build on it, follow the new \
 direction, and do not repeat finished steps.";
 
-pub(crate) fn steered(text: &str) -> String {
-    format!("<mango-steer>\n{STEER}\n</mango-steer>\n\n{text}")
+pub(crate) fn unanswered(earlier: &[String], text: &str) -> String {
+    let earlier = earlier
+        .iter()
+        .map(|message| format!("- {}", message.trim()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "<mango-unanswered>\nYour previous turn stopped before you answered these earlier owner messages; handle them together with the message below:\n{earlier}\n</mango-unanswered>\n\n{text}"
+    )
 }
 
-pub(crate) fn side_acked(reply: &str, text: &str) -> String {
-    format!(
-        "<mango-side-ack>\nWhile you were busy, a quick side reply already told the owner: \"{}\". \
-         Do not acknowledge the message again and do not only promise it: execute the requested action or check right now with your tools in this turn, then reply with the verified result.\n</mango-side-ack>\n\n{text}",
-        reply.trim()
-    )
+pub(crate) fn steered(text: &str) -> String {
+    format!("<mango-steer>\n{STEER}\n</mango-steer>\n\n{text}")
 }
 
 pub(crate) fn instructions_digest() -> String {
@@ -385,11 +467,21 @@ pub(crate) fn instructions_digest() -> String {
             instructions: String::new(),
             workspace: None,
             extra_args: String::new(),
+            orchestrate: true,
+        },
+    };
+    let solo = Bot {
+        id: probe.id,
+        spec: BotSpec {
+            orchestrate: false,
+            ..probe.spec.clone()
         },
     };
     let text = [
         system_prompt(&probe, Path::new(""), true).as_str(),
+        system_prompt(&solo, Path::new(""), true).as_str(),
         TURN_REMINDER,
+        SOLO_TURN_REMINDER,
         WAKE_UP,
         STEER,
         REPORT_INSTRUCTION,
@@ -979,24 +1071,6 @@ pub(crate) fn permission_mode_choice(
     Some(mode_request(session, session_id, target))
 }
 
-pub(crate) fn offers_read_only_mode(session: &Value) -> bool {
-    let (_, offered) = offered_modes(session);
-    offered
-        .iter()
-        .any(|mode| READ_ONLY_MODES.contains(&mode.as_str()))
-}
-
-pub(crate) fn read_only_mode_choice(
-    session: &Value,
-    session_id: &str,
-) -> Option<(&'static str, Value)> {
-    let (current, offered) = offered_modes(session);
-    let target = READ_ONLY_MODES
-        .iter()
-        .find(|mode| offered.iter().any(|id| id == *mode))?;
-    (current.as_deref() != Some(*target)).then(|| mode_request(session, session_id, target))
-}
-
 fn mode_request(session: &Value, session_id: &str, target: &str) -> (&'static str, Value) {
     match mode_option(session) {
         Some(option) => (
@@ -1253,45 +1327,6 @@ mod tests {
     }
 
     #[test]
-    fn a_side_session_prefers_the_most_read_only_mode_offered() {
-        assert_eq!(
-            read_only_mode_choice(
-                &mode_session("auto", &["auto", "read-only", "full-access"]),
-                "s"
-            ),
-            set_config("read-only")
-        );
-        assert_eq!(
-            read_only_mode_choice(&modes_session("acceptEdits", &CLAUDE_MODES), "s"),
-            set_mode("plan")
-        );
-        assert_eq!(
-            read_only_mode_choice(&mode_session("plan", &CLAUDE_MODES), "s"),
-            None
-        );
-        assert_eq!(
-            read_only_mode_choice(&mode_session("build", &["build", "default"]), "s"),
-            None
-        );
-        assert!(offers_read_only_mode(&modes_session(
-            "default",
-            &CLAUDE_MODES
-        )));
-        assert!(!offers_read_only_mode(&mode_session(
-            "build",
-            &["build", "default"]
-        )));
-        assert!(
-            side_acked("On it next.", "make it green")
-                .starts_with("<mango-side-ack>\nWhile you were busy, a quick side reply already told the owner: \"On it next.\"")
-        );
-        assert!(
-            side_acked("On it next.", "make it green")
-                .ends_with("</mango-side-ack>\n\nmake it green")
-        );
-    }
-
-    #[test]
     fn a_session_already_in_the_wanted_mode_or_without_modes_is_left_alone() {
         for restricted in [false, true] {
             assert_eq!(
@@ -1449,6 +1484,7 @@ mod tests {
             instructions: String::new(),
             workspace: None,
             extra_args: String::new(),
+            orchestrate: true,
         };
         let shown = chosen(options.clone(), &spec("a", "low"));
         assert_eq!(shown.model.as_deref(), Some("a"));
@@ -1673,6 +1709,7 @@ mod tests {
                 instructions: instructions.to_owned(),
                 workspace: None,
                 extra_args: String::new(),
+                orchestrate: true,
             },
         }
     }
@@ -1757,7 +1794,7 @@ mod tests {
     fn every_report_policy_lists_reportable_outcomes_and_bans_progress_chatter() {
         let bot = ops_bot("");
         let delegated = delegation_prompt(&bot, "fix the bug");
-        let base = base_prompt(7);
+        let base = base_prompt(7, true);
         let orchestration = system_prompt(&bot, Path::new("/state/7"), true)
             .split_once("Orchestration:")
             .unwrap()
@@ -1801,7 +1838,7 @@ mod tests {
     fn the_daemon_base_prompt_is_always_present_and_never_stored_in_the_spec() {
         let mut bot = ops_bot("   ");
         let empty_prompt = system_prompt(&bot, Path::new("/state/7"), true);
-        assert!(empty_prompt.starts_with(&base_prompt(7)));
+        assert!(empty_prompt.starts_with(&base_prompt(7, true)));
         assert!(empty_prompt.contains("You are Ops (bot id: 7)"));
         assert!(empty_prompt.contains("knowledge_for"));
         assert!(empty_prompt.contains("knowledge_save"));
@@ -1830,6 +1867,9 @@ mod tests {
             "bots",
             "message_bot",
             "message_group",
+            "manage_bot",
+            "manage_folder",
+            "manage_group",
             "schedule_create",
             "schedule_run",
             "mango secret run",
@@ -1856,7 +1896,7 @@ mod tests {
 
         bot.spec.instructions = "Only summarize release notes.".to_owned();
         let custom_prompt = system_prompt(&bot, Path::new("/state/7"), true);
-        assert!(custom_prompt.starts_with(&base_prompt(7)));
+        assert!(custom_prompt.starts_with(&base_prompt(7, true)));
         assert!(custom_prompt.contains("The owner's instructions:\nOnly summarize release notes."));
     }
 
@@ -2085,7 +2125,7 @@ mod tests {
     fn the_execution_rule_leads_the_base_prompt_and_every_turn_reminder() {
         let prompt = system_prompt(&ops_bot(""), Path::new("/state/7"), true);
         for (name, text) in [
-            ("base_prompt", base_prompt(7)),
+            ("base_prompt", base_prompt(7, true)),
             ("TURN_REMINDER", TURN_REMINDER.to_owned()),
             ("system_prompt", prompt.clone()),
         ] {
@@ -2102,7 +2142,7 @@ mod tests {
             "run them right now with your native tools",
             "Coding and implementation tasks: delegate them to a worker",
         ] {
-            assert!(base_prompt(7).contains(expected), "{expected}");
+            assert!(base_prompt(7, true).contains(expected), "{expected}");
         }
         assert!(
             TURN_REMINDER
@@ -2111,13 +2151,6 @@ mod tests {
         let rule = prompt.find("Execution rule").unwrap();
         assert!(rule < 600, "the execution rule starts at byte {rule}");
         assert!(rule < prompt.find("You are the orchestrator").unwrap());
-    }
-
-    #[test]
-    fn a_side_acked_turn_must_execute_the_request_not_only_acknowledge_it() {
-        let note = side_acked("I will check.", "is gh logged in?");
-        assert!(note.contains("execute the requested action or check right now with your tools"));
-        assert!(note.contains("then reply with the verified result"));
     }
 
     #[test]
@@ -2185,5 +2218,71 @@ mod tests {
 
         assert_eq!(first_prompt_system(None, &[]), None);
         assert_eq!(first_prompt_system(Some(system.clone()), &[]), Some(system));
+    }
+
+    #[test]
+    fn a_bot_with_orchestration_off_works_directly_and_keeps_execution_knowledge_and_voice_rules() {
+        let mut bot = ops_bot("");
+        bot.spec.orchestrate = false;
+        let prompt = system_prompt(&bot, Path::new("/state/7"), true);
+        assert!(prompt.starts_with(&base_prompt(7, false)));
+        for gone in [
+            "You are the orchestrator",
+            "Orchestration:",
+            "Before delegating a task",
+            "prompt_agent delegates a task",
+            "Workspace trust prompts of workers",
+        ] {
+            assert!(!prompt.contains(gone), "{gone}");
+        }
+        for kept in [
+            "Execution rule (never skip it)",
+            "do the work directly yourself",
+            "knowledge_save",
+            "knowledge_for",
+            "manage_bot",
+            VOICE_RULES[0],
+            VOICE_RULES[5],
+        ] {
+            assert!(prompt.contains(kept), "{kept}");
+        }
+        assert!(turn_reminder(false).contains("never delegate to workers"));
+        assert!(turn_reminder(false).contains("keep every base brevity rule"));
+        assert_eq!(turn_reminder(true), TURN_REMINDER);
+        assert!(with_turn_reminder("hi", false).contains(SOLO_TURN_REMINDER));
+        bot.spec.orchestrate = true;
+        let orchestrating = system_prompt(&bot, Path::new("/state/7"), true);
+        assert!(orchestrating.contains("You are the orchestrator"));
+        assert!(orchestrating.contains("Orchestration:"));
+    }
+
+    #[test]
+    fn the_organization_note_names_the_folder_and_each_group_with_its_folder() {
+        let ops = Folder {
+            id: mango_protocol::bots::FolderId(3),
+            name: "Ops".to_owned(),
+        };
+        let group = |id: u64, name: &str| Group {
+            id: mango_protocol::bots::GroupId(id),
+            spec: mango_protocol::bots::GroupSpec {
+                name: name.to_owned(),
+                members: Vec::new(),
+            },
+            folder: None,
+        };
+        let note = organization(
+            "macbook",
+            Some(&ops),
+            &[
+                (group(4, "Launch"), Some(ops.clone())),
+                (group(5, "Support"), None),
+            ],
+        );
+        assert!(note.starts_with("<mango-organization>\n"));
+        assert!(note.contains("you are in folder Ops (id 3)"));
+        assert!(note.contains("Launch (target macbook:4, folder Ops (id 3))"));
+        assert!(note.contains("Support (target macbook:5, no folder (root))"));
+        let alone = organization("macbook", None, &[]);
+        assert!(alone.contains("you are in no folder (root). Your group chats: none."));
     }
 }

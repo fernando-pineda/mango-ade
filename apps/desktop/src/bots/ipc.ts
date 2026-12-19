@@ -17,6 +17,7 @@ const specSchema = v.object({
   instructions: v.string(),
   workspace: v.optional(v.nullable(v.string())),
   extra_args: v.string(),
+  orchestrate: v.optional(v.boolean()),
 })
 
 const botSchema = v.object({ id: v.number(), spec: specSchema })
@@ -523,17 +524,10 @@ export async function editBotMessage(
   await invoke("edit_bot_message", { place, bot, messageId, text, chunks: chunkChannel(onChunk) })
 }
 
-export async function queueBotMessage(place: PlaceId, bot: number, outgoing: Outgoing, steer: boolean): Promise<void> {
-  await invoke("queue_bot_message", { place, bot, ...outgoing, replyTo: outgoing.reply?.messageId, steer })
+export async function steerBotMessage(place: PlaceId, bot: number, outgoing: Outgoing): Promise<void> {
+  await invoke("queue_bot_message", { place, bot, ...outgoing, replyTo: outgoing.reply?.messageId, steer: true })
 }
 
-export async function unqueueBotMessage(place: PlaceId, bot: number, id: number): Promise<void> {
-  await invoke("unqueue_bot_message", { place, bot, id })
-}
-
-export async function steerQueuedBotMessage(place: PlaceId, bot: number, id: number): Promise<void> {
-  await invoke("steer_queued_bot_message", { place, bot, id })
-}
 
 export async function subscribeBot(place: PlaceId, bot: number, onChunk: (chunk: ChunkDto) => void): Promise<boolean> {
   return v.parse(v.boolean(), await invoke("subscribe_bot", { place, bot, chunks: chunkChannel(onChunk) }))

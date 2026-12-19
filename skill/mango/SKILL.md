@@ -255,6 +255,18 @@ Bots build native iPhone and iPad Home Screen widgets (WidgetKit, iOS 17+, small
 
 Strings bind `{{data.x}}`, `{{state.x}}` and, inside `repeat`, `{{item.x}}` and `{{index}}`. Buttons and toggles run on the Home Screen: `increment`, `set_state`, `toggle_state`, `open_url`, `open_bot` (opens your chat with a drafted prompt), `open_app` (opens a Mango App) and `refresh`. A `source` keeps data fresh every `interval_secs` (60 or more): `app_backend` calls a Mango App's Rust backend, `http` fetches JSON (`vault_headers` need https or loopback). Limits: 200 nodes, 12 levels, 64 KiB layout, 256 KiB data and state, 100 widgets. After creating or changing a widget, show it with `render_ui {"kind":"widget","slug":"<slug>"}` (optional `size`).
 
+## Agent administration (bots)
+
+Persistent agents manage the agents, folders and group chats of their own machine with three MCP tools. Each call is validated, then applied at once (no approval step) and every desktop and mobile sidebar updates live. Targets are ids or `place:id` on this machine; another machine's place is refused, and agents on a restricted provider cannot use these tools. `bots` lists each agent's `folder_id`/`folder_name` plus the machine's folders, and `groups` lists each group's folder.
+
+| tool | actions |
+|---|---|
+| `manage_bot` | `create` (`name`, `provider`, optional `model`, `effort`, `soul`, `instructions`, `workspace`, `extra_args`, `orchestrate`, `avatar`, `folder`), `update` (any subset of those; `bot` defaults to yourself), `delete` (never yourself), `add_memory` / `update_memory` / `delete_memory` (`text`, 1-based `index`) |
+| `manage_folder` | `create`, `rename`, `delete` (its agents and groups go back to the root), `move_bot`, `move_group` (`folder` id or `"root"`) |
+| `manage_group` | `create` (`name`, `members` of `{bot, reply_without_mention}`, optional `folder`), `update` (`group`, `name`, `members`, `add_members`, `remove_members`, `folder`), `delete` |
+
+`orchestrate` (on by default) makes an agent delegate implementation work to workers; off, it does the work itself.
+
 ## Mango Design
 
 Mango Design is the **Design** tab (Agents | Tasks | Apps | Design) of the desktop and mobile app: an interactive review canvas of UI journeys, not a drawing editor. A journey connects real screenshots of built UI (light and dark captures of each screen) with decision and note nodes, labelled and error edges, and collapsible branches for alternate states. Journeys, captures and review comments live on the daemon of each machine, so every device and agent sees the same canvas. Use it when the owner asks you to show or review UI you built, or to map a user flow: capture the real app (both themes when it has them; never redraw, generate or invert screens) and publish it.

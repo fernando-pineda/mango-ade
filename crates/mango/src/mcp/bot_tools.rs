@@ -767,7 +767,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "bots",
-            description: "List all bots across this machine and connected peer machines, including place:id, name, provider, and status.",
+            description: "List all bots across this machine and connected peer machines, including place:id, name, provider, status and folder (folder_id and folder_name, null at the root), plus the folders on this machine.",
             input_schema: || object(json!({}), &[]),
             annotations: Annotations {
                 open_world_hint: true,
@@ -802,7 +802,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "groups",
-            description: "List the group chats on this machine that you belong to as JSON: id, target (place:id), name and the member agents (id, name).",
+            description: "List the group chats on this machine that you belong to as JSON: id, target (place:id), name, folder_id and folder_name (null at the root) and the member agents (id, name).",
             input_schema: || object(json!({}), &[]),
             annotations: READS,
             call: |arguments| {
@@ -827,6 +827,110 @@ pub fn tools() -> Vec<Tool> {
             call: |arguments| {
                 act_with(arguments, |message: MessageGroupArguments| {
                     knowledge_action("message_group", &message)
+                })
+            },
+        },
+        Tool {
+            name: "manage_bot",
+            description: "Create, change or delete an agent on this machine, or edit an agent's memory. It applies right away, so use it only when the owner asks. update and the memory actions default to yourself when bot is omitted; update changes only the fields you pass. A provider or extra_args change resets the model and effort unless you pass them. An agent cannot delete itself. Returns the agent as JSON.",
+            input_schema: || {
+                object(
+                    json!({
+                        "action": { "type": "string", "enum": ["create", "update", "delete", "add_memory", "update_memory", "delete_memory"] },
+                        "bot": { "type": ["integer", "string"], "description": "Agent id or place:id on this machine (from bots). Defaults to yourself for update and memory actions." },
+                        "name": { "type": "string", "minLength": 1 },
+                        "provider": { "type": "string", "minLength": 1, "description": "Provider id, required for create." },
+                        "model": { "type": "string" },
+                        "effort": { "type": "string" },
+                        "soul": { "type": "string", "description": "Personality." },
+                        "instructions": { "type": "string" },
+                        "workspace": { "type": "string", "description": "Absolute project folder; an empty string clears it." },
+                        "extra_args": { "type": "string" },
+                        "orchestrate": { "type": "boolean", "description": "true: the agent delegates work to workers; false: it does the work itself." },
+                        "avatar": {
+                            "type": "object",
+                            "properties": {
+                                "shape": { "type": "string" },
+                                "color": { "type": "string", "description": "Hex color such as #ff9d4a." },
+                                "eyes": { "type": "string" },
+                            },
+                            "additionalProperties": false,
+                        },
+                        "folder": { "type": ["integer", "string"], "description": "Folder id, place:id, or \"root\"." },
+                        "text": { "type": "string", "minLength": 1, "description": "Memory text for add_memory and update_memory." },
+                        "index": { "type": "integer", "minimum": 1, "description": "1-based memory item for update_memory and delete_memory." },
+                    }),
+                    &["action"],
+                )
+            },
+            annotations: Annotations {
+                destructive_hint: true,
+                ..WRITES
+            },
+            call: |arguments| {
+                act_with(arguments, |args: Map<String, Value>| {
+                    knowledge_action("manage_bot", &args)
+                })
+            },
+        },
+        Tool {
+            name: "manage_folder",
+            description: "Create, rename or delete a folder on this machine, or move an agent or a group into a folder or back to the root. Deleting a folder moves its agents and groups back to the root, never deletes them. It applies right away, so use it only when the owner asks.",
+            input_schema: || {
+                object(
+                    json!({
+                        "action": { "type": "string", "enum": ["create", "rename", "delete", "move_bot", "move_group"] },
+                        "folder": { "type": ["integer", "string"], "description": "Folder id or place:id; \"root\" for move_bot and move_group moves to the root." },
+                        "name": { "type": "string", "minLength": 1, "description": "Folder name for create and rename." },
+                        "bot": { "type": ["integer", "string"], "description": "Agent id or place:id for move_bot." },
+                        "group": { "type": ["integer", "string"], "description": "Group id or place:id for move_group." },
+                    }),
+                    &["action"],
+                )
+            },
+            annotations: Annotations {
+                destructive_hint: true,
+                ..WRITES
+            },
+            call: |arguments| {
+                act_with(arguments, |args: Map<String, Value>| {
+                    knowledge_action("manage_folder", &args)
+                })
+            },
+        },
+        Tool {
+            name: "manage_group",
+            description: "Create, change or delete a group chat on this machine. members replaces the member list; add_members and remove_members change it. reply_without_mention lets a member answer the owner without being tagged. It applies right away, so use it only when the owner asks.",
+            input_schema: || {
+                let member = json!({
+                    "type": "object",
+                    "properties": {
+                        "bot": { "type": ["integer", "string"], "description": "Agent id or place:id." },
+                        "reply_without_mention": { "type": "boolean" },
+                    },
+                    "required": ["bot"],
+                    "additionalProperties": false,
+                });
+                object(
+                    json!({
+                        "action": { "type": "string", "enum": ["create", "update", "delete"] },
+                        "group": { "type": ["integer", "string"], "description": "Group id or place:id for update and delete." },
+                        "name": { "type": "string", "minLength": 1 },
+                        "members": { "type": "array", "items": member },
+                        "add_members": { "type": "array", "items": member },
+                        "remove_members": { "type": "array", "items": { "type": ["integer", "string"] } },
+                        "folder": { "type": ["integer", "string"], "description": "Folder id, place:id, or \"root\"." },
+                    }),
+                    &["action"],
+                )
+            },
+            annotations: Annotations {
+                destructive_hint: true,
+                ..WRITES
+            },
+            call: |arguments| {
+                act_with(arguments, |args: Map<String, Value>| {
+                    knowledge_action("manage_group", &args)
                 })
             },
         },

@@ -6,12 +6,10 @@ vi.mock("./ipc", () => ({
   botDiscardUploads: vi.fn(() => Promise.resolve()),
   botUploadChunk: vi.fn(() => Promise.resolve()),
   botHistory: vi.fn(),
-  queueBotMessage: vi.fn(),
+  steerBotMessage: vi.fn(),
   sendToBot: vi.fn(),
-  steerQueuedBotMessage: vi.fn(),
   stopBot: vi.fn(),
   subscribeBot: vi.fn(),
-  unqueueBotMessage: vi.fn(),
   listBots: vi.fn(),
   botProviders: vi.fn(),
   checkBotProviders: vi.fn(),
@@ -23,10 +21,10 @@ vi.mock("./model-menu", () => ({ BotModelMenu: () => <span data-model-menu="" />
 
 import { createAttachment } from "@/components/ai-elements/prompt-attachments"
 
-import { ChatTranscript, DesktopComposer, QueuedMessages, useChatActions } from "./chat"
-import { EMPTY_CHAT, forgetChat, type BotChatState } from "./chat-store"
+import { ChatTranscript, DesktopComposer, useChatActions } from "./chat"
+import { chatsStore, EMPTY_CHAT, forgetChat, type BotChatState } from "./chat-store"
 import { getBotDraft, getBotDraftFiles, setBotDraft, setBotDraftFiles } from "./drafts"
-import { botBeginUpload, botDiscardUploads, sendToBot, type Bot } from "./ipc"
+import { botBeginUpload, botDiscardUploads, steerBotMessage, sendToBot, type Bot } from "./ipc"
 import { getReplyTarget, setReplyTarget } from "./reply"
 import { voiceCallStore, voiceStatusStore, type VoiceCall } from "./voice-store"
 
@@ -44,11 +42,6 @@ const BOT: Bot = {
   },
 }
 
-const QUEUE = [
-  { id: 3, text: "Then run the tests", attachments: [], queuedAtMs: 1 },
-  { id: 4, text: "", attachments: ["shot.png", "log.txt"], queuedAtMs: 2 },
-]
-
 function composer(chat: BotChatState): string {
   return renderToStaticMarkup(<DesktopComposer bot={BOT} chat={chat} place="host" />)
 }
@@ -59,7 +52,7 @@ function buttonTag(html: string, marker: string): string {
   return html.slice(html.lastIndexOf("<button", at), html.indexOf(">", at) + 1)
 }
 
-describe("desktop composer queue and steer", () => {
+describe("desktop composer steer", () => {
   beforeEach(() => {
     setBotDraft("host", 1, "")
     voiceStatusStore.set(new Map())
@@ -89,27 +82,16 @@ describe("desktop composer queue and steer", () => {
     }
   })
 
-  it("lists queued messages with steer and remove controls and nothing when the queue is empty", () => {
-    const html = renderToStaticMarkup(<QueuedMessages replying queue={QUEUE} onRemove={() => {}} onSteer={() => {}} />)
-    expect(html).toContain("2 messages queued")
-    expect(html).toContain("sends when the reply finishes")
-    expect(html).toContain("Then run the tests")
-    expect(html).toContain("2 attachments")
-    expect(html.match(/data-queued-steer/g)).toHaveLength(2)
-    expect(html.match(/aria-label="Remove queued message"/g)).toHaveLength(2)
-    expect(renderToStaticMarkup(<QueuedMessages queue={QUEUE} replying={false} onRemove={() => {}} onSteer={() => {}} />)).toContain("paused, Steer sends one now")
-    expect(renderToStaticMarkup(<QueuedMessages queue={[]} replying={false} onRemove={() => {}} onSteer={() => {}} />)).toBe("")
-  })
-
   it("sends with the arrow while the agent replies and a draft is typed, and stops when the draft is empty", () => {
-    const streaming = { ...EMPTY_CHAT, status: "streaming" as const, live: [], queue: QUEUE }
+    const streaming = { ...EMPTY_CHAT, status: "streaming" as const, live: [] }
     setBotDraft("host", 1, "Use staging instead")
     const typing = composer(streaming)
     expect(typing).toContain("data-composer-send")
     expect(typing).not.toContain("data-composer-stop")
     expect(typing).not.toContain("data-composer-queue")
     expect(typing).not.toContain("data-composer-steer")
-    expect(typing.match(/data-queued-steer/g)).toHaveLength(QUEUE.length)
+    expect(typing).not.toContain("data-chat-queue")
+    expect(typing).not.toContain("data-queued-message")
 
     setBotDraft("host", 1, "")
     const empty = composer(streaming)
@@ -152,7 +134,7 @@ describe("desktop composer queue and steer", () => {
 })
 
 describe("side replies in the transcript", () => {
-  it("shows pending side questions with an answering state, side replies with a label, and keeps the live reply last", () => {
+  it("keeps historical side replies with their label before the live reply and never shows an answering row", () => {
     const chat: BotChatState = {
       ...EMPTY_CHAT,
       status: "streaming",
@@ -161,20 +143,16 @@ describe("side replies in the transcript", () => {
         { id: 2, role: "user", parts: [{ type: "text", text: "How is it going?" }], sentAtMs: 2, side: true },
         { id: 3, role: "assistant", parts: [{ type: "text", text: "Hero is half done." }], sentAtMs: 3, side: true },
       ],
-      side: [{ id: 9, text: "Also make the button green", attachments: ["logo.png"], queuedAtMs: 4 }],
       live: [{ type: "text", text: "Styling the hero now" }],
     }
     const html = renderToStaticMarkup(<ChatTranscript bot={BOT} chat={chat} place="host" />)
     const label = html.indexOf("Replied while working")
-    const pending = html.indexOf("Also make the button green")
-    const answering = html.indexOf("Keeper is answering")
     const live = html.indexOf("Styling the hero now")
     expect(html).toContain("data-side-reply")
-    expect(html).toContain("logo.png")
+    expect(html).not.toContain("data-side-replying")
+    expect(html).not.toContain("is answering")
     expect(label).toBeGreaterThan(-1)
-    expect(label).toBeLessThan(pending)
-    expect(pending).toBeLessThan(answering)
-    expect(answering).toBeLessThan(live)
+    expect(label).toBeLessThan(live)
     expect(html.match(/aria-label="Edit message"/g)).toHaveLength(2)
     expect(html.match(/<button[^>]*disabled=""[^>]*aria-label="Edit message"|<button[^>]*aria-label="Edit message"[^>]*disabled=""/g)).toHaveLength(1)
   })
@@ -208,10 +186,6 @@ describe("side replies in the transcript", () => {
     expect(html).toContain("rounded-2xl bg-background-primary-default px-3 py-[11px]")
   })
 
-  it("renders no answering state without pending side questions", () => {
-    const html = renderToStaticMarkup(<ChatTranscript bot={BOT} chat={{ ...EMPTY_CHAT, status: "streaming", live: [] }} place="host" />)
-    expect(html).not.toContain("data-side-replying")
-  })
 })
 
 describe("desktop composer draft attachments", () => {
@@ -295,6 +269,15 @@ describe("desktop composer draft attachments", () => {
     await useChatActions("host", 1).submit({ text: "again", files: [] })
     expect(getReplyTarget("host:1")).toEqual(reply)
     setReplyTarget("host:1", undefined)
+  })
+
+  it("steers the running reply instead of queueing when the owner sends while the agent replies", async () => {
+    vi.mocked(steerBotMessage).mockResolvedValue(undefined)
+    chatsStore.set(new Map([["host:1", { ...EMPTY_CHAT, status: "streaming", live: [] }]]))
+    await useChatActions("host", 1).submit({ text: "Use staging instead", files: [] })
+    expect(sendToBot).not.toHaveBeenCalled()
+    expect(vi.mocked(steerBotMessage).mock.calls.at(-1)).toEqual(["host", 1, { text: "Use staging instead", images: [], videos: [], files: [] }])
+    forgetChat("host", 1)
   })
 
   it("releases the preview urls once the message went out", async () => {

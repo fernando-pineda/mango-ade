@@ -10,7 +10,7 @@ import { Notification, type NotificationStatus } from "@/components/base/notific
 import type { PlaceId } from "@/lib/ipc"
 
 import { useMediaUrl } from "./attachment-url"
-import { chatsStore, isChatBusy, queueChat, sendChat } from "./chat-store"
+import { chatsStore, isChatBusy, steerChat, sendChat } from "./chat-store"
 import { GenerativeUiFallback } from "./generative-ui-fallback"
 import { DataTable } from "./generative-ui-table"
 import type { MediaSource, Outgoing, Tone, UiComponent, UiMedia } from "./ipc"
@@ -160,7 +160,7 @@ function useAnswered(owner: MediaOwner, component: UiComponent): boolean {
 
 function submit(owner: MediaOwner, outgoing: Outgoing): Promise<void> {
   const chat = chatsStore.get().get(botKey(owner.place, owner.bot))
-  return chat !== undefined && isChatBusy(chat) ? queueChat(owner.place, owner.bot, outgoing, false) : sendChat(owner.place, owner.bot, outgoing)
+  return chat !== undefined && isChatBusy(chat) ? steerChat(owner.place, owner.bot, outgoing) : sendChat(owner.place, owner.bot, outgoing)
 }
 
 function QuestionnaireCard({ owner, component }: { owner: MediaOwner; component: Questions }) {
@@ -245,7 +245,7 @@ function useChoice(owner: MediaOwner, component: DesignOptions): string | null {
     const index = messages.findIndex((message) => message.parts.some((part) => part.type === "ui" && part.component === component))
     const reply = index < 0 ? undefined : messages.slice(index + 1).find((message) => message.role === "user")
     if (reply !== undefined) return selected(component, reply.parts.map((part) => (part.type === "text" ? part.text : "")).join("\n")) ?? ""
-    return (chat?.queue ?? []).map((queued) => selected(component, queued.text)).find((id) => id !== undefined) ?? null
+    return null
   })
 }
 

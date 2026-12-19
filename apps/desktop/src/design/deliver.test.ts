@@ -9,10 +9,10 @@ vi.mock("./ipc", () => ({
 }))
 vi.mock("@/bots/chat-store", async () => {
   const { createStore } = await import("@/lib/store")
-  return { chatsStore: createStore(new Map()), queueChat: vi.fn(() => Promise.resolve()), queuesNext: vi.fn(() => false), sendChat: vi.fn(() => Promise.resolve()) }
+  return { chatsStore: createStore(new Map()), steerChat: vi.fn(() => Promise.resolve()), steersNext: vi.fn(() => false), sendChat: vi.fn(() => Promise.resolve()) }
 })
 
-import { chatsStore, queueChat, queuesNext, sendChat, type BotChatState } from "@/bots/chat-store"
+import { chatsStore, steerChat, steersNext, sendChat, type BotChatState } from "@/bots/chat-store"
 
 import { agentMessage, frameShots, resendComment, submitComment } from "./deliver"
 import { sampleComment, sampleJourney } from "./fixture"
@@ -21,7 +21,7 @@ import { designStore, update } from "./store"
 
 beforeEach(() => {
   vi.clearAllMocks()
-  vi.mocked(queuesNext).mockReturnValue(false)
+  vi.mocked(steersNext).mockReturnValue(false)
   update(() => ({ place: "local", journey: sampleJourney(), comments: [], selection: ["welcome", "email"], draft: null, notice: null, error: null }))
   vi.mocked(ipc.getAsset).mockImplementation((_place, _journey, asset) => Promise.resolve({ asset: { id: asset, mime: "image/png", width: 390, height: 844, size: 3 }, bytes: `bytes-${asset}` }))
 })
@@ -68,11 +68,11 @@ describe("comment delivery", () => {
     vi.mocked(ipc.updateJourney).mockResolvedValue({ ...journey, authorBotId: 5 })
     vi.mocked(ipc.addComment).mockResolvedValue(sampleComment({ pin: null, targetNodeIds: ["welcome", "email"] }))
     vi.mocked(ipc.markDelivered).mockResolvedValue(sampleComment())
-    vi.mocked(queuesNext).mockReturnValue(true)
+    vi.mocked(steersNext).mockReturnValue(true)
     await submitComment({ targetNodeIds: ["welcome", "email"], pin: null, body: "Tighten spacing" }, "light", 5, "Pixel")
     expect(ipc.updateJourney).toHaveBeenCalledWith("local", 7, { authorBotId: 5 })
     expect(sendChat).not.toHaveBeenCalled()
-    expect(vi.mocked(queueChat).mock.calls[0]?.[2].images.map((image) => image.name)).toEqual(["welcome-light.png", "email-light.png"])
+    expect(vi.mocked(steerChat).mock.calls[0]?.[2].images.map((image) => image.name)).toEqual(["welcome-light.png", "email-light.png"])
     expect(designStore.get().selection).toEqual([])
   })
 

@@ -466,6 +466,7 @@ fn spec_with_effort(effort: Option<&str>) -> BotSpec {
         instructions: "be brief".to_owned(),
         workspace: None,
         extra_args: String::new(),
+        orchestrate: true,
     }
 }
 
@@ -1411,7 +1412,7 @@ async fn bot_tools_are_a_closed_set_and_act_only_on_own_reporting_workers() {
     let bot = create(&host).await;
     assert_eq!(
         said(&host.turn(bot, "list-tools").await),
-        "agents,create_agent,prompt_agent,read_agent,wait_agent,close_agent,rename_agent,agent_prompt,send_keys,render_ui,ui_component_list,ui_component_get,ui_component_save,ui_component_delete,publish_image,remember,forget,browser_open,browser_snapshot,browser_act,browser_flow,browser_fetch,browser_network,browser_page_tools,screenshot,web_search,web_fetch,computer,bots,message_bot,groups,message_group,knowledge_for,knowledge_search,knowledge_get,knowledge_save,schedule_list,schedule_create,schedule_update,schedule_delete,schedule_run,app_list,app_get,app_create,app_update,app_backend_call,app_backend_restart,app_delete,widget_list,widget_get,widget_create,widget_update,widget_set_data,widget_delete,design_list_journeys,design_get_journey,design_create_journey,design_update_journey,design_delete_journey,design_list_comments,design_reply_comment,design_resolve_comment"
+        "agents,create_agent,prompt_agent,read_agent,wait_agent,close_agent,rename_agent,agent_prompt,send_keys,render_ui,ui_component_list,ui_component_get,ui_component_save,ui_component_delete,publish_image,remember,forget,browser_open,browser_snapshot,browser_act,browser_flow,browser_fetch,browser_network,browser_page_tools,screenshot,web_search,web_fetch,computer,bots,message_bot,groups,message_group,manage_bot,manage_folder,manage_group,knowledge_for,knowledge_search,knowledge_get,knowledge_save,schedule_list,schedule_create,schedule_update,schedule_delete,schedule_run,app_list,app_get,app_create,app_update,app_backend_call,app_backend_restart,app_delete,widget_list,widget_get,widget_create,widget_update,widget_set_data,widget_delete,design_list_journeys,design_get_journey,design_create_journey,design_update_journey,design_delete_journey,design_list_comments,design_reply_comment,design_resolve_comment"
     );
 
     let agent = host.reporting_worker(bot).await;
@@ -3140,7 +3141,8 @@ async fn image_attachments_deliver_native_blocks_or_workspace_fallback_and_persi
     let first_reply = said(&seen);
     assert!(
         first_reply.starts_with("images=1 mimes=image/png text=<mango-reminder>\n")
-            && first_reply.ends_with("\n</mango-reminder>\n\ninspect"),
+            && first_reply.contains("\n</mango-reminder>\n\n<mango-organization>\n")
+            && first_reply.ends_with("\n</mango-organization>\n\ninspect"),
         "{first_reply}"
     );
 
@@ -4576,6 +4578,7 @@ async fn a_group_session_sends_the_system_prompt_only_in_session_new() {
             instructions: String::new(),
             workspace: None,
             extra_args: String::new(),
+            orchestrate: true,
         }))
         .await
     else {
@@ -4676,6 +4679,7 @@ async fn the_daemon_base_prompt_and_hidden_reminder_inject_and_custom_instructio
         instructions: String::new(),
         workspace: None,
         extra_args: String::new(),
+        orchestrate: true,
     };
     let BotsResponse::Bot(created) = host
         .request(BotsRequest::Create(default_spec.clone()))
@@ -4818,6 +4822,7 @@ async fn the_daemon_base_prompt_and_hidden_reminder_inject_and_custom_instructio
             instructions: String::new(),
             workspace: None,
             extra_args: String::new(),
+            orchestrate: true,
         }))
         .await
     else {
@@ -4987,6 +4992,7 @@ async fn create_in(host: &Host, workspace: &Path) -> BotId {
         .request(BotsRequest::Create(BotSpec {
             workspace: Some(workspace.to_string_lossy().into_owned()),
             extra_args: String::new(),
+            orchestrate: true,
             ..spec()
         }))
         .await;
@@ -5080,6 +5086,7 @@ async fn a_bot_refuses_a_project_folder_that_is_not_a_directory() {
         .request(BotsRequest::Create(BotSpec {
             workspace: Some(missing.to_string_lossy().into_owned()),
             extra_args: String::new(),
+            orchestrate: true,
             ..spec()
         }))
         .await;

@@ -486,9 +486,7 @@ const harness = vi.hoisted(() => {
 vi.mock("@/bots/ipc", () => ({
   botHistory: vi.fn(),
   editBotMessage: vi.fn(),
-  queueBotMessage: vi.fn(),
-  steerQueuedBotMessage: vi.fn(),
-  unqueueBotMessage: vi.fn(),
+  steerBotMessage: vi.fn(),
   clearBot: vi.fn(),
   sendToBot: vi.fn(),
   stopBot: vi.fn(),
@@ -537,12 +535,10 @@ import {
   botProviders,
   editBotMessage,
   peerBots,
-  queueBotMessage,
+  steerBotMessage,
   clearBot,
   sendToBot,
-  steerQueuedBotMessage,
   subscribeBot,
-  unqueueBotMessage,
   type Bot,
 } from "@/bots/ipc"
 import { botDeletionStore, botEditorStore, botSidebarStore, botsStore, shownBotStore } from "@/bots/store"
@@ -836,8 +832,9 @@ describe("MobileBotView header actions menu", () => {
 
       expect(harness.container.textContent).toContain("Replied while working")
       expect(harness.container.textContent).toContain("Yes, it is drafted.")
-      expect(harness.container.querySelector("[data-side-replying]")?.textContent).toContain("Who reviews it?")
-      expect(harness.container.querySelector("[data-chat-queue]")?.textContent).toContain("Then tag the release")
+      expect(harness.container.querySelector("[data-side-replying]")).toBeNull()
+      expect(harness.container.querySelector("[data-chat-queue]")).toBeNull()
+      expect(harness.container.textContent).not.toContain("Who reviews it?")
       const edits = [...harness.container.querySelectorAll('[aria-label="Edit message"]')]
       expect(edits).toHaveLength(2)
       expect(edits.filter((button) => button.disabled)).toHaveLength(1)
@@ -1060,7 +1057,7 @@ describe("MobileBotView header actions menu", () => {
     }
   })
 
-  it("queues from the send button and manages queued messages while the agent replies", async () => {
+  it("steers from the send button while the agent replies and shows no queued messages", async () => {
     vi.mocked(botHistory).mockResolvedValue({
       messages: [{ role: "user", parts: [{ type: "text", text: "Ship the release notes" }], sentAtMs: 1 }],
       replying: [],
@@ -1068,9 +1065,7 @@ describe("MobileBotView header actions menu", () => {
       side: [],
     })
     vi.mocked(subscribeBot).mockResolvedValue(true)
-    vi.mocked(queueBotMessage).mockResolvedValue(undefined)
-    vi.mocked(steerQueuedBotMessage).mockResolvedValue(undefined)
-    vi.mocked(unqueueBotMessage).mockResolvedValue(undefined)
+    vi.mocked(steerBotMessage).mockResolvedValue(undefined)
     setBotDraft("host", TEST_BOT.id, "Use the staging notes instead")
     const root = createRoot(harness.container as unknown as HTMLElement)
     try {
@@ -1080,34 +1075,22 @@ describe("MobileBotView header actions menu", () => {
       })
 
       expect(peerBots).toHaveBeenCalledWith("host")
-      expect(harness.container.querySelector('[data-queued-message="9"]')).not.toBeNull()
-      expect(harness.container.textContent).toContain("Then tag the release")
+      expect(harness.container.querySelector("[data-queued-message]")).toBeNull()
+      expect(harness.container.querySelector("[data-chat-queue]")).toBeNull()
+      expect(harness.container.textContent).not.toContain("Then tag the release")
       expect(harness.container.querySelector("[data-composer-queue]")).toBeNull()
       expect(harness.container.querySelector("[data-composer-steer]")).toBeNull()
       expect(harness.container.querySelector("[data-composer-stop]")).toBeNull()
       expect(harness.container.querySelector("[data-composer-send]")).not.toBeNull()
 
       await act(async () => {
-        harness.container.querySelector("[data-queued-steer]")?.click()
-        await flush()
-      })
-      expect(steerQueuedBotMessage).toHaveBeenCalledWith("host", TEST_BOT.id, 9)
-
-      await act(async () => {
-        harness.container.querySelector("[data-queued-remove]")?.click()
-        await flush()
-      })
-      expect(unqueueBotMessage).toHaveBeenCalledWith("host", TEST_BOT.id, 9)
-
-      await act(async () => {
         harness.container.querySelector("form")?.dispatchEvent({ type: "submit", bubbles: true })
         await flush()
       })
-      expect(queueBotMessage).toHaveBeenCalledWith(
+      expect(steerBotMessage).toHaveBeenCalledWith(
         "host",
         TEST_BOT.id,
         { text: "Use the staging notes instead", images: [], videos: [], files: [] },
-        false,
       )
     } finally {
       await act(async () => {
