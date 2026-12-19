@@ -9,6 +9,7 @@ import {
   ClearGroupDialog,
   groupSubtitle,
   GroupTranscript,
+  GroupWorkingIndicator,
   useGroupActions,
   useGroupChat,
   useGroupDraft,
@@ -92,16 +93,19 @@ export function MobileGroupPane({
       <MobileComposer
         allowSubmitWhileBusy
         above={
-          reply === undefined ? null : (
-            <ReplyPreview
-              className="mb-2"
-              place={place}
-              target={reply}
-              onCancel={() => {
-                setReplyTarget(groupKey(place, group.id), undefined)
-              }}
-            />
-          )
+          <>
+            <GroupWorkingIndicator members={members} replying={chat.replying} />
+            {reply === undefined ? null : (
+              <ReplyPreview
+                className="mb-2"
+                place={place}
+                target={reply}
+                onCancel={() => {
+                  setReplyTarget(groupKey(place, group.id), undefined)
+                }}
+              />
+            )}
+          </>
         }
         attachments={false}
         busy={busy}

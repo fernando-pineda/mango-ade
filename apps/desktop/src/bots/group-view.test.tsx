@@ -18,8 +18,8 @@ vi.mock("./ipc", () => ({
 
 import { peerAgentsStore } from "./agent-mention-input"
 import { EMPTY_GROUP_CHAT } from "./group-chat-store"
-import { groupMembers, groupSubtitle, GroupTranscript, useGroupActions } from "./group-view"
-import { sendToBotGroup, type ListedBot } from "./ipc"
+import { groupMembers, groupSubtitle, GroupTranscript, GroupWorkingIndicator, useGroupActions } from "./group-view"
+import { sendToBotGroup, type ListedBot, type PartDto } from "./ipc"
 import { getReplyTarget, setReplyTarget } from "./reply"
 
 const ADA = { id: 1, name: "Ada", avatar: { shape: "circle", color: "#22c55e" } }
@@ -112,6 +112,38 @@ describe("group transcript", () => {
     await actions.submit({ text: "again", files: [] })
     expect(getReplyTarget("group:host:4")).toEqual(reply)
     setReplyTarget("group:host:4", undefined)
+  })
+
+  it("renders no live bubble until an agent streams visible text, and then only that text", () => {
+    const transcript = (parts: PartDto[]) =>
+      renderToStaticMarkup(
+        <GroupTranscript chat={{ ...EMPTY_GROUP_CHAT, loading: false, replying: [2], live: new Map([[2, parts]]) }} group={4} members={[ADA, BOB]} name="Launch" place="host" />,
+      )
+    const tool: PartDto = { type: "tool", call: 1, action: { name: "tool_call", tool: "bash", input: "{}" }, outcome: null }
+    for (const parts of [[], [{ type: "reasoning", text: "Hmm" }], [tool], [{ type: "text", text: "  " }]] as PartDto[][]) {
+      const html = transcript(parts)
+      expect(html).not.toContain("data-group-live")
+      expect(html).toContain('aria-busy="true"')
+    }
+    const html = transcript([{ type: "reasoning", text: "Hmm" }, tool, { type: "text", text: "Here you go" }])
+    expect(html).toContain('data-group-live="2"')
+    expect(html).toContain("Here you go")
+    expect(html).not.toContain("Hmm")
+    expect(html).not.toContain("Thought")
+  })
+
+  it("names the working agent above the composer, stacks up to three avatars and counts the rest", () => {
+    const CAL = { id: 3, name: "Cal", avatar: ADA.avatar }
+    const DEE = { id: 4, name: "Dee", avatar: BOB.avatar }
+    const members = [ADA, BOB, CAL, DEE]
+    const one = renderToStaticMarkup(<GroupWorkingIndicator members={members} replying={[2]} />)
+    expect(one).toContain('data-group-working="1"')
+    expect(one).toContain("Bob</span> is working...")
+    expect(one.match(/data-bot-working-ring/g)).toHaveLength(1)
+    const many = renderToStaticMarkup(<GroupWorkingIndicator members={members} replying={[1, 2, 3, 4]} />)
+    expect(many).toContain("Ada</span> + 3 more are working...")
+    expect(many.match(/data-bot-working-ring/g)).toHaveLength(3)
+    expect(renderToStaticMarkup(<GroupWorkingIndicator members={members} replying={[]} />)).toBe("")
   })
 
   it("invites the owner to mention an agent when the chat is empty", () => {
