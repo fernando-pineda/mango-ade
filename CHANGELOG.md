@@ -2,6 +2,17 @@
 
 All notable changes to Mango ADE are documented in this file.
 
+## v2.10.3 (2026-12-20)
+
+### Features
+
+- **design**: saving a review comment no longer sends a chat turn; comments stay pending and a new `Send updates` button in the canvas toolbar (desktop and mobile, count badge, disabled with nothing pending) sends every pending open comment to the journey's author agent as one batched message and marks them delivered only after the send is accepted (a failed send leaves them unsent; the per-comment resend in `Thread` reuses the same path); images are deduplicated by asset, capped at 8 and listed in an `Attached images:` legend with a `Not attached (8-image cap)` list; the chat renders the batch (and the legacy single comment) as a `DesignReviewCard` with a row per comment, its capture and numbered pin, while the raw text and images stay in history for the agent (#320)
+- **design**: bulk review comments keep the theme shown when they were saved (`DesignComment.theme`, stored in the JSON comment data so no migration; pinned comments keep `pin.theme`), so `Send updates` and `Thread` resend capture and label them in that theme instead of the theme active at send time, and `design_list_comments` reports it (#321)
+
+### Changes
+
+- **protocol**: Design protocol 2 -> 3 (`DesignComment.theme` and `NewComment.theme` added), so desktop, mobile and daemons update together; Bots protocol 31 and Voice protocol 1 unchanged; `@mango-ade/tools` stays 0.7.0
+
 ## v2.10.2 (2026-12-19)
 
 ### Features

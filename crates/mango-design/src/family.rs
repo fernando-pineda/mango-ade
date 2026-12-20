@@ -7,7 +7,7 @@ pub enum Design {}
 
 impl Family for Design {
     const ID: FamilyId = FamilyId::DESIGN;
-    const VERSION: u16 = 2;
+    const VERSION: u16 = 3;
     type Request = DesignRequest;
     type Response = DesignResponse;
     type Event = DesignEvent;
@@ -544,10 +544,10 @@ mod tests {
     }
 
     #[test]
-    fn the_design_family_is_twelve_at_version_two() {
+    fn the_design_family_is_twelve_at_version_three() {
         assert_eq!(FamilyId::DESIGN, FamilyId(12));
         assert_eq!(Design::ID, FamilyId::DESIGN);
-        assert_eq!(Design::VERSION, 2);
+        assert_eq!(Design::VERSION, 3);
     }
 
     #[test]
