@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { canonicalAdapter, detectedAdapters, discoverAdapterIds, loadAdapters } from "../adapters/registry.ts";
+import { TOOL_KINDS as OPENCODE_TOOL_KINDS, callInfo as opencodeCallInfo } from "../adapters/opencode/hooks.ts";
 import { spawnSync } from "node:child_process";
 import { checkPrerequisites, formatPrerequisitesError } from "../bin.js";
 import { requirements } from "../core/doctor.ts";
@@ -182,6 +183,141 @@ describe("provider adapters install, hooks, skills, and auth", () => {
     expect(existsSync(join(tempDir, ".gemini", "skills", "sample-skill", "SKILL.md"))).toBe(true);
     expect(existsSync(join(tempDir, ".gemini", "config", "skills", "sample-skill", "SKILL.md"))).toBe(true);
   });
+
+  test("opencode adapter installs the hooks plugin, reports it in checks, and removes only its own plugin", async () => {
+    createFakeBin("opencode");
+    const [opencode] = await loadAdapters(TOOLS_ROOT, ["opencode"]);
+    const tools = sampleTools();
+    const configRoot = join(tempDir, ".config", "opencode");
+    const pluginFile = join(configRoot, "plugins", "mango-tools", "index.ts");
+    const sibling = join(configRoot, "plugins", "other", "index.ts");
+    const hookScript = join(tempDir, ".config", "mango-tools", "adapters", "opencode", "hooks.ts");
+    mkdirSync(dirname(sibling), { recursive: true });
+    mkdirSync(dirname(hookScript), { recursive: true });
+    writeFileSync(sibling, "// other\n");
+    writeFileSync(hookScript, "// hooks\n");
+    writeFileSync(join(configRoot, "opencode.json"), "{}");
+
+    opencode.install(tools, true);
+    expect(existsSync(pluginFile)).toBe(true);
+    const pluginText = readFileSync(pluginFile, "utf8");
+    expect(pluginText).toContain("mango-tools");
+    expect(pluginText).toContain("hooks.ts");
+    expect(pluginText).not.toContain(tempDir);
+    expect(opencode.checks(tools).find((check) => check.label === "OpenCode hooks")?.state).toBe("ok");
+    expect(opencode.checks(tools).find((check) => check.label === "OpenCode skills")?.state).toBe("ok");
+
+    opencode.install([], false);
+    expect(existsSync(pluginFile)).toBe(false);
+    expect(existsSync(sibling)).toBe(true);
+    expect(existsSync(join(configRoot, "opencode.json"))).toBe(true);
+    expect(opencode.checks(tools).find((check) => check.label === "OpenCode hooks")?.state).toBe("fail");
+  });
+
+  test("opencode uninstall prunes the plugin, skill and config dirs it created", async () => {
+    createFakeBin("opencode");
+    const [opencode] = await loadAdapters(TOOLS_ROOT, ["opencode"]);
+    opencode.install(sampleTools(), true);
+    expect(existsSync(join(tempDir, ".config", "opencode", "plugins", "mango-tools", "index.ts"))).toBe(true);
+    opencode.install([], false);
+    expect(existsSync(join(tempDir, ".config", "opencode", "plugins"))).toBe(false);
+    expect(existsSync(join(tempDir, ".config", "opencode", "skills"))).toBe(false);
+    expect(existsSync(join(tempDir, ".config", "opencode"))).toBe(false);
+  });
+
+  test("opencode hook handler maps tool kinds and respects the XDG config root", () => {
+    expect(OPENCODE_TOOL_KINDS.bash).toBe("shell");
+    expect(OPENCODE_TOOL_KINDS.shell).toBe("shell");
+    expect(OPENCODE_TOOL_KINDS.read_file).toBe("read");
+    expect(OPENCODE_TOOL_KINDS.apply_patch).toBe("edit");
+    expect(OPENCODE_TOOL_KINDS.write_file).toBe("write");
+    expect(OPENCODE_TOOL_KINDS.list).toBe("search");
+    expect(opencodeCallInfo({ tool_name: "mcp.fs.read", tool_input: { filePath: "/tmp/a" }, cwd: tempDir })).toMatchObject({
+      kind: "read",
+      name: "mcp.fs.read",
+      path: "/tmp/a",
+      harnessPath: false,
+    });
+    expect(opencodeCallInfo({ tool_name: "bash", cwd: join(tempDir, ".config", "opencode") })).toMatchObject({ kind: "shell", path: "", harnessPath: false });
+    expect(opencodeCallInfo({ tool_name: "read", tool_input: { path: join(tempDir, ".config", "opencode", "opencode.json") }, cwd: "/" })?.harnessPath).toBe(true);
+    expect(opencodeCallInfo({ tool_name: "read", tool_input: { path: join(tempDir, ".config", "opencode-bak", "x") }, cwd: "/" })?.harnessPath).toBe(false);
+    expect(opencodeCallInfo({ tool_name: "read", tool_input: { path: "/repo/skills/x/SKILL.md" }, cwd: "/" })?.harnessPath).toBe(true);
+    expect(opencodeCallInfo({ tool_input: {} })).toBeUndefined();
+  });
+
+  test("opencode hooks script dispatches session events and ignores unknown events", () => {
+    mkdirSync(join(tempDir, ".config", "mango-tools"), { recursive: true });
+    writeFileSync(join(tempDir, ".config", "mango-tools", "tools.json"), JSON.stringify({ "mango-orchestration": "on" }));
+    const run = (payload: object) =>
+      spawnSync(Bun.which("bun")!, [join(TOOLS_ROOT, "adapters", "opencode", "hooks.ts")], {
+        input: JSON.stringify(payload),
+        env: { ...process.env },
+        encoding: "utf8",
+      });
+    const session = run({ hook_event_name: "session", session_id: "oc-test", cwd: tempDir, model: "provider/model" });
+    expect(session.status, session.stderr).toBe(0);
+    expect(JSON.parse(session.stdout).message).toContain("mango-orchestration:");
+    expect(existsSync(join(tempDir, ".local", "state", "mango-tools", "conversations", "oc-test.json"))).toBe(true);
+    const before = run({ hook_event_name: "before", session_id: "oc-test", cwd: tempDir, tool_name: "bash", tool_input: { command: "ls" } });
+    expect(before.status, before.stderr).toBe(0);
+    expect(JSON.parse(before.stdout)).toEqual({ verdict: "ask" });
+    const ignored = run({ hook_event_name: "Stop", session_id: "oc-stop", cwd: tempDir });
+    expect(ignored.status).toBe(0);
+    expect(ignored.stdout).toBe("");
+    expect(existsSync(join(tempDir, ".local", "state", "mango-tools", "conversations", "oc-stop.json"))).toBe(false);
+  });
+
+  test("opencode plugin keeps inbox notes for the current turn and clears them on the next user turn", async () => {
+    process.env.PATH = [fakeBin, dirname(Bun.which("bun")!)].join(delimiter);
+    const hookFile = join(tempDir, ".config", "mango-tools", "adapters", "opencode", "hooks.ts");
+    mkdirSync(dirname(hookFile), { recursive: true });
+    writeFileSync(
+      hookFile,
+      `const input = JSON.parse(await Bun.stdin.text());
+if (input.hook_event_name === "session") console.log(JSON.stringify({ message: "session prompt" }));
+else if (input.hook_event_name === "invocation") console.log(JSON.stringify({ message: "turn reminder" }));
+else if (input.hook_event_name === "after") console.log(JSON.stringify({ message: "inbox note" }));
+else console.log(JSON.stringify({}));
+`,
+    );
+    const source = readFileSync(join(TOOLS_ROOT, "adapters", "opencode", "plugin.ts"), "utf8").replace(
+      'import { Plugin } from "@opencode/plugin";',
+      "const Plugin = { define: (plugin: any) => plugin };",
+    );
+    const moduleFile = join(tempDir, "plugin-test.ts");
+    writeFileSync(moduleFile, source);
+    const plugin = (await import(moduleFile)).default;
+
+    const hooks: Record<string, (event: any) => Promise<void> | void> = {};
+    await plugin.setup({
+      location: { directory: tempDir },
+      session: {
+        get: async () => ({ location: { directory: tempDir } }),
+        hook: async (name: string, callback: any) => {
+          hooks[`session.${name}`] = callback;
+        },
+      },
+      tool: {
+        hook: async (name: string, callback: any) => {
+          hooks[`tool.${name}`] = callback;
+        },
+      },
+    });
+    const context = async () => {
+      const event = { sessionID: "ses", model: { providerID: "p", id: "m" }, system: [] as any[] };
+      await hooks["session.context"](event);
+      return event.system.map((part: any) => part.text);
+    };
+
+    const first = await context();
+    expect(first).toEqual(["session prompt", "turn reminder"]);
+    await hooks["tool.execute.after"]({ sessionID: "ses", tool: "bash", input: {} });
+    expect(await context()).toEqual(["session prompt", "turn reminder", "inbox note"]);
+    await hooks["session.prompt"]({ sessionID: "ses" });
+    const nextTurn = await context();
+    expect(nextTurn).toEqual(["session prompt", "turn reminder"]);
+    expect(nextTurn).not.toContain("inbox note");
+  });
 });
 
 describe("installed hooks are session and turn reminders, never stop hooks", () => {
@@ -245,6 +381,7 @@ describe("installed hooks are session and turn reminders, never stop hooks", () 
       ["adapters/claude/hooks.ts", { hook_event_name: "Stop", session_id: "s", cwd: tempDir }],
       ["adapters/gemini/hooks.ts", { hook_event_name: "AfterAgent", session_id: "s", cwd: tempDir }],
       ["adapters/antigravity/hooks.ts", { hookEventName: "Stop", conversationId: "s", cwd: tempDir }],
+      ["adapters/opencode/hooks.ts", { hook_event_name: "Stop", session_id: "s", cwd: tempDir }],
     ] as const) {
       const res = run(entry, payload);
       expect(res.status).toBe(0);
@@ -414,7 +551,8 @@ describe("orchestration user roster override", () => {
           delete process.env[key];
         }
         expect(text).toContain("single-session worker");
-        expect(text).toContain("native subagents (the helpers named in your roster)");
+        expect(text).toContain("follow the roster's planner/reviewer setup (the helpers named in your roster)");
+        expect(text).toContain("Do not spawn nested `mango session new` sessions");
         expect(text).toContain("Cyber: reviewer reviewer-cyber");
         expect(text).toContain("- Custom rule: never use the legacy CLI.");
         expect(text).not.toContain("mycli --profile");
@@ -431,6 +569,76 @@ describe("orchestration user roster override", () => {
     expect(text).toContain("- Only my rule.");
     expect(text).not.toContain("Roster (");
     expect(text).not.toMatch(builtIn);
+  });
+
+  test("a single-level roster renders a unified worker setup without triage and keeps reminders generic", async () => {
+    const singleRoster = {
+      levels: {
+        Main: {
+          worker: "mango session new --name <task> --cwd <worktree> -- opencode --model main",
+          reviewer: "reviewer-main",
+          subagents: "planner and reviewer subagents",
+        },
+      },
+      advisor: "single-advisor",
+      subagent: "the planner and reviewer helpers",
+      rules: ["Single rule."],
+    };
+    writeRoster(singleRoster);
+    const text = (await orchestration.session!(ctx("opencode"))) as string;
+    expect(text).toContain("single unified worker setup (no triage)");
+    expect(text).not.toContain("Triage:");
+    expect(text).not.toContain("Triage fast and");
+    expect(text).toContain("worker `mango session new --name <task> --cwd <worktree> -- opencode --model main`; reviewer reviewer-main; subagents planner and reviewer subagents");
+    expect(text).toContain("Advisor: single-advisor");
+    expect(text).toContain("- Single rule.");
+    expect(text).not.toMatch(builtIn);
+    const rem = orchestration.reminder!(ctx("opencode"));
+    expect(rem).toContain("single unified worker setup (no triage)");
+    expect(rem).toContain("one worker session");
+    expect(rem).not.toContain("OpenCode");
+    expect(rem).not.toContain("Triage:");
+    expect(orchestration.checks!()[0]).toMatchObject({ state: "ok", detail: "~/.config/mango-tools/orchestration.json (levels: Main)" });
+
+    for (const [key, value] of [["MANGO_PARENT", "155"], ["MANGO_BOT", "7"]]) {
+      process.env[key] = value;
+      let worker: string;
+      let workerReminder: string;
+      try {
+        worker = (await orchestration.session!(ctx("opencode"))) as string;
+        workerReminder = orchestration.reminder!(ctx("opencode"));
+      } finally {
+        delete process.env[key];
+      }
+      expect(worker).toContain("single-session worker");
+      expect(worker).toContain("follow the roster's planner/reviewer setup (the planner and reviewer helpers)");
+      expect(worker).toContain("review the plan and the full final diff");
+      expect(worker).toContain("Do not spawn nested `mango session new` sessions");
+      expect(worker).toContain("Main: reviewer reviewer-main; subagents planner and reviewer subagents");
+      expect(worker).not.toContain("mango session new --name");
+      expect(worker).not.toContain("Triage:");
+      expect(workerReminder).toContain("planner/reviewer flow");
+      expect(workerReminder).not.toContain("Triage:");
+    }
+  });
+
+  test("multi-level rosters keep triage prompts and reminders, and malformed rosters fall back safely", async () => {
+    const text = (await orchestration.session!(ctx("claude"))) as string;
+    expect(text).toContain("Triage: <Low|Large|Cyber>");
+    expect(text).toContain("Triage fast and delegate immediately");
+    expect(orchestration.reminder!(ctx("claude"))).toContain("Triage: <level>");
+    process.env.MANGO_PARENT = "155";
+    try {
+      const worker = (await orchestration.session!(ctx("claude"))) as string;
+      expect(worker).toContain("follow the roster's planner/reviewer setup");
+      expect(orchestration.reminder!(ctx("claude"))).toContain("planner/reviewer flow");
+    } finally {
+      delete process.env.MANGO_PARENT;
+    }
+    writeRoster("{ not json");
+    const rem = orchestration.reminder!(ctx("claude"));
+    expect(rem).toContain("Triage: <level>");
+    expect(rem).not.toContain("OpenCode");
   });
 
   test("an invalid roster file is reported by the session and fails the doctor check", async () => {

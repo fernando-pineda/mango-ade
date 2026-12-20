@@ -159,6 +159,46 @@ describe("tool registry and legacy bun-tools cleanup", () => {
   });
 });
 
+describe("opencode provider integration", () => {
+  test("install configures the hooks plugin, doctor checks it, and uninstall removes it", () => {
+    createFakeBin("opencode");
+    const configRoot = join(tempDir, ".config", "mango-tools");
+    const rosterFile = join(configRoot, "orchestration.json");
+    const pluginFile = join(tempDir, ".config", "opencode", "plugins", "mango-tools", "index.ts");
+    const localBin = join(tempDir, ".local", "bin");
+    mkdirSync(localBin, { recursive: true });
+    mkdirSync(configRoot, { recursive: true });
+    const roster = JSON.stringify({ levels: { Main: { worker: "my-cli" } } });
+    writeFileSync(rosterFile, roster);
+    const env = {
+      HOME: tempDir,
+      XDG_CONFIG_HOME: join(tempDir, ".config"),
+      XDG_DATA_HOME: join(tempDir, ".local", "share"),
+      XDG_CACHE_HOME: join(tempDir, ".cache"),
+      XDG_STATE_HOME: join(tempDir, ".local", "state"),
+      PATH: [localBin, fakeBin, dirname(BUN_BIN), dirname(GIT_BIN)].join(delimiter),
+    };
+    const setup = (...args: string[]) => {
+      const res = Bun.spawnSync([BUN_BIN, SETUP_ENTRY, ...args], { env, stdout: "pipe", stderr: "pipe" });
+      expect(res.exitCode, res.stdout.toString() + res.stderr.toString()).toBe(0);
+      return res.stdout.toString();
+    };
+
+    const out = setup("--tools", "mango-orchestration", "--providers", "opencode");
+    expect(out.toLowerCase()).toContain("opencode hooks");
+    expect(existsSync(pluginFile)).toBe(true);
+    expect(readFileSync(pluginFile, "utf8")).toContain("hooks.ts");
+    expect(existsSync(join(configRoot, "adapters", "opencode", "hooks.ts"))).toBe(true);
+    expect(existsSync(join(configRoot, "adapters", "opencode", "plugin.ts"))).toBe(true);
+    expect(readFileSync(rosterFile, "utf8")).toBe(roster);
+
+    setup("--uninstall");
+    expect(existsSync(pluginFile)).toBe(false);
+    expect(existsSync(join(tempDir, ".config", "opencode", "plugins"))).toBe(false);
+    expect(readFileSync(rosterFile, "utf8")).toBe(roster);
+  }, 60_000);
+});
+
 describe("user orchestration roster survives install and update", () => {
   test("install and reinstall keep orchestration.json, plain uninstall keeps it, --purge removes it", () => {
     createFakeBin("claude");
