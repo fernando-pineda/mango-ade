@@ -131,7 +131,8 @@ const KNOWLEDGE =
 const report = () =>
   process.env.MANGO_BOT ? `\`mango report "$MANGO_BOT" "<message>"\` with the exact report requested` : `\`mango status done\` and \`mango send "$MANGO_PARENT" ...\` with the exact report requested`;
 
-const COORDINATE = "Delegate immediately so you stay fast. Launch one Mango worker session per task, not separate sessions for plan, build and review, because each handoff loses context; parallelize independent tasks in separate git worktrees (never overlap files).";
+const COORDINATE = "Triage fast and delegate immediately so you stay fast. Launch one Mango worker session per task, not separate sessions for plan, build and review, because each handoff loses context; parallelize independent tasks in separate git worktrees (never overlap files).";
+const SINGLE_COORDINATE = "Delegate immediately so you stay fast. Launch one Mango worker session per task, not separate sessions for plan, build and review, because each handoff loses context; parallelize independent tasks in separate git worktrees (never overlap files).";
 const ADVISOR_WHEN = "only when a design decision is unclear or after a second failed review";
 const COORDINATOR_TAIL = [
   "- Brief = goal, owned files, off-limits files, verification, and deliverable (inside a git repo: opened PR with Conventional Commits <= 72 chars, real `Evidence` + `Checks` tables, zero Claude attribution, unless told otherwise).",
@@ -181,7 +182,7 @@ function userSession(roster: UserRoster, role: string | undefined, model: string
   }
   if (names.length === 1) {
     return [
-      `mango-orchestration: single unified worker setup (no triage). You coordinate (your model is ${model}). ${COORDINATE}`,
+      `mango-orchestration: single unified worker setup (no triage). You coordinate (your model is ${model}). ${SINGLE_COORDINATE}`,
       "- Inside Mango (`MANGO_SESSION` set), launch each task's single worker with the command below, collect via `mango inbox --wait`, send follow-up fixes to the same worker via `mango send`, and close finished sessions.",
       `- Roster (${rosterSource()}):`,
       ...Object.entries(levels).map(([level, entry]) => `  - ${levelLine(level, entry, true)}.`),

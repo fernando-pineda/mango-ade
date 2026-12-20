@@ -266,6 +266,58 @@ describe("provider adapters install, hooks, skills, and auth", () => {
     expect(ignored.stdout).toBe("");
     expect(existsSync(join(tempDir, ".local", "state", "mango-tools", "conversations", "oc-stop.json"))).toBe(false);
   });
+
+  test("opencode plugin keeps inbox notes for the current turn and clears them on the next user turn", async () => {
+    process.env.PATH = [fakeBin, dirname(Bun.which("bun")!)].join(delimiter);
+    const hookFile = join(tempDir, ".config", "mango-tools", "adapters", "opencode", "hooks.ts");
+    mkdirSync(dirname(hookFile), { recursive: true });
+    writeFileSync(
+      hookFile,
+      `const input = JSON.parse(await Bun.stdin.text());
+if (input.hook_event_name === "session") console.log(JSON.stringify({ message: "session prompt" }));
+else if (input.hook_event_name === "invocation") console.log(JSON.stringify({ message: "turn reminder" }));
+else if (input.hook_event_name === "after") console.log(JSON.stringify({ message: "inbox note" }));
+else console.log(JSON.stringify({}));
+`,
+    );
+    const source = readFileSync(join(TOOLS_ROOT, "adapters", "opencode", "plugin.ts"), "utf8").replace(
+      'import { Plugin } from "@opencode/plugin";',
+      "const Plugin = { define: (plugin: any) => plugin };",
+    );
+    const moduleFile = join(tempDir, "plugin-test.ts");
+    writeFileSync(moduleFile, source);
+    const plugin = (await import(moduleFile)).default;
+
+    const hooks: Record<string, (event: any) => Promise<void> | void> = {};
+    await plugin.setup({
+      location: { directory: tempDir },
+      session: {
+        get: async () => ({ location: { directory: tempDir } }),
+        hook: async (name: string, callback: any) => {
+          hooks[`session.${name}`] = callback;
+        },
+      },
+      tool: {
+        hook: async (name: string, callback: any) => {
+          hooks[`tool.${name}`] = callback;
+        },
+      },
+    });
+    const context = async () => {
+      const event = { sessionID: "ses", model: { providerID: "p", id: "m" }, system: [] as any[] };
+      await hooks["session.context"](event);
+      return event.system.map((part: any) => part.text);
+    };
+
+    const first = await context();
+    expect(first).toEqual(["session prompt", "turn reminder"]);
+    await hooks["tool.execute.after"]({ sessionID: "ses", tool: "bash", input: {} });
+    expect(await context()).toEqual(["session prompt", "turn reminder", "inbox note"]);
+    await hooks["session.prompt"]({ sessionID: "ses" });
+    const nextTurn = await context();
+    expect(nextTurn).toEqual(["session prompt", "turn reminder"]);
+    expect(nextTurn).not.toContain("inbox note");
+  });
 });
 
 describe("installed hooks are session and turn reminders, never stop hooks", () => {
@@ -536,6 +588,7 @@ describe("orchestration user roster override", () => {
     const text = (await orchestration.session!(ctx("opencode"))) as string;
     expect(text).toContain("single unified worker setup (no triage)");
     expect(text).not.toContain("Triage:");
+    expect(text).not.toContain("Triage fast and");
     expect(text).toContain("worker `mango session new --name <task> --cwd <worktree> -- opencode --model main`; reviewer reviewer-main; subagents planner and reviewer subagents");
     expect(text).toContain("Advisor: single-advisor");
     expect(text).toContain("- Single rule.");
@@ -572,6 +625,7 @@ describe("orchestration user roster override", () => {
   test("multi-level rosters keep triage prompts and reminders, and malformed rosters fall back safely", async () => {
     const text = (await orchestration.session!(ctx("claude"))) as string;
     expect(text).toContain("Triage: <Low|Large|Cyber>");
+    expect(text).toContain("Triage fast and delegate immediately");
     expect(orchestration.reminder!(ctx("claude"))).toContain("Triage: <level>");
     process.env.MANGO_PARENT = "155";
     try {

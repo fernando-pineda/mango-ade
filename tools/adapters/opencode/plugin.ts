@@ -85,6 +85,7 @@ export default Plugin.define({
         if (inv.message) turnReminders.set(sid, inv.message);
       } else if (turnStarts.delete(sid)) {
         turnReminders.delete(sid);
+        inboxNotes.delete(sid);
         const rem = runHook({ hook_event_name: "invocation", session_id: sid, cwd, model, turn_start: true, main_thread: mainThread });
         if (rem.message) turnReminders.set(sid, rem.message);
       }
