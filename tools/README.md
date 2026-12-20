@@ -24,7 +24,7 @@
 | `antigravity` | `agy` | `~/.gemini/config` | `hooks.json` | OAuth/account file or `GEMINI_API_KEY` |
 | `claude` | `claude` | `$CLAUDE_CONFIG_DIR` or `~/.claude` | `settings.json` | Credentials file or `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN` |
 | `codex` | `codex` | `$CODEX_HOME` or `~/.codex` | Skills only | `auth.json` or `OPENAI_API_KEY` / `CODEX_API_KEY` |
-| `opencode` | `opencode` | `~/.config/opencode` | Skills only | OpenCode auth/config file or `OPENCODE_API_KEY` |
+| `opencode` | `opencode` | `~/.config/opencode` | `plugins/mango-tools/index.ts` | OpenCode auth/config file or `OPENCODE_API_KEY` |
 | `cursor` | `cursor-agent` / `agent` | `~/.cursor` | Skills only | Auth file or `CURSOR_API_KEY` / `CURSOR_AUTH_TOKEN` |
 | `gemini` | `gemini` | `$GEMINI_CLI_HOME` or `~/.gemini` | `settings.json` | OAuth/account file or `GEMINI_API_KEY` / `GOOGLE_API_KEY` |
 | `vibe` | `vibe` | `$VIBE_HOME` or `~/.vibe` | `hooks.toml` | Auth file under `$VIBE_HOME` or `MISTRAL_API_KEY` |
@@ -114,7 +114,7 @@ To use your own roster, write `~/.config/mango-tools/orchestration.json` (`$XDG_
 
 | Field | Used for |
 | --- | --- |
-| `levels` | Triage levels in order, each `{ "when", "worker", "reviewer", "subagents" }`. Custom levels such as `Cyber` are allowed; `Low`, `Medium` and `Large` get a default `when`. Coordinators get the full table with the `worker` launch command; workers get each level's `reviewer` and `subagents`. Without `levels`, triage uses `Low`, `Medium` and `Large` and no launch table is emitted. |
+| `levels` | Triage levels in order, each `{ "when", "worker", "reviewer", "subagents" }`. Custom levels such as `Cyber` are allowed; `Low`, `Medium` and `Large` get a default `when`. Coordinators get the full table with the `worker` launch command; workers get each level's `reviewer` and `subagents`. A single entry renders a unified single-worker setup without a `Triage:` line, and worker sessions follow its planner/reviewer flow. Without `levels`, triage uses `Low`, `Medium` and `Large` and no launch table is emitted. |
 | `advisor` | Who to consult when a design decision is unclear or after a second failed review (coordinators). |
 | `subagent` | Text naming the native subagents workers may use. |
 | `rules` | Extra rule lines emitted to coordinators and workers. |
@@ -207,10 +207,11 @@ Global flags supported by every `mango-wiki` command:
 - `--json`: emit machine-readable JSON
 - `-h`, `--help`: print command usage
 
-At session start, `claude` (SessionStart) and `vibe` (`session_start`) hooks inject the `--brief` index of relevant
-memories and wiki pages as `additionalContext` when there is anything relevant; `claude` (PostToolUse) and `vibe`
-(`post_tool`) inject new `mango inbox` messages for worker sessions after each tool call. Messages sent to an idle
-session still need `mango inbox --wait` on the receiving side — the hooks only fire while tools run.
+At session start, `claude` (SessionStart), `vibe` (`session_start`) and `opencode` (plugin `context` hook) inject the
+`--brief` index of relevant memories and wiki pages as additional context when there is anything relevant; `claude`
+(PostToolUse), `vibe` (`post_tool`) and `opencode` (`execute.after`) inject new `mango inbox` messages for worker
+sessions after each tool call. Messages sent to an idle session still need `mango inbox --wait` on the receiving side —
+the hooks only fire while tools run.
 
 ## Storage Layout
 
@@ -226,7 +227,7 @@ All installed code, memories, wiki pages, review packs, and metrics stay outside
 
 ## Architecture
 
-Provider adapters live under `adapters/` and are discovered dynamically via `adapters/registry.ts`. Hook-capable providers run per-event hook entrypoints (`adapters/antigravity/hooks.ts`, `adapters/claude/hooks.ts`, `adapters/gemini/hooks.ts`, `adapters/vibe/hooks.ts`) that dispatch into `core/dispatch.ts`; the vibe adapter writes `$VIBE_HOME/hooks.toml` (`session_start`, `pre_agent`, `post_tool`), syncs skills to `$VIBE_HOME/skills`, and appends a marked rules block to `$VIBE_HOME/AGENTS.md`. Each tool is a self-contained folder with a `tool.ts` exporting its `session` rule, `reminder` line, optional `gates` / `gate` / `after` hooks, binary `needs`, doctor `checks`, and optional `SKILL.md`. `mango-mem` and `mango-wiki` share the generic markdown store in `core/store.ts` (frontmatter, path-glob matching, worktree-aware project buckets via `git rev-parse --git-common-dir` in `core/paths.ts`, and the CLI flag parser in `core/cli.ts`); `core/inbox.ts` provides the non-blocking `mango inbox --json` drain used by the worker inbox hook. The installer registers no stop hooks: rules reach the agent through the session prompt and the per-turn reminders.
+Provider adapters live under `adapters/` and are discovered dynamically via `adapters/registry.ts`. Hook-capable providers run per-event hook entrypoints (`adapters/antigravity/hooks.ts`, `adapters/claude/hooks.ts`, `adapters/gemini/hooks.ts`, `adapters/opencode/hooks.ts`, `adapters/vibe/hooks.ts`) that dispatch into `core/dispatch.ts`; the vibe adapter writes `$VIBE_HOME/hooks.toml` (`session_start`, `pre_agent`, `post_tool`), syncs skills to `$VIBE_HOME/skills`, and appends a marked rules block to `$VIBE_HOME/AGENTS.md`; the opencode adapter installs its plugin at `$XDG_CONFIG_HOME/opencode/plugins/mango-tools/index.ts` and syncs skills to `$XDG_CONFIG_HOME/opencode/skills`. Each tool is a self-contained folder with a `tool.ts` exporting its `session` rule, `reminder` line, optional `gates` / `gate` / `after` hooks, binary `needs`, doctor `checks`, and optional `SKILL.md`. `mango-mem` and `mango-wiki` share the generic markdown store in `core/store.ts` (frontmatter, path-glob matching, worktree-aware project buckets via `git rev-parse --git-common-dir` in `core/paths.ts`, and the CLI flag parser in `core/cli.ts`); `core/inbox.ts` provides the non-blocking `mango inbox --json` drain used by the worker inbox hook. The installer registers no stop hooks: rules reach the agent through the session prompt and the per-turn reminders.
 
 ## Development and Releases
 

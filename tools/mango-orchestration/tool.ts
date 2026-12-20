@@ -131,7 +131,7 @@ const KNOWLEDGE =
 const report = () =>
   process.env.MANGO_BOT ? `\`mango report "$MANGO_BOT" "<message>"\` with the exact report requested` : `\`mango status done\` and \`mango send "$MANGO_PARENT" ...\` with the exact report requested`;
 
-const COORDINATE = "Triage fast and delegate immediately so you stay fast. Launch one Mango worker session per task, not separate sessions for plan, build and review, because each handoff loses context; parallelize independent tasks in separate git worktrees (never overlap files).";
+const COORDINATE = "Delegate immediately so you stay fast. Launch one Mango worker session per task, not separate sessions for plan, build and review, because each handoff loses context; parallelize independent tasks in separate git worktrees (never overlap files).";
 const ADVISOR_WHEN = "only when a design decision is unclear or after a second failed review";
 const COORDINATOR_TAIL = [
   "- Brief = goal, owned files, off-limits files, verification, and deliverable (inside a git repo: opened PR with Conventional Commits <= 72 chars, real `Evidence` + `Checks` tables, zero Claude attribution, unless told otherwise).",
@@ -147,11 +147,15 @@ function triage(levels: string[], when: (level: string) => string | undefined): 
   ];
 }
 
-function workerSession(role: string, delegation: string, extra: string[] = []): string {
+function workerSession(role: string, delegation: string, extra: string[] = [], rostered = false): string {
   return [
     `mango-orchestration: you are the single-session ${role} for this task, in your own git worktree. Own it end to end: recon, plan, code, checks and evidence, scaling the effort to the task.`,
-    `- Delegation: native subagents${delegation} are optional helpers for recon, checks or review; use one when it saves time. Do not spawn nested \`mango session new\` sessions or external CLI models: workers are leaves, and nested sessions escape the orchestrator's cleanup.`,
-    "- Review: review the full diff once before you open the PR and fix what it finds; one pass catches most defects without repeating the cost.",
+    rostered
+      ? `- Delegation: follow the roster's planner/reviewer setup${delegation}. Do not spawn nested \`mango session new\` sessions: nested sessions escape the orchestrator's cleanup.`
+      : `- Delegation: native subagents${delegation} are optional helpers for recon, checks or review; use one when it saves time. Do not spawn nested \`mango session new\` sessions or external CLI models: workers are leaves, and nested sessions escape the orchestrator's cleanup.`,
+    rostered
+      ? "- Review: review the plan and the full final diff as configured in the roster and fix what it finds; one pass catches most defects without repeating the cost."
+      : "- Review: review the full diff once before you open the PR and fix what it finds; one pass catches most defects without repeating the cost.",
     "- Deliverable: inside a git repo (unless the brief says otherwise), open a PR with Conventional Commits (subject <= 72 chars), no Claude attribution (it leaks tooling into history), and a brief body carrying real `Evidence` tables (UI before/after screenshots via `--attach` or backend request/output) and exact `Checks`. Do not merge PRs: the owner decides when they land.",
     ...extra,
     KNOWLEDGE,
@@ -173,7 +177,18 @@ function userSession(roster: UserRoster, role: string | undefined, model: string
   if (role) {
     const byLevel = Object.entries(levels).filter(([, entry]) => entry.reviewer || entry.subagents);
     const rosterLine = byLevel.length ? [`- Roster by level (${rosterSource()}): ${byLevel.map(([level, entry]) => levelLine(level, entry, false)).join(". ")}.`] : [];
-    return workerSession(role, roster.subagent ? ` (${roster.subagent})` : "", [...rosterLine, ...rules]);
+    return workerSession(role, roster.subagent ? ` (${roster.subagent})` : "", [...rosterLine, ...rules], true);
+  }
+  if (names.length === 1) {
+    return [
+      `mango-orchestration: single unified worker setup (no triage). You coordinate (your model is ${model}). ${COORDINATE}`,
+      "- Inside Mango (`MANGO_SESSION` set), launch each task's single worker with the command below, collect via `mango inbox --wait`, send follow-up fixes to the same worker via `mango send`, and close finished sessions.",
+      `- Roster (${rosterSource()}):`,
+      ...Object.entries(levels).map(([level, entry]) => `  - ${levelLine(level, entry, true)}.`),
+      ...(roster.advisor ? [`- Advisor: ${roster.advisor} (${ADVISOR_WHEN}).`] : []),
+      ...rules,
+      ...COORDINATOR_TAIL,
+    ].join("\n");
   }
   return [
     ...triage(names, (level) => levels[level]?.when ?? LEVEL_WHEN[level]),
@@ -230,19 +245,34 @@ function checks(): Check[] {
   }
 }
 
+function activeRoster(): UserRoster | null {
+  try {
+    return userRoster();
+  } catch {
+    return null;
+  }
+}
+
 function reminder({ role }: Context): string {
   const activeRole = effectiveRole(role);
-  return activeRole
-    ? `mango-orchestration: single-session ${activeRole} in your worktree; look up mango-mem and mango-wiki first; own recon, plan, code, checks and PR with Evidence + Checks; native subagents are optional helpers (no nested mango session new); one diff review before the PR; save decisions to mango-mem and this task's E2E outcome and lessons to mango-wiki, clean leftovers, then report.`
+  const roster = activeRoster();
+  if (activeRole) {
+    return roster
+      ? `mango-orchestration: single-session ${activeRole} in your worktree; look up mango-mem and mango-wiki first; follow the roster planner/reviewer flow (no nested mango session new); own code, checks and PR with Evidence + Checks; save decisions to mango-mem and E2E/lessons to mango-wiki, clean leftovers, then report.`
+      : `mango-orchestration: single-session ${activeRole} in your worktree; look up mango-mem and mango-wiki first; own recon, plan, code, checks and PR with Evidence + Checks; native subagents are optional helpers (no nested mango session new); one diff review before the PR; save decisions to mango-mem and this task's E2E outcome and lessons to mango-wiki, clean leftovers, then report.`;
+  }
+  const single = Boolean(roster?.levels && Object.keys(roster.levels).length === 1);
+  return single
+    ? "mango-orchestration: single unified worker setup (no triage); delegate fast to one worker session per task in pre-trusted parallel worktrees; verify PRs, do not merge unless asked; clean worktrees, builds, caches, scratch, branches, processes."
     : "mango-orchestration: first line `Triage: <level>, <reason>`; delegate fast to one worker session per task in pre-trusted parallel worktrees (do not split plan/build/review sessions); verify PRs, do not merge unless asked; clean worktrees, builds, caches, scratch, branches, processes.";
 }
 
 // PostToolUse/post_tool inbox drain: only in worker sessions on harnesses whose hooks
-// inject additional context (claude, vibe), and never from a subagent's tool calls, so
+// inject additional context (claude, vibe, opencode), and never from a subagent's tool calls, so
 // messages are never consumed into a context that cannot act on them.
 function after(ctx: Context): string | null {
   if (!effectiveRole(ctx.role)) return null;
-  if (ctx.harness !== "claude" && ctx.harness !== "vibe") return null;
+  if (ctx.harness !== "claude" && ctx.harness !== "vibe" && ctx.harness !== "opencode") return null;
   if (ctx.mainThread === false) return null;
   const messages = pendingInbox();
   if (messages === "error") return "mango inbox check failed; run `mango inbox --last 20` to read recent messages.";
